@@ -31,6 +31,8 @@ struct Harness {
     let color: NSColor
     /// What connecting runs or writes, exactly.
     let how: () -> String
+    /// What the person runs or pastes themselves, for when Greenroom did not find the harness on this Mac.
+    let byHand: () -> String
     let status: () -> Link
     let connect: () -> Result
     /// Points an entry that runs another copy at this one.
@@ -149,6 +151,7 @@ enum Harnesses {
     static let claude = Harness(
         id: "claude", name: "Claude Code", badge: "CC", color: NSColor(srgbRed: 0.85, green: 0.47, blue: 0.34, alpha: 1),
         how: { ClaudeConnect.displayCommand() + alsoWrites(.claude, "") + "\n\n" + Hooks.display(.claude) + "\n\nOr, typed inside Claude Code, the plugin (the same tools, with the skill, the hooks and the greenroom command in it):\n" + ClaudeConnect.pluginMarketplaceCommand + "\n" + ClaudeConnect.pluginInstallCommand },
+        byHand: { ClaudeConnect.displayCommand() + "\n\nOr, typed inside Claude Code, the plugin (the same tools, with the skill, the hooks and the greenroom command in it):\n" + ClaudeConnect.pluginMarketplaceCommand + "\n" + ClaudeConnect.pluginInstallCommand },
         status: {
             let entry = ClaudeConnect.status()
             if entry == .missing { return .notInstalled }
@@ -175,6 +178,7 @@ enum Harnesses {
     static let codex = Harness(
         id: "codex", name: "Codex", badge: "CX", color: NSColor(srgbRed: 0.45, green: 0.62, blue: 0.95, alpha: 1),
         how: { CodexConnect.displayCommand() + alsoWrites(.agents, ", which Cursor and other harnesses read too") + "\n\n" + Hooks.display(.codex) },
+        byHand: { CodexConnect.displayCommand() },
         status: { CodexConnect.status() },
         connect: { CodexConnect.connect() },
         replace: { CodexConnect.replace() },
@@ -187,6 +191,7 @@ enum Harnesses {
     static let cursor = Harness(
         id: "cursor", name: "Cursor", badge: "CU", color: NSColor(srgbRed: 0.78, green: 0.78, blue: 0.82, alpha: 1),
         how: { CursorConnect.displayChange() + alsoWrites(.agents, ", which Codex and other harnesses read too") + "\n\n" + Hooks.display(.cursor) },
+        byHand: { CursorConnect.displayChange() },
         status: { CursorConnect.status() },
         connect: { CursorConnect.connect() },
         replace: { CursorConnect.connect() },

@@ -431,23 +431,29 @@ struct HarnessList: View {
                         .opacity(row.link == .notConnected ? 1 : 0)
                         .accessibilityLabel("Connect \(row.harness.name)")
                 }
-                Badge(text: row.harness.badge, color: Color(nsColor: row.harness.color))
+                Badge(text: row.harness.badge, color: Color(nsColor: row.harness.color)).opacity(off ? 0.45 : 1)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(row.harness.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink)
+                    Text(row.harness.name).font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink).opacity(off ? 0.45 : 1)
                     HStack(spacing: 6) {
                         Text(subtitle(row))
                             .font(.system(size: 11.5))
                             .foregroundStyle(warn ? SettingsTheme.warning : SettingsTheme.mute)
                             .fixedSize(horizontal: false, vertical: true)
-                        if !off, row.link != nil {
-                            LinkButton(title: open == row.id ? "hide" : (row.link?.isConnected == true ? "details" : "what this runs")) { open = open == row.id ? nil : row.id }
+                            .opacity(off ? 0.45 : 1)
+                        // A harness Greenroom did not find may still be there: the person can add Greenroom to it themselves.
+                        if row.link != nil {
+                            LinkButton(title: open == row.id ? "hide" : (off ? "add it yourself" : row.link?.isConnected == true ? "details" : "what this runs")) { open = open == row.id ? nil : row.id }
                         }
                     }
                 }
                 Spacer(minLength: 8)
                 state(row)
             }
-            if open == row.id {
+            if open == row.id, off {
+                Text("Greenroom did not find \(row.harness.name) here. If you have it, this adds Greenroom to it:")
+                    .font(.system(size: 11.5)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
+                CopyBox(text: row.harness.byHand())
+            } else if open == row.id {
                 CopyBox(text: row.harness.how())
                 if let place = row.skillPlace, let skill = row.skill {
                     HStack(spacing: 8) {
@@ -482,7 +488,6 @@ struct HarnessList: View {
             }
         }
         .padding(.vertical, 10)
-        .opacity(off ? 0.45 : 1)
     }
 
     private var otherRow: some View {
