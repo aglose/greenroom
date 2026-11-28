@@ -34,7 +34,7 @@ own words when a command fails; each row's details have Disconnect.
 
 | Harness | Connect runs or writes | Found by |
 | --- | --- | --- |
-| Claude Code | `claude mcp add --scope user greenroom -- "<Greenroom>" --mcp`; removed with `claude mcp remove --scope user greenroom` | `claude` on your login shell's PATH |
+| Claude Code | `claude mcp add --scope user greenroom -- "<Greenroom>" --mcp`; removed with `claude mcp remove --scope user greenroom` | `claude` on your login shell's PATH, else where its installers put it (`~/.local/bin`, `~/.claude/local`, Homebrew's and npm's folders, the Claude desktop app's own copy) |
 | Codex | `codex mcp add greenroom -- "<Greenroom>" --mcp`; read with `codex mcp get greenroom --json`, removed with `codex mcp remove greenroom` | `codex` on the PATH, else inside Codex.app or ChatGPT.app |
 | Cursor | the `greenroom` entry under `mcpServers` in `~/.cursor/mcp.json` (the other entries are kept; a file that is not plain JSON is left alone) | Cursor.app, or `cursor-agent` on the PATH |
 | any other | nothing: "Another agent" shows the stdio command and the JSON to paste | |

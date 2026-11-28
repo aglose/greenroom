@@ -131,7 +131,7 @@ enum ClaudeConnect {
         }
     }
 
-    static let missingMessage = "Claude Code's claude program was not found on your PATH (looked where your login shell looks). Install Claude Code, or run the command above in a terminal where claude works."
+    static let missingMessage = "Claude Code's claude program was not found on your PATH (looked where your login shell looks) or where its installers put it. Install Claude Code, or run the command above in a terminal where claude works."
 
     /// For a check: the PATH `claude` is looked up on, instead of the login shell's (the real one must never be run).
     static var pathOverride: String?
@@ -140,9 +140,42 @@ enum ClaudeConnect {
 
     struct Run { var status: Int32; var output: String; var timedOut = false }
 
-    /// The `claude` program on the person's login-shell PATH, nil when there is none. Blocks (the login shell is
-    /// asked the first time): never on the main thread.
-    private static func find() -> (exe: String, env: [String: String])? { find("claude") }
+    /// The `claude` program: on the person's login-shell PATH, else where Claude Code's installers put it (`places`).
+    /// Many people reach it through a shell alias or never put its folder on their PATH, and it works all the same.
+    /// Nil when there is none. Blocks (the login shell is asked the first time): never on the main thread.
+    private static func find() -> (exe: String, env: [String: String])? {
+        if let found = find("claude") { return found }
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        guard let exe = places().first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return nil }
+        var env = LoginEnvironment.resolve().env
+        if let p = pathOverride { env["PATH"] = p }
+        // Its own folder goes on the PATH it runs with: an npm install is a script that starts `node` from there.
+        env["PATH"] = URL(fileURLWithPath: exe).deletingLastPathComponent().path + ":" + (env["PATH"] ?? "")
+        return (exe, env)
+    }
+
+    /// Folders outside the home folder that may hold `claude` (for a check: none, so the person's own is never run).
+    static var systemFolders = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+    /// Where `claude` is looked for when it is not on the PATH, in order: the native installer's folder, the older
+    /// local install (reached by an alias), Homebrew's and npm's, the usual per-user package folders, and last the
+    /// copy the Claude desktop app keeps for itself (the newest version).
+    static func places() -> [String] {
+        let home = Harnesses.home
+        var all = [".local/bin", ".claude/local", ".claude/bin"].map { home.appendingPathComponent($0 + "/claude").path }
+        all += systemFolders.map { $0 + "/claude" }
+        all += [".npm-global/bin", ".bun/bin", ".volta/bin", ".local/share/pnpm", "Library/pnpm", ".yarn/bin"].map { home.appendingPathComponent($0 + "/claude").path }
+        let fm = FileManager.default
+        let desktop = home.appendingPathComponent("Library/Application Support/Claude/claude-code", isDirectory: true)
+        let versions = ((try? fm.contentsOfDirectory(atPath: desktop.path)) ?? []).sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+        for version in versions {
+            let dir = desktop.appendingPathComponent(version, isDirectory: true)
+            for build in ((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).sorted() {
+                all.append(dir.appendingPathComponent(build + "/claude.app/Contents/MacOS/claude").path)
+            }
+        }
+        return all
+    }
 
     /// A program on the person's login-shell PATH, with the environment to run it in. The other connectors use it too.
     static func find(_ program: String) -> (exe: String, env: [String: String])? {
