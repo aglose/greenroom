@@ -41,7 +41,8 @@ own words when a command fails; each row's details have Disconnect.
 
 `<Greenroom>` is this copy's program, `/Applications/Greenroom.app/Contents/MacOS/Greenroom` when installed there.
 If a harness already has a `greenroom` entry that runs another copy of the app, the row says so and offers
-Reconnect. The `claude mcp` lines and the shape of their answers were read from a real Claude Code (2.1), and
+Reconnect. A harness that was not found keeps its row, with "add it yourself": the command to run (for Claude
+Code the plugin's two as well) or the entry to paste, for a copy Greenroom could not see. The `claude mcp` lines and the shape of their answers were read from a real Claude Code (2.1), and
 Codex's and Cursor's were run against a real Codex (0.172) and a real Cursor (3.32), below; every check runs
 stand-ins (`--connect-check`). The command lines are in `ClaudeConnect.swift` and `Harnesses.swift`. Each call is
 stopped at a deadline, and none runs on the app's main thread.

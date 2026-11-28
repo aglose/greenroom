@@ -258,6 +258,13 @@ enum ConnectCheck {
         try? fm.removeItem(at: Harnesses.home.appendingPathComponent("Library/Application Support/Claude"))
         expect(ClaudeConnect.status() == .missing, "with none anywhere it is missing again")
 
+        // A harness that was not found still says how to add Greenroom to it by hand.
+        let claudeByHand = Harnesses.claude.byHand()
+        expect(Harnesses.claude.status() == .notInstalled && claudeByHand.contains(ClaudeConnect.displayCommand()), "a Claude Code that was not found still shows its claude mcp add line", claudeByHand)
+        expect(claudeByHand.contains(ClaudeConnect.pluginMarketplaceCommand) && claudeByHand.contains(ClaudeConnect.pluginInstallCommand), "... and the plugin's two commands")
+        expect(Harnesses.codex.byHand() == CodexConnect.displayCommand() && Harnesses.cursor.byHand().contains("\"command\": \"\(exe)\""), "Codex and Cursor show theirs")
+        expect(!Harnesses.connectable.contains { $0.byHand().contains("writes Greenroom's skill") }, "... and none says Greenroom writes anything")
+
         // What the agent's recording stores of a call: shapes, never content.
         func shape(_ tool: String, _ args: [String: Any]) -> String { AgentRecording.shape(tool: tool, args: args) }
         expect(shape("set", ["setting": "appearance", "value": "dark"]) == "set: appearance", "a known setting is named, never its value")
