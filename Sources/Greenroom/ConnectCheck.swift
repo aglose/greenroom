@@ -79,6 +79,7 @@ enum ConnectCheck {
         Harnesses.home = base.appendingPathComponent("home")
         Harnesses.appFolders = [base.appendingPathComponent("apps")]
         CommandLink.systemFolders = []   // the command is never linked into /usr/local/bin or /opt/homebrew/bin by a check
+        ClaudeConnect.systemFolders = []   // and the person's own claude is never found there
     }
 
     private static func body(dir: URL) -> Never {
@@ -232,6 +233,30 @@ enum ConnectCheck {
         expect(ClaudeConnect.connect() == .missing, "connect says claude was not found")
         expect(ClaudeConnect.connect().message.contains("not found"), "... in words")
         expect(ClaudeConnect.disconnect() == .missing, "so does disconnect")
+
+        // A claude that is not on the PATH (reached by an alias, or its folder never added) is found where its
+        // installers put it, and connects the same.
+        registered(as: nil)
+        try? fm.removeItem(at: log)
+        let offPath = Harnesses.home.appendingPathComponent(".claude/local", isDirectory: true)
+        try? fm.createDirectory(at: offPath, withIntermediateDirectories: true)
+        // The stand-in keeps its files beside its own folder, so the one off the PATH hands over to it.
+        try? "#!/bin/sh\nexec \"\(bin.path)/claude\" \"$@\"\n".write(to: offPath.appendingPathComponent("claude"), atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: offPath.appendingPathComponent("claude").path)
+        expect(ClaudeConnect.status() == .notConnected, "a claude off the PATH is found in ~/.claude/local", "\(ClaudeConnect.status())")
+        expect(Harnesses.claude.status() == .notConnected, "... so Claude Code is on this Mac", "\(Harnesses.claude.status())")
+        if case .connected = ClaudeConnect.connect() {} else { expect(false, "... and connects", "\(ClaudeConnect.connect())") }
+        expect(ClaudeConnect.status() == .connected && calls().contains { $0.hasPrefix("mcp add") }, "... through claude mcp add", "\(ClaudeConnect.status()) after \(calls().joined(separator: " | "))")
+        expect(ClaudeConnect.disconnect().ok && ClaudeConnect.status() == .notConnected, "... and disconnects")
+        let desktopCopy = Harnesses.home.appendingPathComponent("Library/Application Support/Claude/claude-code/2.1.9/abc/claude.app/Contents/MacOS/claude").path
+        let newerCopy = Harnesses.home.appendingPathComponent("Library/Application Support/Claude/claude-code/2.1.10/abc/claude.app/Contents/MacOS/claude").path
+        for copy in [desktopCopy, newerCopy] { try? fm.createDirectory(atPath: (copy as NSString).deletingLastPathComponent, withIntermediateDirectories: true) }
+        let found = ClaudeConnect.places()
+        expect(found.first == Harnesses.home.appendingPathComponent(".local/bin/claude").path, "the native installer's folder is looked in first")
+        expect(found.suffix(2) == [newerCopy, desktopCopy], "the Claude desktop app's own copy is looked for last, the newest first", "\(found.suffix(2))")
+        try? fm.removeItem(at: offPath)
+        try? fm.removeItem(at: Harnesses.home.appendingPathComponent("Library/Application Support/Claude"))
+        expect(ClaudeConnect.status() == .missing, "with none anywhere it is missing again")
 
         // What the agent's recording stores of a call: shapes, never content.
         func shape(_ tool: String, _ args: [String: Any]) -> String { AgentRecording.shape(tool: tool, args: args) }

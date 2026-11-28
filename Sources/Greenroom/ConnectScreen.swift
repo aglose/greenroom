@@ -607,7 +607,7 @@ struct HarnessList: View {
             case .notConnected:
                 Text("✓ Claude Code has no \(ClaudeConnect.serverName) entry for every project.").font(.system(size: 11.5, weight: .medium)).foregroundStyle(SettingsTheme.accent)
             case .missing:
-                Text("Claude Code's claude program was not found on your PATH, so its entries were not looked at.").font(.system(size: 11.5)).foregroundStyle(SettingsTheme.mute)
+                Text("Claude Code's claude program was not found, so its entries were not looked at.").font(.system(size: 11.5)).foregroundStyle(SettingsTheme.mute)
             case .unknown(let why):
                 Text(why).font(.system(size: 11.5)).foregroundStyle(SettingsTheme.warning).fixedSize(horizontal: false, vertical: true)
             }
