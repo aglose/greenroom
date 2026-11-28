@@ -261,6 +261,9 @@ while Greenroom is not in front, if the person said yes in step 3.
   remote recipe refused for want of the person's yes; and agents paused while one is at work here.
 - **Working**: a turn running, a build queued or running, or a tool call in the last minute.
 - **Quiet**: the rest, and each repository's base branch row.
+- **Completed** (added after A9): a session whose pull request merged, unless one of the first three is true of
+  it. One section at the very bottom of the sidebar, under everything else, that folds. It replaces auto-archive:
+  the session stays until the person reopens it or it has a new pull request.
 - Order: Ready and Needs you the longest waiting first, Working in the order it began, Quiet as last used. ⌘1-9
   pick rows in that order.
 - A card: the harness's two letters in the group's colour (CC, CX, CU, T3; a T3 Code thread is marked by the
