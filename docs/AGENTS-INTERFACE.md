@@ -299,7 +299,7 @@ tool can reach a file or an app it could not before, and the folder is never rea
 worktrees.
 
 **Where the person sees a session.** The sidebar files sessions by what they need from the person, not by
-repository: Ready for review, Needs you, Working, Quiet. What an agent does decides it:
+repository: Ready for review, Needs you, Working, Quiet, and at the bottom Completed. What an agent does decides it:
 
 - A turn that runs (its harness's hook), a build, or a call in the last minute: Working.
 - A session whose agent called `review` is **Ready for review** from that call until the person answers.
@@ -308,6 +308,9 @@ repository: Ready for review, Needs you, Working, Quiet. What an agent does deci
   for review**: the person is told (the top bar's count, the Dock badge, a notification if they turned those on)
   and its card says "5 of 5 checks passed" or "3 of 4 passed · 1 failed". A turn that ends with no check goes
   Quiet, so an agent that wants its work looked at checks what it changed before it stops.
+- A session whose pull request merged is **Completed**, unless it is ready, needs the person or is working: those
+  come first. A turn that ended before the merge no longer asks for a review. The person's Reopen, or a new pull
+  request of the session, takes it back out. `complete_on_merge` (the `app` tool) turns this off.
 - A harness waiting on a permission, the app on a sign-in screen the person has a script for, and `build` with the
   remote recipe refused for want of the person's yes: Needs you.
 

@@ -30,7 +30,8 @@ version of it and adds the workbench.
   build its base branch until you turn "Keep main built" on.
 - **Sessions, by what they need from you.** The sidebar files every agent's session under Ready for review, Needs
   you, Working or Quiet, each card with the harness's mark, six small steps for the loop (Spec, Code, Build, Run,
-  Verify, Review) and one line saying why it is there. A session is ready when its agent asked for a review, or
+  Verify, Review) and one line saying why it is there. A session whose pull request merged moves to Completed, a
+  section at the bottom of the sidebar that folds; Reopen on its card, or a new pull request of it, brings it back. A session is ready when its agent asked for a review, or
   when its turn ended on a current build with at least one check on it. The top bar counts them, the Dock icon
   carries a badge, a notification tells you when one becomes ready or comes to need you (if you turn that on), and
   ⌘' goes to the next one. Window > Group Sessions by Repository gives the list by repository back.
