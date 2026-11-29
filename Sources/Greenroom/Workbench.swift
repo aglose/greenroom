@@ -100,6 +100,12 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     private var recordButton: GlassButton!
     private var saveRecordButton: GlassButton!
     private var railButtons: [String: GlassButton] = [:]
+    /// The rail's buttons from top to bottom, by id.
+    private var railOrder: [String] = []
+    /// The floating chrome and the library's split item (for a check).
+    var chromeForCheck: (header: NSView, rail: NSView, buttons: [String: GlassButton], order: [String], sidebar: NSSplitViewItem) {
+        (header, rail, railButtons, railOrder, splitController.splitViewItems[0])
+    }
     private var railBadges: [String: NSTextField] = [:]
     private var railDots: [String: NSView] = [:]
     private var splitController: NSSplitViewController!
@@ -111,6 +117,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     /// The right-hand slot holds one glass drawer at a time; opening one sends the one there away.
     enum RightPane { case device, inspector, network, tests, diagnostics, recordings, agent }
     private(set) var rightPane: RightPane?
+    private var paneWidths: [RightPane: NSLayoutConstraint] = [:]
     var showingNetwork: Bool { rightPane == .network }
     var showingDevice: Bool { rightPane == .device }
     var showingTests: Bool { rightPane == .tests }
@@ -252,6 +259,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         bottomDock.isHidden = true
         bottomDockHeight = bottomDock.heightAnchor.constraint(equalToConstant: 0)
         gridTrailing = grid.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -68)
+        // What stands on the stage (the dock's bars, a card) may be wider than the room a pane leaves: it then runs
+        // under the pane. It never pushes the window wider.
+        gridTrailing.priority = .dragThatCannotResizeWindow
 
         overrideBar.orientation = .horizontal
         overrideBar.spacing = 6
@@ -1034,6 +1044,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             case .item(let id, let symbol, let label, let action):
                 let b = GlassButton(symbol: symbol, label: label, target: self, action: action)
                 railButtons[id] = b
+                railOrder.append(id)
                 let wrap = NSView()
                 wrap.translatesAutoresizingMaskIntoConstraints = false
                 wrap.addSubview(b)
@@ -1145,15 +1156,15 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             rail.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
             networkPane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
             networkPane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            networkPane.widthAnchor.constraint(equalToConstant: Self.networkWidth),
+            paneWidth(.network, networkPane, Self.networkWidth),
             networkLeading,
             inspectorView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
             inspectorView.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            inspectorView.widthAnchor.constraint(equalToConstant: Self.inspectorWidth),
+            paneWidth(.inspector, inspectorView, Self.inspectorWidth),
             inspectorLeading,
             agentHost.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
             agentHost.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            agentHost.widthAnchor.constraint(equalToConstant: Self.agentWidth),
+            paneWidth(.agent, agentHost, Self.agentWidth),
             agentLeading,
             scrim.topAnchor.constraint(equalTo: host.topAnchor), scrim.bottomAnchor.constraint(equalTo: host.bottomAnchor),
             scrim.leadingAnchor.constraint(equalTo: host.leadingAnchor), scrim.trailingAnchor.constraint(equalTo: host.trailingAnchor),
@@ -1161,19 +1172,19 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             palette.topAnchor.constraint(equalTo: host.topAnchor, constant: 110),
             devicePane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
             devicePane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            devicePane.widthAnchor.constraint(equalToConstant: Self.deviceWidth),
+            paneWidth(.device, devicePane, Self.deviceWidth),
             deviceLeading,
             testsPane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
             testsPane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            testsPane.widthAnchor.constraint(equalToConstant: Self.testsWidth),
+            paneWidth(.tests, testsPane, Self.testsWidth),
             testsLeading,
             diagnosticsPane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
             diagnosticsPane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            diagnosticsPane.widthAnchor.constraint(equalToConstant: Self.diagnosticsWidth),
+            paneWidth(.diagnostics, diagnosticsPane, Self.diagnosticsWidth),
             diagnosticsLeading,
             recordingsPane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
             recordingsPane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            recordingsPane.widthAnchor.constraint(equalToConstant: Self.recordingsWidth),
+            paneWidth(.recordings, recordingsPane, Self.recordingsWidth),
             recordingsLeading,
             rail.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -Design.margin),
             column.topAnchor.constraint(equalTo: rail.topAnchor),
@@ -1438,7 +1449,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     private func installScreenMap(in host: NSView) {
         screenMap.translatesAutoresizingMaskIntoConstraints = false
-        host.addSubview(screenMap, positioned: .below, relativeTo: scrim)
+        host.addSubview(screenMap, positioned: .below, relativeTo: rail)   // the rail stays in reach, as over the other sheets
         NSLayoutConstraint.activate([screenMap.topAnchor.constraint(equalTo: host.topAnchor), screenMap.bottomAnchor.constraint(equalTo: host.bottomAnchor),
                                      screenMap.leadingAnchor.constraint(equalTo: host.leadingAnchor), Self.giving(screenMap.trailingAnchor.constraint(equalTo: host.trailingAnchor))])
         screenMap.defaultAPK = { [weak self] in self?.selected?.apk }
@@ -1978,19 +1989,50 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     func setShowingRecordings(_ on: Bool) { show(on ? .recordings : nil, closing: .recordings) }
 
+    /// A pane's width constraint, kept so a narrow window can have the pane narrower than it likes.
+    private func paneWidth(_ pane: RightPane, _ view: NSView, _ width: CGFloat) -> NSLayoutConstraint {
+        let c = view.widthAnchor.constraint(equalToConstant: width)
+        paneWidths[pane] = c
+        return c
+    }
+
+    /// The width a pane gets: the one it likes, or what the window has beside the rail when that is less. A pane
+    /// never asks the window to grow.
+    private func fitted(_ width: CGFloat, in host: NSView) -> CGFloat {
+        min(width, max(200, host.bounds.width - 68 - Design.margin))
+    }
+
     private func layoutRightSlot() {
         guard let host = networkPane.superview else { return }
+        if !host.postsFrameChangedNotifications {
+            // The window (or the library) resized: the pane that is open fits the new room.
+            host.postsFrameChangedNotifications = true
+            NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: host, queue: .main) { [weak self] _ in self?.fitRightSlot() }
+        }
         let panes = slot
         for (p, view, _, _) in panes where p == rightPane { view.isHidden = false }
-        let width = panes.first { $0.0 == rightPane }?.3 ?? 0
+        let width = panes.first { $0.0 == rightPane }.map { fitted($0.3, in: host) } ?? 0
+        if let pane = rightPane { paneWidths[pane]?.constant = width }
         Design.animate(Design.move, {
-            for (p, _, leading, w) in panes { leading.animator().constant = p == self.rightPane ? -(w + 68) : 20 }
+            for (p, _, leading, _) in panes { leading.animator().constant = p == self.rightPane ? -(width + 68) : 20 }
             self.gridTrailing.animator().constant = width > 0 ? -(width + 80) : -68
             host.layoutSubtreeIfNeeded()
         }, done: {
-            for (p, view, _, _) in self.slot where p != self.rightPane { view.isHidden = true }
+            for (p, view, _, w) in self.slot where p != self.rightPane {
+                view.isHidden = true
+                self.paneWidths[p]?.constant = w
+            }
         })
         updateChrome()
+    }
+
+    private func fitRightSlot() {
+        guard let pane = rightPane, let host = networkPane.superview, let (_, _, leading, w) = slot.first(where: { $0.0 == pane }) else { return }
+        let width = fitted(w, in: host)
+        guard paneWidths[pane]?.constant != width else { return }
+        paneWidths[pane]?.constant = width
+        leading.constant = -(width + 68)
+        gridTrailing.constant = -(width + 80)
     }
 
     @objc func toggleBottomDock(_ sender: Any?) {

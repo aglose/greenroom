@@ -81,6 +81,15 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
         topBar.alignment = .centerY
         topBar.spacing = 6
         topBar.translatesAutoresizingMaskIntoConstraints = false
+        // The dock is as wide as the stage, and a pane on the right can leave the stage narrow: the bar then gives up
+        // the filter's width, then its buttons, then clips. It never holds the stage (and so the window) wide, shown
+        // or hidden.
+        topBar.setClippingResistancePriority(.defaultLow, for: .horizontal)
+        for (v, p) in [(copyButton, 300), (clearButton, 310), (debugButton, 320), (infoButton, 330)] as [(NSView, Float)] {
+            topBar.setVisibilityPriority(NSStackView.VisibilityPriority(rawValue: p), for: v)
+        }
+        let filterWidth = filter.widthAnchor.constraint(equalToConstant: 190)
+        filterWidth.priority = .defaultLow
 
         scroll.translatesAutoresizingMaskIntoConstraints = false
         addSubview(topBar)
@@ -93,7 +102,9 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
             topBar.topAnchor.constraint(equalTo: topAnchor, constant: 6),
             topBar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             topBar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            filter.widthAnchor.constraint(equalToConstant: 190),
+            filterWidth,
+            filter.widthAnchor.constraint(greaterThanOrEqualToConstant: 90),
+            filter.widthAnchor.constraint(lessThanOrEqualToConstant: 190),
             scroll.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 6),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),

@@ -181,7 +181,7 @@ final class ScreenMap: NSView {
             dim.topAnchor.constraint(equalTo: topAnchor), dim.bottomAnchor.constraint(equalTo: bottomAnchor),
             dim.leadingAnchor.constraint(equalTo: leadingAnchor), dim.trailingAnchor.constraint(equalTo: trailingAnchor),
             panel.topAnchor.constraint(equalTo: topAnchor, constant: 58), panel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
-            panel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -28), panel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
+            panel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -68), panel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -24),
         ])
 
         // Header: sleek single bar with APK pill, Walk Config popover pill, Export, Walk, Close.
