@@ -264,6 +264,7 @@ final class CompareTabView: NSView {
         emptyLabel.textColor = Design.mute
         emptyLabel.alignment = .center
         emptyLabel.maximumNumberOfLines = 2
+        emptyLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)   // wraps or clips; never holds the stage wide
 
         stack.orientation = .vertical
         stack.alignment = .leading

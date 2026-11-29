@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mapSignInCheckIfAsked()
         arrangeCheckIfAsked()
         resizeCheckIfAsked()
+        railCheckIfAsked()
         PrivacyCheck.runIfAsked(self)   // scripts/network-check.sh
         matrixCheckIfAsked()
         PerfCheck.runIfAsked(self)   // `--snapshots-check`, SnapshotCheck.swift
