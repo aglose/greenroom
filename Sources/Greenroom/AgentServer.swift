@@ -38,9 +38,16 @@ final class AgentServer {
         guard message["method"] as? String == "tools/call", let params = message["params"] as? [String: Any], let name = params["name"] as? String else { return mine }
         let args = params["arguments"] as? [String: Any] ?? [:]
         if let sim = args["sim"] as? String, !sim.isEmpty { return "sim:" + sim }
+        let place = named(args, hint)
+        if let place, AgentTools.drives(name, args) {   // that worktree's simulator
+            guard let s = DispatchQueue.main.sync(execute: { tools.workbench?.sessions.session(atWorktree: place) }), let sim = tools.simulator(ofSession: s) else { return mine }
+            return "sim:" + tools.id(sim)
+        }
         if AgentTools.driving.contains(name) || name == "close" || AgentTools.savesCheckpoint(name, args), let s = try? tools.sim(args) { return "sim:" + tools.id(s) }
         // A launch waits for its app to start: beside other agents' launches, but one at a time for one target.
-        if name == "launch" { return "launch:" + ((args["apk"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? hint.cwd?.path ?? "-") }
+        if name == "launch" {
+            return "launch:" + ((args["apk"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (place ?? hint.cwd)?.resolvingSymlinksInPath().path ?? "-")
+        }
         return mine
     }
     /// build and changes wait for minutes: they must not hold up the other tools' answers.
@@ -174,7 +181,8 @@ final class AgentServer {
             && AgentTools.slow.contains(((message["params"] as? [String: Any])?["name"] as? String) ?? "")
         let run = { [weak self] in
             guard let self else { return }
-            let who = message["method"] as? String == "tools/call" ? self.connect(hint) : self.note(hint)
+            let args = (message["params"] as? [String: Any])?["arguments"] as? [String: Any] ?? [:]
+            let who = message["method"] as? String == "tools/call" ? self.connect(hint, worktree: AgentServer.named(args, hint)) : self.note(hint)
             if let answer = self.dispatch(message, connection: who) { self.respond(connection, 200, json: answer) }
             else { self.respond(connection, 202, "") }   // a notification: nothing to answer
         }
@@ -206,34 +214,83 @@ final class AgentServer {
     /// Claude Code's own session files).
     var connections: [AgentTools.Connection] { knownLock.lock(); defer { knownLock.unlock() }; return Array(known.values) }
 
+    private static func key(_ hint: (cwd: URL?, parent: Int32?)) -> String { "\(hint.parent.map(String.init) ?? "-")|\(hint.cwd?.path ?? "-")" }
+
+    /// The folder a call's `worktree` argument names (a relative one from the caller's own folder); nil: it has none.
+    static func named(_ args: [String: Any], _ hint: (cwd: URL?, parent: Int32?)) -> URL? {
+        guard let raw = (args["worktree"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, !raw.contains("\0") else { return nil }
+        let path = (raw as NSString).expandingTildeInPath
+        return (path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true)
+                                    : URL(fileURLWithPath: path, isDirectory: true, relativeTo: hint.cwd)).standardizedFileURL
+    }
+
     private func note(_ hint: (cwd: URL?, parent: Int32?)) -> AgentTools.Connection {
         var c = AgentTools.Connection(cwd: hint.cwd, parent: hint.parent)
-        let key = "\(hint.parent.map(String.init) ?? "-")|\(hint.cwd?.path ?? "-")"
+        let key = AgentServer.key(hint)
         knownLock.lock(); defer { knownLock.unlock() }
         // Agents that have exited are forgotten.
         known = known.filter { $0.value.parent.map { kill($0, 0) == 0 || errno == EPERM } ?? true }
-        if let old = known[key] { c.session = old.session }
+        if let old = known[key] { c.session = old.session; c.worktrees = old.worktrees }
         known[key] = c
         return c
     }
 
-    /// The connection of a request, tied to the session of its folder. On the tool queue, never the main thread.
-    private func connect(_ hint: (cwd: URL?, parent: Int32?)) -> AgentTools.Connection {
+    /// The connection of a request, tied to the session of its folder, or for this call alone to the worktree it
+    /// names. (Not from then on: subagents share a shim, and one's switch would move the others.) On the tool queue,
+    /// never the main thread.
+    private func connect(_ hint: (cwd: URL?, parent: Int32?), worktree: URL?) -> AgentTools.Connection {
         var c = note(hint)
         c.session = nil
-        if let cwd = hint.cwd {
-            let done = DispatchSemaphore(value: 0)
-            var top: URL?
-            Task.detached { top = await Git.toplevel(of: cwd); done.signal() }
-            done.wait()
-            if let top {
-                c.session = DispatchQueue.main.sync { tools.workbench?.sessions.session(atWorktree: top) }
-                if c.session == nil { (c.session, c.why) = adopt(top) }
-            }
+        let key = AgentServer.key(hint)
+        if let worktree {
+            c.asked = true
+            (c.session, c.why) = tie(worktree, cwd: hint.cwd)
+            guard let s = c.session else { return c }
+            c.worktrees.insert(s.worktree.path)
+            // What is kept is still the folder's own session: only that this agent works in that worktree too is added.
+            knownLock.lock(); known[key]?.worktrees.insert(s.worktree.path); knownLock.unlock()
+            return c
         }
-        let key = "\(hint.parent.map(String.init) ?? "-")|\(hint.cwd?.path ?? "-")"
-        knownLock.lock(); known[key] = c; knownLock.unlock()
+        if let cwd = hint.cwd, let top = tools.blocking({ await Git.toplevel(of: cwd) }) {
+            c.session = DispatchQueue.main.sync { tools.workbench?.sessions.session(atWorktree: top) }
+            if c.session == nil { (c.session, c.why) = adopt(top) }
+        }
+        knownLock.lock()
+        if let now = known[key] { c.worktrees = now.worktrees }   // one named meanwhile, by another of its calls
+        known[key] = c
+        knownLock.unlock()
         return c
+    }
+
+    /// The session of the worktree a call names, or why it has none: it must be a worktree of the repository the
+    /// agent was started in. One Greenroom does not list yet is brought as a call made from inside it would be.
+    private func tie(_ folder: URL, cwd: URL?) -> (Session?, String?) {
+        guard let cwd, let home = tools.blocking({ await Git.mainCheckout(of: cwd)?.resolvingSymlinksInPath() }) else {
+            return (nil, "worktree names another worktree of the repository the agent was started in, and it was not started in one")
+        }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
+            return (nil, "worktree: there is no folder \(folder.path)")
+        }
+        let repository = tools.blocking { await Git.commonDir(containing: cwd) }
+        guard let top = tools.blocking({ await Git.toplevel(of: folder) }), repository != nil, tools.blocking({ await Git.commonDir(containing: folder) }) == repository,
+              !DispatchQueue.main.sync(execute: { tools.workbench?.sessions.mainBuilds.isTrunk(top) ?? false }) else {
+            return (nil, "worktree: \(folder.path) is not a worktree of \(home.lastPathComponent), the repository the agent was started in (git worktree list has them)")
+        }
+        // Not the worktree a folder inside happens to be in: what is left of a removed worktree under the main checkout is not the main checkout.
+        guard AgentServer.sameFolder(folder, top) else {
+            return (nil, "worktree: \(folder.path) is a folder inside the worktree \(top.path): pass the worktree's own path")
+        }
+        if let s = DispatchQueue.main.sync(execute: { tools.workbench?.sessions.session(atWorktree: top) }) { return (s, nil) }
+        let (session, why) = adopt(top)
+        return (session, session == nil ? "worktree: \(folder.path) is not a worktree of a repository added to Greenroom" + (why.map { " (\($0))" } ?? "") : nil)
+    }
+
+    /// One folder, however its path is written (a symbolic link, another letter case).
+    private static func sameFolder(_ a: URL, _ b: URL) -> Bool {
+        let id = { (u: URL) in try? u.resolvingSymlinksInPath().resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier }
+        guard let x = id(a), let y = id(b) else { return false }
+        return x.isEqual(y)
     }
 
     /// A repository adds itself (AgentAdoption): a call from a worktree no session has adds its repository, when the

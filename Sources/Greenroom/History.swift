@@ -220,7 +220,7 @@ enum History {
         if ws.shareMaps {
             problem = await fetchIfDue(ws, stateRoot: p.store.folder.deletingLastPathComponent().deletingLastPathComponent())
             var mb: String?
-            for ref in [ws.baseRef, ws.baseRef.hasPrefix("origin/") ? String(ws.baseRef.dropFirst(7)) : nil].compactMap({ $0 }) where mb == nil {
+            for ref in ws.baseRefs where mb == nil {
                 mb = await Git.mergeBase(p.commit, ref, in: ws.root)
             }
             if let mb, p.store.snapshot(profile: profile.id, commit: mb) == nil, !importShared(commit: mb, profile: profile, workspace: ws, store: p.store) {
@@ -295,7 +295,7 @@ enum History {
         // to audit the quick ones; a full walk is now the first of a project, or one the person asks for.)
         let ref = p.workspace.baseRef
         var onMain = false
-        for r in [ref, ref.hasPrefix("origin/") ? String(ref.dropFirst(7)) : nil].compactMap({ $0 }) where !onMain {
+        for r in p.workspace.baseRefs where !onMain {
             onMain = await Git.run(["merge-base", "--is-ancestor", p.commit, r], in: p.workspace.root) != nil
         }
         // The commit's own map, when it has one (by commit, else by tree): a walk nobody asked for by hand takes it.

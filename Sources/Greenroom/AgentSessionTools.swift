@@ -49,6 +49,12 @@ extension AgentTools {
         return (s, ws)
     }
 
+    /// The base branch by the name `changes` finds it under: the local branch when the remote's is not there.
+    private func baseName(_ s: Session, _ ws: Workspace) -> String {
+        let wt = s.worktree
+        return blocking { await Bases.baseBranch(of: ws, in: wt)?.ref } ?? ws.baseRef
+    }
+
     private func label(_ s: Session) -> String { s.branch ?? "detached \(s.shortHead)" }
 
     func age(_ date: Date) -> String {
@@ -98,7 +104,7 @@ extension AgentTools {
         let name = mainSync { ws.defaultRecipeName }
         let others = ws.recipeNames.filter { $0 != name }
         lines.append("default recipe: \(name)" + (others.isEmpty ? "" : " (others: \(others.joined(separator: ", ")))"))
-        lines.append("base: \(ws.baseRef)")
+        lines.append("base: \(baseName(s, ws))")
         lines.append("launch: skin \(ws.skin.isEmpty ? "none" : ws.skin), options \(ws.launchOptions.isEmpty ? "none" : ws.launchOptions) (launch_settings changes them)")
         let sim = mainSync { wb.sessions.simulator(for: s) }
         lines.append(sim.map { "simulator: \(id($0)) running" } ?? "simulator: none (launch starts it)")
@@ -390,7 +396,7 @@ extension AgentTools {
                 return nil
             }
             if let (h, b) = found {
-                let named = (args["base"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? ws.baseRef
+                let named = (args["base"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? baseName(s, ws)
                 let note = baselineNote(named, base: b, buildSHA: base.sha, in: ws.root)
                 let set = ChangeSet.fromHistory(head: h, base: b, store: History.store(stateRoot: root, workspace: ws.root),
                                                 folder: evidence.changesFolder(head: head.key, base: base.key), baseline: note)

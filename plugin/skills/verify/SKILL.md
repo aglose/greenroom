@@ -17,7 +17,8 @@ those.
 
 ## The loop
 
-Work from the worktree you are changing. Each worktree of a repository in Greenroom is a session, with its own
+Work from the worktree you are changing (if it is not the one you were started in, pass its path as `worktree` to
+every tool that takes it). Each worktree of a repository in Greenroom is a session, with its own
 build, simulator and app data. Your first call from a worktree with an Android app in it adds its repository; the
 person sees that and can undo it.
 

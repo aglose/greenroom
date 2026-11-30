@@ -315,6 +315,14 @@ enum Bases {
         return .offer(offer)
     }
 
+    /// The base branch by the name it is found under in the worktree `dir` (`Workspace.baseRefs`), and where the worktree left it.
+    static func baseBranch(of workspace: Workspace, in dir: URL) async -> (ref: String, sha: String)? {
+        for ref in workspace.baseRefs {
+            if let sha = await Git.mergeBase("HEAD", ref, in: dir) { return (ref, sha) }
+        }
+        return nil
+    }
+
     /// `resolve(base:in:)` of the plan. `worktree` is the one the base branch's merge base is taken from (the
     /// workspace's main checkout by default); `sessions` are the worktrees an existing build may be found in.
     static func resolve(base: BaseRef, in workspace: Workspace, sessions: [Session] = [], store: SessionStore, worktree: URL? = nil,
@@ -331,10 +339,10 @@ enum Bases {
             if let b = s.build { return .build(b) }
             return await resolve(sha: s.head, ref: s.branch, in: workspace, sessions: sessions, store: store, onLine: onLine)
         case .baseBranch:
-            guard let sha = await Git.mergeBase("HEAD", workspace.baseRef, in: dir) else {
+            guard let (ref, sha) = await baseBranch(of: workspace, in: dir) else {
                 return .failed("Could not find where this worktree left \(workspace.baseRef). Fetch it (git fetch) or choose another base.")
             }
-            return await resolve(sha: sha, ref: workspace.baseRef, in: workspace, sessions: sessions, store: store, onLine: onLine)
+            return await resolve(sha: sha, ref: ref, in: workspace, sessions: sessions, store: store, onLine: onLine)
         case .ref(let name):
             guard !name.hasPrefix("-") else { return .failed("\(name) is not a branch or commit") }
             for candidate in [name, "origin/" + name] {

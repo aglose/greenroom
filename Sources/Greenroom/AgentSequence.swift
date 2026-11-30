@@ -19,7 +19,7 @@ extension AgentTools {
             + "times out, a check's FAIL, a script's exit other than 0) and says which steps ran and which did not. Answers a line per step and what changed on screen since the last answer.",
         schema(["steps": ["type": "array", "minItems": 1, "maxItems": sequenceLimit,
                           "items": ["type": "object", "properties": ["tool": ["type": "string", "enum": sequenceSteps]], "required": ["tool"]]],
-                "timeout_s": ["type": "integer", "description": "for all steps together, 10-200 s (default 200)"]], required: ["steps"]))
+                "timeout_s": ["type": "integer", "description": "for all steps together, 10-200 s (default 200)"], "worktree": worktree], required: ["steps"]))
 
     private struct Step { let tool: String; let args: [String: Any] }
 
@@ -41,11 +41,11 @@ extension AgentTools {
               let tool = AgentTools.tools.first(where: { $0.name == name }) else {
             throw Failure(message: "tool is one of \(AgentTools.sequenceSteps.joined(separator: ", "))")
         }
-        if args["sim"] != nil { throw Failure(message: "a step takes no sim: give it to the sequence") }
+        for key in ["sim", "worktree"] where args[key] != nil { throw Failure(message: "a step takes no \(key): give it to the sequence") }
         let props = tool.schema["properties"] as? [String: Any] ?? [:]
         for (key, value) in args.sorted(by: { $0.key < $1.key }) {
             guard let p = props[key] as? [String: Any] else {
-                throw Failure(message: "\(name) has no \(ScreenNode.quote(key)): it takes \(props.keys.filter { $0 != "sim" }.sorted().joined(separator: ", "))")
+                throw Failure(message: "\(name) has no \(ScreenNode.quote(key)): it takes \(props.keys.filter { $0 != "sim" && $0 != "worktree" }.sorted().joined(separator: ", "))")
             }
             // check takes a criterion's number as a number too.
             guard AgentTools.fits(value, p) || (key == "criterion" && AgentTools.fits(value, AgentTools.int)) else {

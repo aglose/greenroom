@@ -60,6 +60,26 @@ def sessions_mode():
         git("init", "-q", "-b", "main", cwd=r); git("add", ".", cwd=r); git("commit", "-q", "-m", "first", cwd=r)
     os.makedirs(repo3 + "/app/build/outputs/apk/debug")
     subprocess.run(["cp", apk, repo3 + "/app/build/outputs/apk/debug/app-debug.apk"], check=True)
+    # Remotes whose default branch is not main, and what workspaces.json says of their clones from before that was looked for.
+    origin, seed, fresh = root + "/origin.git", root + "/seed", root + "/fresh"
+    git("init", "-q", "--bare", "-b", "master", origin, cwd=root)
+    git("clone", "-q", origin, seed, cwd=root)
+    open(seed + "/README.md", "w").write("hello\n")
+    git("checkout", "-q", "-B", "master", cwd=seed); git("add", ".", cwd=seed); git("commit", "-q", "-m", "first", cwd=seed); git("push", "-q", "origin", "master", cwd=seed)
+    bases = {"stored": ("origin/main", "origin/master"), "chosen": ("origin/release", "origin/release"), "noremote": ("origin/main", "origin/master"), "unset": ("origin/main", "origin/master")}
+    for name in (*bases, "fresh"):
+        git("clone", "-q", origin, f"{root}/{name}", cwd=root)
+    git("remote", "remove", "origin", cwd=root + "/noremote")
+    git("remote", "set-head", "origin", "-d", cwd=root + "/unset")
+    # One whose origin/main is there stays on it, whatever the remote's default is.
+    git("push", "-q", "origin", "master:main", cwd=seed)
+    git("clone", "-q", origin, root + "/kept", cwd=root)
+    bases["kept"] = ("origin/main", "origin/main")
+    for r in (fresh, root + "/noremote"):
+        os.makedirs(r + "/app/build/outputs/apk/debug")
+        subprocess.run(["cp", apk, r + "/app/build/outputs/apk/debug/app-debug.apk"], check=True)
+    os.makedirs(state_dir + "/sessions")
+    json.dump([{"root": f"file://{root}/{name}/", "baseRef": was, "keepMain": False} for name, (was, _) in bases.items()], open(state_dir + "/sessions/workspaces.json", "w"))
     def variant(name):
         """The test APK with one more file in it: another build (another key) that runs the same."""
         dst = f"{root}/{name}.apk"
@@ -222,9 +242,11 @@ cp "{built_apk}" "$GREENROOM_OUT"
             session_tools(a, b, away, trees, repo2, state_dir, root, recipe, built_apk, base_apk, key_of, apk, slot, wait, expect, Shim, up)
         more_tools(a, away, trees, state_dir, apk, expect)
         checkpoints(a, away, trees, state_dir, root, apk, base_apk, slot, wait, expect)
+        worktree_argument(repo, trees, root, key_of, built_apk, state_dir, apk, other, git, feeds, wait, expect, Shim)
         command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait)
         review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim)
         adoption(repo3, repo4, state_dir, Shim, expect)
+        default_base(fresh, bases, Shim, wait, expect)
     finally:
         for s in shims:
             try:
@@ -270,6 +292,114 @@ def adoption(repo3, repo4, state_dir, Shim, expect):
            err and "no Android app was found in repo4" in t and t.endswith(": pass apk"), t)
     t, _ = plain.call("sessions")
     expect("... and it is not among the repositories", "repo4" not in t, t)
+
+
+def worktree_argument(repo, trees, root, key_of, built_apk, state_dir, apk, other, git, feeds, wait, expect, Shim):
+    """`worktree` on the session tools: an agent started in one checkout works in another, made after it started. For that
+    call alone (subagents share a shim), and only a worktree of the repository it was started in."""
+    deep = repo + "/.claude/worktrees/deep"
+    git("worktree", "add", "-q", "-b", "feat-deep", deep)
+    shim = Shim(repo)
+    props = {t["name"]: t["inputSchema"]["properties"] for t in shim.rpc("tools/list")["result"]["tools"]}
+    missing = {"launch", "launch_settings", "session", "build", "link_apk", "changes", "history", "screenshot", "check", "spec", "review", "feedback",
+               "tests", "matrix", "agent_activity", "sequence"} - {n for n, p in props.items() if "worktree" in p}
+    expect("the session tools take worktree", not missing, missing)
+    t, err = shim.call("session")
+    expect("a call that names none is the starting checkout's", not err and t.startswith("main "), t)
+    t, err = shim.call("session", worktree=deep)
+    expect("session with worktree is that worktree's, though it was made after the app last looked", not err and t.startswith("feat-deep "), t)
+    t, err = shim.call("session")
+    expect("... for that call alone", not err and t.startswith("main "), t)
+    t, err = shim.call("session", worktree=".claude/worktrees/deep")
+    expect("a relative path is from the agent's own folder", not err and t.startswith("feat-deep "), t)
+    t, err = shim.call("spec", worktree=deep, title="Deep work", criteria=["It counts"])
+    expect("spec declares that worktree's task", not err and "Deep work" in t, t)
+    t, _ = shim.call("spec")
+    expect("... and not the starting checkout's", "Deep work" not in t, t)
+    t, _ = shim.call("spec", worktree=deep)
+    expect("... where it is found again", "Deep work" in t, t)
+    t, err = shim.call("build", worktree=deep)
+    expect("build builds that worktree", not err and "built " + key_of(built_apk) in t, t)
+    said = open(root + "/recipe-env.txt").read()
+    expect("... in its folder", "/.claude/worktrees/deep" in said, said)
+    t, err = shim.call("launch", worktree=deep)
+    expect("launch starts its simulator", not err and "for feat-deep" in t, t)
+    sim = (re.match(r"(s\d+)", t) or [None, "s0"])[1]
+    t, err = shim.call("check", sim=sim, visible=["FAB clicks"], criterion="1")
+    expect("a check on its simulator ticks its criterion", t.startswith("PASS") and "criterion 1 passed: It counts" in t, t)
+    sims, _ = shim.call("simulators")
+    sim_b = next((l.split()[0] for l in sims.split("\n") if "(session feat-b)" in l and "--fresh" not in l), None)
+    if sim_b:
+        t, err = shim.call("check", sim=sim_b, visible=["FAB clicks"], criterion="1", worktree=deep)
+        expect("... a check on another session's simulator does not, and says so", "is feat-b's, not feat-deep's, so nothing was ticked" in t, t)
+    else:
+        expect("feat-b's simulator still runs", False, sims)
+    t, err = shim.call("check", visible=["FAB clicks"], criterion="1", worktree=deep)
+    expect("check with worktree and no sim looks at that worktree's simulator, of the several that run", t.startswith("PASS") and "criterion 1 passed" in t, t)
+    t, err = shim.call("sequence", worktree=deep, steps=[{"tool": "check", "visible": ["FAB clicks"], "criterion": "1"}])
+    expect("a sequence with worktree runs on it too", not err and t.startswith(sim + " sequence: all 1 step ran") and "criterion 1 passed" in t, t)
+    t, err = shim.call("sequence", worktree=deep, steps=[{"tool": "check", "visible": ["FAB clicks"], "worktree": repo}])
+    expect("... and its steps name none of their own", err and "a step takes no worktree" in t, t)
+    t, err = shim.call("screenshot", worktree=repo)
+    expect("... and with none running says so, rather than show another's", err and "main has no simulator running" in t, t)
+    t, err = shim.call("screenshot", worktree=deep, screen="nonesuch")
+    expect("a stored picture is asked of the named worktree", err and "feat-deep" in t, t)
+    t, err = shim.call("matrix", worktree=repo)
+    expect("matrix does not take another worktree's app for one with no build", err and "needs apk" in t, t)
+    t, err = shim.call("check", sim=sim, criterion="1", passed=False, note="look", worktree=trees["b"])
+    expect("the agent's word is the named worktree's", "this session has no spec yet" in t, t)
+    shim.call("tap", sim=sim, text="Add")
+    key = wait(lambda: next((k for k, v in feeds().items() if any(e["label"] == "feat-deep" and e["tool"] == "tap" for e in v)), None), 10)
+    expect("driving its simulator, with no worktree named, is that session's call", key is not None, json.dumps(feeds())[-600:])
+    t, _ = shim.call("agent_activity", worktree=deep)
+    expect("agent_activity has its calls", "tap" in t and "spec" in t, t)
+    peer = Shim(trees["a"])
+    peer.call("screen", sim=sim)
+    expect("... an agent that never named it stays its own session's", not wait(lambda: any(e["label"] == "feat-deep" and e["tool"] == "screen" for v in feeds().values() for e in v), 2), json.dumps(feeds())[-600:])
+    # What is not a worktree of the agent's repository is refused, whatever the tool.
+    t, err = shim.call("session", worktree=deep.replace("/worktrees/", "/WORKTREES/"))
+    expect("the path in another letter case is the same folder", not err and t.startswith("feat-deep ") or "there is no folder" in t, t)   # (a case-sensitive disk has no such folder)
+    t, err = shim.call("session", worktree=root + "/repo2")
+    expect("another repository is refused, plainly", err and "is not a worktree of repo, the repository the agent was started in" in t, t)
+    t, err = shim.call("launch", worktree=other, apk=apk)
+    expect("a folder outside every repository is refused", err and "is not a worktree of repo" in t, t)
+    t, err = shim.call("session", worktree=root + "/nowhere")
+    expect("a folder that is not there is refused", err and "there is no folder" in t, t)
+    os.makedirs(repo + "/.claude/worktrees/left")
+    t, err = shim.call("session", worktree=repo + "/.claude/worktrees/left")
+    expect("what is left of a removed worktree is not the checkout around it", err and "is a folder inside the worktree" in t, t)
+    t, err = Shim(other).call("session", worktree=deep)
+    expect("an agent started in no repository cannot name one", err and "it was not started in one" in t, t)
+    open(state_dir + "/agent-paused-check", "w").write("1")
+    try:
+        t, err = shim.call("build", worktree=deep)
+        expect("paused: worktree is no way round it", err and "paused the agent" in t, t)
+    finally:
+        os.remove(state_dir + "/agent-paused-check")
+    t, err = shim.call("review", worktree=deep, timeout_s=10)
+    expect("review asks for that worktree's, and says how its answer is heard", "still waiting" in t and "feedback with worktree" in t, t)
+    t, _ = shim.call("session")
+    expect("... not the starting checkout's", "review:" not in t, t)
+    t, _ = shim.call("session", worktree=deep)
+    expect("... whose session says so", "review: waiting for the person" in t, t)
+    shim.call("close", sim=sim)
+
+
+def default_base(fresh, bases, Shim, wait, expect):
+    """The base of a repository whose default branch is not main: found when it is added, and put right in one stored
+    before that was looked for. A base that is there, or that somebody chose, stays."""
+    for name, (was, want) in bases.items():
+        shim = Shim(os.path.dirname(fresh) + "/" + name)
+        t = wait(lambda: (lambda r: r if f"base_ref = {want}" in r else None)(shim.call("workspace")[0]), 30) or shim.call("workspace")[0]
+        expect(f"{name}: a stored base {was} is {want}", f"base_ref = {want}" in t, t)
+    t, err = Shim(os.path.dirname(fresh) + "/noremote").call("session")
+    expect("with no remote the local branch is the base", not err and "\nbase: master" in t, t)
+    t, err = Shim(os.path.dirname(fresh) + "/noremote").call("changes")
+    expect("... which changes compares with", "Could not find where" not in t and ("Nothing was started" in t or "against" in t), t)
+    t, err = Shim(fresh).call("session")
+    expect("a repository that is added takes the remote's default branch", not err and "\nbase: origin/master" in t, t)
+    t, err = Shim(fresh).call("changes")
+    expect("... which changes compares with", "Could not find where" not in t and ("Nothing was started" in t or "against" in t), t)
 
 
 def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):
@@ -1041,7 +1171,7 @@ def session_tools(a, b, away, trees, repo2, state_dir, root, recipe, built_apk, 
     t, err = a.call("session")
     expect("session answers the branch, commit and that it is clean", not err and re.match(r"feat-a [0-9a-f]{7} \(clean", t), t)
     expect("... its build, the default recipe, the base and the simulator",
-           "build: " in t and "default recipe: local" in t and "base: origin/main" in t and re.search(r"simulator: s\d+ running", t), t)
+           "build: " in t and "default recipe: local" in t and "base: main" in t and re.search(r"simulator: s\d+ running", t), t)
     for tool in ("session", "build", "changes"):
         t, err = away.call(tool)
         expect(f"{tool} from a folder with no session fails clearly", err and nowhere in t, t)
@@ -1437,7 +1567,8 @@ try:
                      "check with criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block that begins "
                      "\"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
                      "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed (scripts lists them): "
-                     "it types their stored credentials, which you never see.")
+                     "it types their stored credentials, which you never see. "
+                     "Working in another worktree than you were started in: pass its path as worktree to each tool that has it.")
     # In an app, where its own greenroom command is: nothing has to be on the PATH for a script.
     contents = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
     script = re.search(r' In scripts, the same tools are the command "(/[^"]*)" \(its help says how\): run it from your worktree\.$', words)

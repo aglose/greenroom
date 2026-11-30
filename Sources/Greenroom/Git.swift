@@ -91,6 +91,12 @@ enum Git {
         return path.isEmpty ? nil : URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath()
     }
 
+    /// The git folder every worktree of the repository `folder` is in shares: what says two folders are of one repository.
+    static func commonDir(containing folder: URL) async -> String? {
+        guard let out = await run(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: folder) else { return nil }
+        return URL(fileURLWithPath: out.trimmingCharacters(in: .whitespacesAndNewlines)).resolvingSymlinksInPath().path
+    }
+
     static func commonDir(of root: URL) -> URL { root.appendingPathComponent(".git", isDirectory: true) }
 
     static func parseWorktrees(_ porcelain: String) -> [Worktree] {
@@ -151,6 +157,22 @@ enum Git {
             if let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d > (newest ?? .distantPast) { newest = d }
         }
         return State(branch: branch?.isEmpty == false ? branch : nil, head: head, dirty: !changed.isEmpty, ahead: ahead, sourcesDate: newest)
+    }
+
+    /// What a change in this repository is compared with when nobody chose: the remote's default branch
+    /// (`origin/HEAD`), else its main or master, else (with no remote called origin) the local one, named as the
+    /// remote's it becomes once pushed (see `Workspace.baseRefs`). Nil when there is none. Reads what is fetched; no network.
+    static func defaultBase(of repo: URL) async -> String? {
+        let head = (await run(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], in: repo))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !head.isEmpty, await isCommit("refs/remotes/" + head, in: repo) { return head }   // it can name a branch that is gone
+        let remote = (await run(["remote"], in: repo) ?? "").split(whereSeparator: \.isNewline).contains("origin")
+        for name in ["main", "master"] where await isCommit((remote ? "refs/remotes/origin/" : "refs/heads/") + name, in: repo) { return "origin/" + name }
+        return nil
+    }
+
+    static func isCommit(_ ref: String, in dir: URL) async -> Bool {
+        guard !ref.hasPrefix("-") else { return false }
+        return await run(["rev-parse", "--verify", "--quiet", ref + "^{commit}"], in: dir) != nil
     }
 
     /// The commit two refs last had in common (what a pull request from `a` against `b` would show), or nil.

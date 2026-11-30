@@ -1,7 +1,7 @@
 import AppKit
 
 // The "main" row at the top of each Android repository in Sessions: a debug build of the repository's base branch
-// (`Workspace.baseRef`, origin/main by default) that Greenroom keeps current by itself, so there is always a build of
+// (`Workspace.baseRef`, the remote's default branch unless it was set) that Greenroom keeps current by itself, so there is always a build of
 // the latest main one click away. Each check fetches that branch (at most every ten minutes, or at once from the
 // row), then takes the build of its head commit from the store, else from CI (never starting a workflow), else a
 // worktree already at that commit with a fresh APK, else builds it with the local recipe in a worktree of its own

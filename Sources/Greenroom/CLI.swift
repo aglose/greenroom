@@ -95,7 +95,7 @@ enum CLI {
         "check": ["visible"], "screen": ["text"], "logs": ["filter"], "session_action": ["session"], "history": ["screen"], "checkpoint": ["action", "name"],
     ]
     /// Arguments that are paths: one given relative to the shell's folder is made whole, as the app runs elsewhere.
-    private static let paths: Set<String> = ["apk", "test_apk", "app_apk", "path"]
+    private static let paths: Set<String> = ["apk", "test_apk", "app_apk", "path", "worktree"]
 
     private static func find(_ name: String) -> (name: String, description: String, schema: [String: Any])? {
         let wanted = name.replacingOccurrences(of: "-", with: "_")

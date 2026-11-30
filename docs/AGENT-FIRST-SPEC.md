@@ -66,7 +66,7 @@ arrived at the same shape.
 
 | Way in | What it is for | Reaches | Today |
 | --- | --- | --- | --- |
-| **MCP server** (stdio shim to the running app) | the tools; a process per agent, which is how a call is tied to a worktree | every harness | built (`Greenroom --mcp`) |
+| **MCP server** (stdio shim to the running app) | the tools; a process per agent, which is how a call is tied to a worktree (or it names another with `worktree`) | every harness | built (`Greenroom --mcp`) |
 | **`greenroom` CLI and one skill** | the same tools from a shell: for harnesses with weak MCP, for scripts and CI, and for hooks to call. The skill teaches the loop | any harness with a shell; skills in Claude Code, Codex, Cursor, Copilot, opencode, Antigravity | built in A3: `greenroom` (inside the app and in the plugin's `bin/`), and the skill written to `~/.agents/skills/greenroom` and `~/.claude/skills/greenroom` |
 | **Hooks** | session start and end, turn finished, waiting for permission, file edited: what the sidebar's status needs, without the agent calling anything. A turn-end hook can also hand the agent the person's queued comments | Claude Code, Codex, Cursor, Antigravity | missing. Status comes from reading Claude Code's and T3 Code's private files, which neither promises to keep |
 | **Per-harness package** | installs the three above in one step | Claude Code plugin; Agent Plugins 1.0 for Codex, Copilot, VS Code | Claude Code plugin with the MCP server and skill |

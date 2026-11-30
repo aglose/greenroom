@@ -52,7 +52,7 @@ extension AgentTools {
          schema(["test_apk": ["type": "string", "description": "path of the androidTest .apk"],
                  "app_apk": ["type": "string", "description": "path of the app's .apk (default: this worktree's newest build, else the only running simulator's)"],
                  "filter": ["type": "string", "description": "a class, Class#method or package, as -e class takes it"],
-                 "stop": bool, "timeout_s": ["type": "integer", "description": "10-200 s (default 200); the run goes on, and tests without test_apk answers it"]], sim: false)),
+                 "stop": bool, "timeout_s": ["type": "integer", "description": "10-200 s (default 200); the run goes on, and tests without test_apk answers it"], "worktree": worktree], sim: false)),
         ("snapshots", "The screenshot tests the owner set up in Snapshots (a spec of screens and the golden pictures). action status "
             + "(default: the last results), run (capture and compare with the goldens, and wait), record (capture new goldens), or "
             + "accept (make the named results' captures the goldens: ids as status lists them, screen/combo). Accept and record "
@@ -564,7 +564,7 @@ extension AgentTools {
             let appAPK: URL
             if let a = args["app_apk"] as? String { appAPK = try apkFile(a) }
             else if let s = connection.session, let b = mainSync({ workbench?.sessions.builds[s.worktree.path] ?? workbench?.sessions.session(atWorktree: s.worktree)?.build }) { appAPK = b.apk }
-            else if let s = try? sim([:]) { appAPK = s.apk }
+            else if !connection.asked, let s = try? sim([:]) { appAPK = s.apk }
             else { throw Failure(message: "tests needs app_apk: no build of this worktree and no single running simulator to take it from") }
             var config = TestRun.Config(testAPK: testAPK, appAPK: appAPK)
             config.classFilter = (args["filter"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
