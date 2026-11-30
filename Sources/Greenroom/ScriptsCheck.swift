@@ -270,6 +270,125 @@ enum ScriptsCheck {
             try? fm.removeItem(at: proposed.url)
             store.reset(forget: true)
 
+            // 3a''. Of the app's traffic a proposed script reads one field of a named address, when the proposal names
+            //       it and the person ticks it; and the review marks where the script uses the network itself.
+            let codeURL = "https://signin.example.invalid/device/code"
+            func read(_ address: String, _ field: String) -> TrafficRead { TrafficRead(address: address, field: field) }
+            for (what, bad) in [("a query", [read(codeURL + "?x=1", "a")]), ("a host that is a pattern", [read("https://*.example.invalid/code", "a")]),
+                                ("all of a host", [read("https://signin.example.invalid/*", "a")]), ("no scheme", [read("signin.example.invalid/code", "a")]),
+                                ("a field that is no name", [read(codeURL, "a b")]), ("a field that is a pattern", [read(codeURL, "*")]),
+                                ("the same read twice", [read(codeURL, "a"), read(codeURL, "a")]), ("six reads", (1...6).map { read(codeURL, "f\($0)") })] as [(String, [TrafficRead])] {
+                expect("reads with \(what) are refused", (try? TrafficRead.validate(bad)) == nil)
+            }
+            expect("a read of a field of an address is taken", (try? TrafficRead.validate([read(codeURL, "device_code"), read("http://10.0.2.2:8080/v1/sessions/*", "data.session.id")])) != nil)
+            let one = read(codeURL, "device_code"), rest = read("https://signin.example.invalid/v1/sessions/*", "id")
+            expect("an address is its scheme, host, port and path, whatever the query",
+                   one.matches(codeURL) && one.matches(codeURL + "?client=7") && one.matches("https://SIGNIN.example.invalid:443/device/code")
+                   && !one.matches("http://signin.example.invalid/device/code") && !one.matches("https://signin.example.invalid/device/code/x")
+                   && !one.matches("https://signin.example.invalid.evil.test/device/code") && !one.matches("https://signin.example.invalid:8443/device/code"))
+            expect("a * ends a path", rest.matches("https://signin.example.invalid/v1/sessions/42") && !rest.matches("https://signin.example.invalid/v1/tokens/42"))
+            let answer = Data(#"{"device_code":"dc-123456","interval":5,"done":false,"data":{"list":[{"id":"first"}]},"empty":"","none":null}"#.utf8)
+            expect("a field is a text, a number or true/false, stepped into by dots",
+                   one.value(in: answer) == "dc-123456" && read(codeURL, "interval").value(in: answer) == "5" && read(codeURL, "done").value(in: answer) == "false"
+                   && read(codeURL, "data.list.0.id").value(in: answer) == "first")
+            expect("... and never an object, a list, nothing, or what is not JSON",
+                   read(codeURL, "data").value(in: answer) == nil && read(codeURL, "data.list").value(in: answer) == nil && read(codeURL, "empty").value(in: answer) == nil
+                   && read(codeURL, "none").value(in: answer) == nil && read(codeURL, "absent").value(in: answer) == nil && one.value(in: Data("<html>".utf8)) == nil)
+            // One run's view: only answers to requests made since it began, the newest that has the field.
+            let began = Date()
+            func event(_ id: Int, _ url: String, at: TimeInterval, status: Int = 200) -> NetEvent {
+                NetEvent(json: ["id": id, "method": "POST", "url": url, "status": status, "t": (began.timeIntervalSince1970 + at) * 1000], received: Date())!
+            }
+            func detail(_ body: String) -> String { #"{"respBody":""# + Data(body.utf8).base64EncodedString() + #""}"# }
+            var events = [event(1, codeURL, at: -30), event(2, "https://signin.example.invalid/other", at: 1)]
+            var asked: [Int] = []
+            let bodies = [1: #"{"device_code":"dc-before"}"#, 2: #"{"device_code":"dc-elsewhere"}"#, 3: #"{"error":"authorization_pending"}"#, 4: #"{"device_code":"dc-fresh"}"#, 5: #"{"error":"slow_down"}"#]
+            let view = ScriptTraffic(reads: [one], since: began, requests: { events }, detail: { asked.append($0); return $0 == 9 ? "error: no answer within 30 s" : detail(bodies[$0] ?? "") })
+            expect("a read the person did not tick is refused", { if case .refused = view.answer(address: codeURL, field: "interval") { return asked.isEmpty }; return false }())
+            expect("an answer from before the script started is not read", view.answer(address: codeURL, field: "device_code") == .waiting("no answer from \(codeURL) since this script started") && asked.isEmpty)
+            events.append(event(3, codeURL + "?poll=1", at: 2))
+            expect("an answer without the field is waited past", view.answer(address: codeURL, field: "device_code") == .waiting("1 answer from \(codeURL) since this script started, none with device_code"))
+            _ = view.answer(address: codeURL, field: "device_code")
+            expect("... and looked at once", asked == [3], "\(asked)")
+            events += [event(9, codeURL, at: 3), event(4, codeURL, at: 4), event(5, codeURL, at: 5), event(6, codeURL, at: 6, status: 0)]
+            expect("the newest answer that has the field is the one read", view.answer(address: codeURL, field: "device_code") == .value("dc-fresh") && view.values == ["dc-fresh"], "\(asked)")
+            expect("the channel answers a read in base64, and waits or refuses in words",
+                   ScriptChannel.answer("traffic \(codeURL) device_code", from: view) == "value64 " + Data("dc-fresh".utf8).base64EncodedString()
+                   && ScriptChannel.answer("traffic \(codeURL) other", from: view).hasPrefix("error: this script may not read other")
+                   && ScriptChannel.answer("traffic \(codeURL)", from: view).hasPrefix("error: traffic takes") && ScriptChannel.answer("traffic a b", from: nil).hasPrefix("error: "))
+            // What was stored before a proposed script could read anything still reads, and reads nothing.
+            let oldGrant = try? JSONDecoder().decode(Scripts.Grant.self, from: Data(#"{"digest":"d","allowed":true,"proposed":true,"declared":["A"],"variables":["A"]}"#.utf8))
+            let oldProposal = try? JSONDecoder().decode(ScriptProposal.self, from: Data(##"{"id":"i","name":"x.sh","body":"#!/bin/bash\n","variables":[],"why":"w","date":0,"declined":false}"##.utf8))
+            expect("an approval and a proposal from before reads are kept, with none", oldGrant?.variables == ["A"] && oldGrant?.reads == [] && oldProposal?.reads == [] && oldProposal?.name == "x.sh")
+
+            let uses = ScriptNetworkUse.find(in: head + """
+                gr open "https://app.example.invalid/login"
+                code=$(gr traffic \(codeURL) device_code)
+                echo "netcat is not run here, and ncx is no program"
+                curl -s -d "code=$code" https://Approve.example.invalid/device
+                exec 5<>/dev/tcp/10.1.2.3/80
+                python3 -c 'import urllib.request'
+                # wget https://commented.example.invalid/x
+
+                """)
+            expect("the lines where a script uses the network itself are found", uses.lines == [5, 6, 7, 8, 9] && uses.names == ["netcat", "curl", "approve.example.invalid", "10.1.2.3", "urllib", "wget", "commented.example.invalid"],
+                   "\(uses.lines) \(uses.names)")
+            expect("... and gr's own lines are not among them", ScriptNetworkUse.find(in: head + "gr open \"https://app.example.invalid/x\"\ngr tap-text curl-free\n").isEmpty)
+
+            // Against the simulator: the test app asks an address a rule answers (nothing leaves this Mac), and the
+            // script reads the one field it was allowed.
+            func tell(_ command: String) async -> String { await withCheckedContinuation { c in first.send(command) { c.resume(returning: $0) } } }
+            let codeValue = "dc-\(Int.random(in: 100_000...999_999))"
+            let mocked = await tell("network rule add GET \(codeURL) 200 0 application/json " + Data(#"{"device_code":"\#(codeValue)","interval":5,"user_code":"WDJB-MJHT"}"#.utf8).base64EncodedString())
+            let body2 = head + """
+                gr open "apksim://network?url=\(codeURL)"
+                gr wait Get 20 && gr tap-text Get
+                code=$(gr traffic \(codeURL) device_code 30) && echo "read=$code length=${#code}"
+                gr traffic \(codeURL) interval 3 || echo no-interval
+                gr traffic \(codeURL) user_code 3 || echo no-user-code
+                gr network detail 1 || echo no-detail
+                curl --version >/dev/null 2>&1; echo "the-end"
+
+                """
+            r = await call("propose_script", ["name": "device-code.sh", "body": body2, "why": "to check", "reads": [["address": codeURL, "field": "device_code"], ["address": codeURL, "field": "interval"]]])
+            expect("a proposal may name what it reads of the traffic", !r.failed && store.pending.first?.reads.count == 2, r.text)
+            r = await call("propose_script", ["name": "device-code-2.sh", "body": body2, "why": "to check", "reads": [["address": codeURL + "?all", "field": "device_code"]]])
+            expect("... and not a pattern of it", r.failed && r.text.contains("address is https://host/path") && store.pending.count == 1, r.text)
+            if let p = store.pending.first {
+                let model = ScriptReviewModel(proposal: p, again: false)
+                expect("nothing of the traffic is ticked to begin with, and the network's lines are marked", model.tickedReads.isEmpty && model.network.lines == [9] && model.network.names == ["curl"], "\(model.network)")
+                let shown = NSHostingView(rootView: ScriptReviewView(model: model))
+                let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 620), styleMask: [.titled], backing: .buffered, defer: false)
+                shown.sizingOptions = []
+                win.contentView = shown
+                shown.layoutSubtreeIfNeeded()
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if let rep = shown.bitmapImageRepForCachingDisplay(in: shown.bounds) {
+                    shown.cacheDisplay(in: shown.bounds, to: rep)
+                    try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("review-traffic.png"))
+                }
+                model.tickedReads = [one]
+                model.approve()
+                expect("approving keeps what was ticked of it", model.problem == nil && (try? Scripts.grant("device-code.sh"))??.reads == [one] && (try? Scripts.grant("device-code.sh"))??.declaredReads.count == 2, model.problem ?? "")
+            } else { expect("the proposal with reads waits", false) }
+            r = await call("run_script", ["name": "device-code.sh", "timeout_s": 90])
+            expect("a rule answers the test app's request", !mocked.hasPrefix("error"), mocked)
+            expect("the script reads the field the person ticked, masked in its output", r.text.contains("read=•••• length=\(codeValue.count)") && !r.text.contains(codeValue), r.text)
+            expect("... not one they left unticked, nor one it never named", r.text.contains("no-interval") && r.text.contains("no-user-code") && r.text.contains("may not read interval") && !r.text.contains("WDJB"), r.text)
+            expect("... and no request whole", r.text.contains("no-detail") && r.text.contains("the-end"), r.text)
+            let deviceCode = Scripts.Script(url: Scripts.folder.appendingPathComponent("device-code.sh"), fromWorktree: false)
+            try? Scripts.approveRead("device-code.sh", body: body2, variables: [], reads: [read(codeURL, "user_code")])
+            expect("read again, it reads no more than it named", (try? Scripts.grant("device-code.sh"))??.reads == [])
+            let own = write("own-traffic.sh", "gr traffic \(codeURL) device_code 1 || echo \"status=$?\"\n")
+            if let o = await runIt(own, on: first) {
+                expect("the person's own script is told gr traffic is not for it", o.output.joined().contains("traffic is for a script an agent proposed") && o.output.joined().contains("status=2"), o.output.joined(separator: "\n"))
+            } else { expect("the person's own script starts", false) }
+            _ = await tell("network rule clear")
+            Scripts.approve(deviceCode, false)
+            try? Scripts.setGrant("device-code.sh", nil)
+            try? fm.removeItem(at: deviceCode.url)
+            store.reset(forget: true)
+
             // 3b. Quick sign-in: a screen is known again by its activity and texts, not by what was typed.
             func node(_ text: String = "", hint: String = "", field: Bool = false, password: Bool = false) -> ScreenNode {
                 var n = ScreenNode(); n.text = text; n.hint = hint; n.field = field; n.password = password; return n

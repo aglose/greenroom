@@ -138,7 +138,7 @@ a harness without them.
   session; without one, `launch` with the full path of an `apk` and the driving tools still work.
 - `build` and `changes` wait at most 200 s per call, then say they are still going: call again, which joins the same
   run.
-- Sign-ins are the person's: never ask for or type passwords. If the app needs one, call `scripts`: a sign-in script the person allowed can be run with `run_script` (it types their stored credentials, which you never see); otherwise ask the person to sign in, or offer one with `propose_script` (they read it in Greenroom and approve it before it can run; name the variables it needs, never a password).
+- Sign-ins are the person's: never ask for or type passwords. If the app needs one, call `scripts`: a sign-in script the person allowed can be run with `run_script` (it types their stored credentials, which you never see); otherwise ask the person to sign in, or offer one with `propose_script` (they read it in Greenroom and approve it before it can run; name the variables it needs, never a password, and in `reads` any field of the app's traffic it needs, such as a device-code sign-in's id: `gr traffic ADDRESS FIELD` prints it).
 - While you drive a session's simulator its screen is recorded on this Mac, for the person to review.
 - Some settings are the person's alone (telemetry, the pause switch, recording agents, sharing maps, custom recipes):
   `app` and `workspace` show them and refuse to change them. Ask the person instead.

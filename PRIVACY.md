@@ -206,6 +206,13 @@ Variables you add in Settings (sign-ins for your scripts) are in your login Keyc
 the last you declined, are in `script-proposals.json` in the state folder. Keychain Access shows and deletes them. Their values go only into the environment of the
 scripts and build recipes you run on this Mac; secret ones are replaced by `••••` in the output Greenroom shows.
 
+A script an agent proposed sees none of the app's traffic, except the fields you ticked when you approved it: one
+field of the answers from one address each, from requests the app makes while that script runs. Greenroom hands it
+that value and nothing else of the request, and masks it in the script's output. Like any script it is a program on
+your Mac, not a sandbox: it can use the network itself and send on what it was given. The review says so and marks
+the lines where it names a network program or an address; read all of it, the marks cannot be complete. Greenroom
+itself sends none of this anywhere.
+
 A variable can instead name a 1Password item's field (`op://Vault/Item/field`). Greenroom keeps only that reference
 and, when a script starts, asks the 1Password CLI on this Mac (`op read`) for the value. 1Password asks you to approve,
 and the value goes only into that script's environment, masked like any secret. Greenroom keeps no 1Password token,
