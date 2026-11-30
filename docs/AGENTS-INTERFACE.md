@@ -549,10 +549,11 @@ in a worktree's `.greenroom/scripts` are the person's to run, never an agent's.
 
 ### Proposing a script
 
-Where no script does what is needed, an agent may propose one: `propose_script` (`name`, `body`, `variables`, `why`).
-It is kept apart from the scripts that can run, its session is filed under **Needs you**, and Settings > Scripts lists
-it. The person reads the whole of it in one window, opened from either place, ticks which of the named variables it
-gets (a secret one is never ticked for them), and approves or declines. The agent hears which with its next answer,
+Where no script does what is needed, an agent may propose one: `propose_script` (`name`, `body`, `variables`, `reads`,
+`why`). It is kept apart from the scripts that can run, its session is filed under **Needs you**, and Settings >
+Scripts lists it. The person reads the whole of it in one window, opened from either place, ticks which of the named
+variables it gets (a secret one is never ticked for them) and which of the named fields of the app's traffic it reads
+(none is ticked for them), and approves or declines. The agent hears which with its next answer,
 and `scripts` says what still waits. The same proposal is not asked again once declined.
 
 - What is written and approved is the text that was shown, by its SHA-256. A proposal edited meanwhile waits for an
@@ -561,9 +562,27 @@ and `scripts` says what still waits. The same proposal is not asked again once d
   is one of the owner's own scripts, or a proposed one they changed since, is refused.
 - Whoever starts it (an agent, Run Script, a quick sign-in, a walk), it gets only the ticked variables, a plain
   environment rather than the person's shell's, and a control channel that takes `tap`, `type`, `key`, `swipe`,
-  `back`, `home`, `open`, `nodes` and `activity` and refuses the rest: not the app's traffic, no file to write. Changed
-  on disk, it does not run for anyone until the person has read it again.
-- It is not sandboxed: it runs on the Mac as the person, with the network and their files. The window says so.
+  `back`, `home`, `open`, `nodes` and `activity` and refuses the rest: no request of the app's, no file to write.
+  Changed on disk, it does not run for anyone until the person has read it again.
+- Of the app's traffic it reads only what `reads` named and the person ticked: `{address, field}`, one field of the
+  JSON answers from one address (`https://login.example.com/device/code` and `device_code`; no query, a `*` may stand
+  for the path's last part as in `…/v1/sessions/*`, dots step into the answer: `data.session.id`).
+  `gr traffic ADDRESS FIELD [SECONDS]` prints the value from the newest such answer to a request the app made after
+  the script started, waiting 20 s by default: one line of text, a number or true/false, of at most 4096 bytes.
+  Greenroom looks it up and hands over that value alone: `gr` and the channel give it no header, nothing the app sent,
+  no other field and nothing from before it ran. The value is masked in the script's output like a secret (three
+  characters or more). This is what a device-code sign-in needs: the code is on screen, the id the server waits for
+  is only in the answer.
+- It is not sandboxed: it runs on the Mac as the person, with the network and their files, so it may itself approve
+  a device code over the network (`curl`), and may send on what it was given. The window says so, and marks each line
+  where the script names a network program or an address (`curl`, `nc`, `/dev/tcp`, `https://…`, `urllib`…). The
+  marks are a reading aid, found in the script's words: lines without one are not thereby safe. What it is held to
+  is what Greenroom hands it, and the person's reading of it: a program running as the person could look for more
+  on the Mac (the state folder holds each simulator's control token while it runs), and such lines are there to be
+  read before it is approved.
+
+The person's own scripts are as before: every variable and the engine's own control channel, whole requests
+included (`gr network detail ID`). `gr traffic` is for proposed scripts only.
 
 A variable may be a 1Password secret reference (`op://Private/My App/password`, Settings > Variables). The value is
 read by the 1Password CLI (`op read`) when the script starts, so the credentials stay in the owner's vault, and 1Password

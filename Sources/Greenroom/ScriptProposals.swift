@@ -9,6 +9,8 @@ struct ScriptProposal: Codable, Equatable, Identifiable {
     var body: String
     /// The Variables it asks for. It gets those of them the person ticks, and no other.
     var variables: [String]
+    /// What it asks to read of the app's traffic (`gr traffic`). It reads those of them the person ticks, and no other.
+    var reads: [TrafficRead] = []
     /// The agent's word on what it is for.
     var why: String
     /// The worktree of the session it was proposed from, if any.
@@ -17,6 +19,22 @@ struct ScriptProposal: Codable, Equatable, Identifiable {
     var declined = false
 
     var digest: String { Scripts.digest(Data(body.utf8)) }
+}
+
+extension ScriptProposal {
+    /// One written before proposals had `reads` has none.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        body = try c.decode(String.self, forKey: .body)
+        variables = try c.decode([String].self, forKey: .variables)
+        reads = try c.decodeIfPresent([TrafficRead].self, forKey: .reads) ?? []
+        why = try c.decode(String.self, forKey: .why)
+        worktree = try c.decodeIfPresent(String.self, forKey: .worktree)
+        date = try c.decode(Date.self, forKey: .date)
+        declined = try c.decodeIfPresent(Bool.self, forKey: .declined) ?? false
+    }
 }
 
 /// The proposals waiting for the person, and those they declined (so the same one is not asked again).
@@ -43,7 +61,7 @@ final class ScriptProposals {
         d.dateDecodingStrategy = .iso8601
         let read = (try? Data(contentsOf: file)).flatMap { try? d.decode([ScriptProposal].self, from: $0) } ?? []
         // The file is not trusted to hold only what `propose` let in.
-        let ok = read.filter { p in (try? Self.validate(name: p.name, body: p.body, variables: p.variables)) != nil }
+        let ok = read.filter { p in (try? Self.validate(name: p.name, body: p.body, variables: p.variables, reads: p.reads)) != nil }
         loaded = ok
         return ok
     }
@@ -66,9 +84,10 @@ final class ScriptProposals {
 
     // MARK: What may be proposed
 
-    /// Throws unless the name is plain, the variables are ones the person can have, and everything in the body can
-    /// be seen: no control characters, and none that are invisible or reorder the text around them.
-    static func validate(name: String, body: String, variables: [String]) throws {
+    /// Throws unless the name is plain, the variables are ones the person can have, what it reads of the traffic is a
+    /// field of a named address, and everything in the body can be seen: no control characters, and none that are
+    /// invisible or reorder the text around them.
+    static func validate(name: String, body: String, variables: [String], reads: [TrafficRead] = []) throws {
         func no(_ m: String) -> Problem { Problem(message: m) }
         guard name.range(of: "^[a-z0-9][a-z0-9_-]{0,47}(\\.(sh|py|rb|js))?$", options: .regularExpression) != nil else {
             throw no("name is a file name such as sign-in-myapp.sh: lower-case letters, digits, - and _, then .sh, .py, .rb or .js")
@@ -88,6 +107,7 @@ final class ScriptProposals {
         }
         guard variables.count <= 20, Set(variables).count == variables.count else { throw no("variables are at most 20 different names") }
         for v in variables where !Variables.isValid(v) { throw no("\(ScreenNode.quote(v)) can't be a variable's name") }
+        try TrafficRead.validate(reads)
     }
 
     /// Why a script of this name may not be written: the file is the owner's own, or they changed it.
@@ -104,15 +124,15 @@ final class ScriptProposals {
     /// What became of it: waiting for the person (again, or in place of an earlier one of this name), or nothing to do.
     enum Outcome: Equatable { case waiting(replaced: Bool), already }
 
-    func propose(name: String, body: String, variables: [String], why: String, worktree: String?) throws -> Outcome {
-        try Self.validate(name: name, body: body, variables: variables)
+    func propose(name: String, body: String, variables: [String], reads: [TrafficRead] = [], why: String, worktree: String?) throws -> Outcome {
+        try Self.validate(name: name, body: body, variables: variables, reads: reads)
         try Self.refusal(name: name)
-        let new = ScriptProposal(id: UUID().uuidString, name: name, body: body, variables: variables, why: why, worktree: worktree, date: Date())
-        if let g = try Scripts.grant(name), g.proposed, g.allowed, g.digest == new.digest, Set(variables).isSubset(of: g.declared),
+        let new = ScriptProposal(id: UUID().uuidString, name: name, body: body, variables: variables, reads: reads, why: why, worktree: worktree, date: Date())
+        if let g = try Scripts.grant(name), g.proposed, g.allowed, g.digest == new.digest, Set(variables).isSubset(of: g.declared), Set(reads).isSubset(of: g.declaredReads),
            FileManager.default.fileExists(atPath: Scripts.folder.appendingPathComponent(name).path) { return .already }
         lock.lock(); defer { lock.unlock() }
         var list = all()
-        if list.contains(where: { $0.declined && $0.name == name && $0.digest == new.digest && Set($0.variables) == Set(variables) }) {
+        if list.contains(where: { $0.declined && $0.name == name && $0.digest == new.digest && Set($0.variables) == Set(variables) && Set($0.reads) == Set(reads) }) {
             throw Problem(message: "the owner declined \(name) as it is: ask them what to change")
         }
         let old = list.first { !$0.declined && $0.name == name }
@@ -126,13 +146,15 @@ final class ScriptProposals {
 
     // MARK: The person's answer
 
-    /// The person approved `p` as they saw it, giving it `ticked` of its variables. What is written and pinned is
-    /// `p.body`, whatever was proposed since: a newer proposal of the name stays, to be approved by itself.
-    func accept(_ p: ScriptProposal, variables ticked: [String]) throws {
-        try Self.validate(name: p.name, body: p.body, variables: p.variables)
+    /// The person approved `p` as they saw it, giving it `ticked` of its variables and `reads` of what it asked to
+    /// read of the traffic. What is written and pinned is `p.body`, whatever was proposed since: a newer proposal of
+    /// the name stays, to be approved by itself.
+    func accept(_ p: ScriptProposal, variables ticked: [String], reads: [TrafficRead] = []) throws {
+        try Self.validate(name: p.name, body: p.body, variables: p.variables, reads: p.reads)
         try Self.refusal(name: p.name)
         // The grant before the file: a file with no grant would be the owner's own script, with every variable.
-        try Scripts.setGrant(p.name, .init(digest: p.digest, allowed: true, proposed: true, declared: p.variables, variables: ticked.filter(p.variables.contains)))
+        try Scripts.setGrant(p.name, .init(digest: p.digest, allowed: true, proposed: true, declared: p.variables, variables: ticked.filter(p.variables.contains),
+                                           declaredReads: p.reads, reads: reads.filter(p.reads.contains)))
         Scripts.prepareFolder()
         let url = Scripts.folder.appendingPathComponent(p.name)
         try Data(p.body.utf8).write(to: url, options: .atomic)
@@ -158,6 +180,7 @@ final class ScriptProposals {
 
 /// The control channel a proposed script gets in place of the engine's: the commands that act on and read the
 /// screen as an agent may, and nothing else. The engine's own takes more (the app's traffic, files to write, quit).
+/// `traffic ADDRESS FIELD` is answered here, never by the engine: one value the person allowed (ScriptTraffic).
 final class ScriptChannel {
     let port: Int
     let token = UUID().uuidString
@@ -165,6 +188,7 @@ final class ScriptChannel {
     private var ended = false
     private var open: Set<Int32> = []
     private let send: (String) -> String
+    private let traffic: ScriptTraffic?
 
     static let allowed: [NSRegularExpression] = [
         "ping|nodes|activity|back|home",
@@ -179,9 +203,23 @@ final class ScriptChannel {
         allowed.contains { $0.firstMatch(in: command, range: NSRange(command.startIndex..., in: command)) != nil }
     }
 
+    /// What `traffic ADDRESS FIELD` is answered with: `value64` and the value in base64, `wait` and why there is
+    /// none yet, or an error.
+    static func answer(_ line: String, from traffic: ScriptTraffic?) -> String {
+        let p = line.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        guard p.count == 3, !p[1].isEmpty, !p[2].isEmpty else { return "error: traffic takes an address and a field: gr traffic https://login.example.com/device/code device_code" }
+        guard let traffic else { return "error: this script reads none of the app's traffic" }
+        switch traffic.answer(address: p[1], field: p[2]) {
+        case .value(let v): return "value64 " + Data(v.utf8).base64EncodedString()
+        case .waiting(let why): return "wait " + why
+        case .refused(let why): return "error: " + why
+        }
+    }
+
     /// `send`: one command to the simulator, its answer back. Called on this channel's own threads.
-    init?(send: @escaping (String) -> String) {
+    init?(send: @escaping (String) -> String, traffic: ScriptTraffic? = nil) {
         self.send = send
+        self.traffic = traffic
         let s = socket(AF_INET, SOCK_STREAM, 0)
         guard s >= 0 else { return nil }
         _ = fcntl(s, F_SETFD, FD_CLOEXEC)
@@ -247,6 +285,8 @@ final class ScriptChannel {
                 guard line == "auth " + token else { _ = Self.write(c, "error: not this script's simulator"); return }
                 known = true
                 answer = "ok"
+            } else if line.hasPrefix("traffic ") {
+                answer = Self.answer(line, from: traffic)
             } else if Self.allows(line) {
                 answer = send(line).replacingOccurrences(of: "\n", with: " ")
             } else {
@@ -286,10 +326,17 @@ extension AgentTools {
         "propose_script", "Propose a script for the owner to approve (a sign-in, when scripts lists none): they read all of it in Greenroom, and only then can "
             + "run_script run it, exactly as they saw it. It gets only the variables you name and they tick, as environment variables: never put a password in it. "
             + "gr on its PATH drives the simulator: gr wait TEXT [SECONDS], gone TEXT, tap-text TEXT, type TEXT, key ENTER, tap X Y, swipe X1 Y1 X2 Y2, back, home, "
-            + "open URL, nodes, activity. Proposing the same name again replaces what waits; an approved one keeps running as it was until the new one is approved.",
+            + "open URL, nodes, activity. Of the app's traffic it sees only what reads names and the owner ticks: gr traffic ADDRESS FIELD [SECONDS] prints that "
+            + "field (one line) of the newest JSON answer from that address to a request made after the script started (a device-code sign-in's id), masked in its output. "
+            + "It may use the network itself (curl, to approve a device code): the owner is shown those lines. "
+            + "Proposing the same name again replaces what waits; an approved one keeps running as it was until the new one is approved.",
         schema(["name": ["type": "string", "description": "a file name: sign-in-myapp.sh"],
                 "body": ["type": "string", "description": "the whole script, starting with #!/bin/bash"],
                 "variables": ["type": "array", "items": ["type": "string"], "description": "the owner's variables it needs, by name (scripts lists them; one that is not there yet, they can add)"],
+                "reads": ["type": "array", "description": "what it reads of the app's traffic with gr traffic, 5 at most: one field of the JSON answers from one address each",
+                          "items": ["type": "object", "required": ["address", "field"], "properties": [
+                              "address": ["type": "string", "description": "https://login.example.com/device/code: no query; a * may stand for the path's last part (…/sessions/*)"],
+                              "field": ["type": "string", "description": "device_code, or data.session.id"]]]],
                 "why": ["type": "string", "description": "what it is for, in a sentence"], "worktree": worktree], required: ["name", "body", "why"], sim: false))
 
     func proposeScript(_ args: [String: Any], _ connection: Connection) throws -> String {
@@ -297,9 +344,17 @@ extension AgentTools {
         let why = (args["why"] as? String ?? "").components(separatedBy: .controlCharacters).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         guard !why.isEmpty, why.count <= 300 else { throw Failure(message: "why says what the script is for, in a sentence (300 characters at most)") }
         let text = body.hasSuffix("\n") ? body : body + "\n"
+        var reads: [TrafficRead] = []
+        if let given = args["reads"] {
+            guard let list = given as? [[String: Any]] else { throw Failure(message: "reads is a list of {address, field}") }
+            reads = try list.map { r in
+                guard let address = r["address"] as? String, let field = r["field"] as? String else { throw Failure(message: "each of reads has an address and a field") }
+                return TrafficRead(address: address, field: field)
+            }
+        }
         let outcome: ScriptProposals.Outcome
         do {
-            outcome = try ScriptProposals.shared.propose(name: name, body: text, variables: args["variables"] as? [String] ?? [], why: why, worktree: connection.session?.worktree.path)
+            outcome = try ScriptProposals.shared.propose(name: name, body: text, variables: args["variables"] as? [String] ?? [], reads: reads, why: why, worktree: connection.session?.worktree.path)
         } catch let p as ScriptProposals.Problem { throw Failure(message: p.message) }
         guard case .waiting(let replaced) = outcome else { return "\(name) is approved as it is: run_script runs it" }
         DispatchQueue.main.async { [weak self] in

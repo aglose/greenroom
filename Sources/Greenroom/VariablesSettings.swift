@@ -269,6 +269,13 @@ struct ScriptsSection: View {
         onChangedState?(approvals.values.contains(.changed) || !proposals.isEmpty)
     }
 
+    /// What a script an agent proposed is held to, in a line.
+    static func narrow(_ g: Scripts.Grant) -> String {
+        let gets = g.variables.isEmpty ? "no variables" : g.variables.joined(separator: ", ")
+        let reads = g.reads.isEmpty ? "" : " · reads " + g.reads.map(\.field).joined(separator: ", ") + " of the app's traffic"
+        return "Proposed by an agent · gets " + gets + reads + " · runs only as approved"
+    }
+
     private func openInEditor(_ script: Scripts.Script) {
         if let editor = NSWorkspace.shared.urlForApplication(toOpen: .plainText) {
             NSWorkspace.shared.open([script.url], withApplicationAt: editor, configuration: NSWorkspace.OpenConfiguration())
@@ -356,7 +363,7 @@ struct ScriptsSection: View {
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(SettingsTheme.mute)
                                     if let g = grants[s.name] {
-                                        Text("Proposed by an agent · gets " + (g.variables.isEmpty ? "no variables" : g.variables.joined(separator: ", ")) + " · runs only as approved")
+                                        Text(Self.narrow(g))
                                             .font(.system(size: 11.5))
                                             .foregroundStyle(SettingsTheme.mute)
                                     }

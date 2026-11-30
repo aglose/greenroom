@@ -17,7 +17,9 @@ import Security
 ///   as it was when allowed: the approval is the file's SHA-256, in the Keychain. An agent never reads a variable.
 /// - A script an agent proposed (ScriptProposals) is the person's once they approved it, and stays narrower than one
 ///   they wrote: whoever runs it, it gets only the variables they ticked, a control channel with the commands an
-///   agent may use (ScriptChannel), and it runs only as it was approved.
+///   agent may use (ScriptChannel), and it runs only as it was approved. Of the app's traffic it reads the fields
+///   they ticked and nothing else (`gr traffic`, ScriptTraffic); the person's own scripts keep the engine's channel,
+///   whole requests included (`gr network detail ID`).
 enum Scripts {
     struct Script: Equatable {
         let url: URL
@@ -162,9 +164,25 @@ enum Scripts {
         }
 
         cmd=${1:-}
-        [ -n "$cmd" ] || { echo "usage: gr tap-text TEXT | type TEXT | wait TEXT [SECONDS] | gone TEXT [SECONDS] | open URL | COMMAND..." >&2; exit 2; }
+        [ -n "$cmd" ] || { echo "usage: gr tap-text TEXT | type TEXT | wait TEXT [SECONDS] | gone TEXT [SECONDS] | open URL | traffic ADDRESS FIELD [SECONDS] | COMMAND..." >&2; exit 2; }
         shift
         case $cmd in
+          traffic)
+            # One field of the app's traffic, for a script an agent proposed: what its proposal named and the owner ticked.
+            [ -n "${GREENROOM_TRAFFIC:-}" ] || { echo "gr: traffic is for a script an agent proposed; in your own, gr network detail ID answers a whole request" >&2; exit 2; }
+            [ $# -ge 2 ] || { echo "usage: gr traffic ADDRESS FIELD [SECONDS]" >&2; exit 2; }
+            secs=${3:-20}
+            end=$(( $(date +%s) + secs ))
+            while :; do
+              got=$(send "traffic $1 $2") || [ -n "$got" ] || exit 2   # no answer: send has said why
+              case $got in
+                "value64 "*) printf '%s' "${got#value64 }" | base64 --decode; echo; exit 0 ;;
+                "wait "*) why=${got#wait } ;;
+                *) echo "gr: ${got#error: }" >&2; exit 1 ;;
+              esac
+              [ "$(date +%s)" -lt "$end" ] || { echo "gr: $why within $secs s" >&2; exit 1; }
+              sleep 0.3
+            done ;;
           type)
             send "type64 $(printf '%s' "$*" | base64 | tr -d '\n')" >/dev/null ;;
           tap-text)
@@ -212,6 +230,9 @@ enum Scripts {
         var proposed = false
         var declared: [String] = []
         var variables: [String] = []
+        /// What it asked to read of the app's traffic, and what of that the person ticked: all it ever reads of it.
+        var declaredReads: [TrafficRead] = []
+        var reads: [TrafficRead] = []
     }
 
     struct KeychainProblem: LocalizedError {
@@ -279,12 +300,13 @@ enum Scripts {
     }
 
     /// The person read a proposed script again (`body` is what they were shown) and allows that, with these of its
-    /// declared variables. The file is left alone: if it is not what they read, it is still refused.
-    static func approveRead(_ name: String, body: String, variables: [String]) throws {
+    /// declared variables and reads. The file is left alone: if it is not what they read, it is still refused.
+    static func approveRead(_ name: String, body: String, variables: [String], reads: [TrafficRead] = []) throws {
         guard var g = try grant(name), g.proposed else { return }
         g.digest = digest(Data(body.utf8))
         g.allowed = true
         g.variables = variables.filter(g.declared.contains)
+        g.reads = reads.filter(g.declaredReads.contains)
         try setGrant(name, g)
     }
 
@@ -292,6 +314,20 @@ enum Scripts {
     /// their shell exports.
     static func plain(_ env: [String: String]) -> [String: String] {
         env.filter { ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM"].contains($0.key) || $0.key.hasPrefix("LC_") }
+    }
+}
+
+extension Scripts.Grant {
+    /// One written before a proposed script could read any of the traffic reads none.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        digest = try c.decode(String.self, forKey: .digest)
+        allowed = try c.decodeIfPresent(Bool.self, forKey: .allowed) ?? true
+        proposed = try c.decodeIfPresent(Bool.self, forKey: .proposed) ?? false
+        declared = try c.decodeIfPresent([String].self, forKey: .declared) ?? []
+        variables = try c.decodeIfPresent([String].self, forKey: .variables) ?? []
+        declaredReads = try c.decodeIfPresent([TrafficRead].self, forKey: .declaredReads) ?? []
+        reads = try c.decodeIfPresent([TrafficRead].self, forKey: .reads) ?? []
     }
 }
 
@@ -359,9 +395,15 @@ final class ScriptRun {
         for v in vars { full[v.name] = v.value }
         var channel: ScriptChannel?
         defer { channel?.end() }
-        if scope != nil {
+        // What it reads of the app's traffic is masked in its output, like a secret it was given.
+        var traffic: ScriptTraffic?
+        if let scope {
             let target = sim
-            guard let c = ScriptChannel(send: { target?.sendSync($0) ?? "error: the simulator has gone" }) else {
+            let reads = ScriptTraffic(reads: scope.reads, since: Date(), requests: { target?.activity.requests ?? [] },
+                                      detail: { target?.sendSync("network detail \($0)") ?? "error: the simulator has gone" })
+            traffic = reads
+            env["GREENROOM_TRAFFIC"] = "1"
+            guard let c = ScriptChannel(send: { target?.sendSync($0) ?? "error: the simulator has gone" }, traffic: reads) else {
                 return refused("Could not open a channel to the simulator for \(script.name)")
             }
             channel = c
@@ -389,7 +431,9 @@ final class ScriptRun {
         var splitter = LineSplitter()
         let emit: ([String]) -> Void = { [weak self] raw in
             guard let self, !raw.isEmpty else { return }
-            let masked = raw.map { Variables.mask($0, secrets) }
+            let read = (traffic?.values ?? []).filter { $0.count >= 3 }
+            let hide = read.isEmpty ? secrets : (secrets + read).sorted { $0.count > $1.count }
+            let masked = raw.map { Variables.mask($0, hide) }
             self.lock.lock(); self.lines.append(contentsOf: masked); if self.lines.count > 5000 { self.lines.removeFirst(self.lines.count - 5000) }; self.lock.unlock()
             DispatchQueue.main.async { masked.forEach { self.onLine?($0) } }
         }
