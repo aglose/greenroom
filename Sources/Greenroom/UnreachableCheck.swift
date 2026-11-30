@@ -57,6 +57,19 @@ enum UnreachableCheck {
         expect(Unreachable.split("[::1]:8080", dns: false) == ("::1", 8080), "an IPv6 address and port")
         expect(Unreachable.split("example.com:443", dns: false) == ("example.com", 443), "a name and port")
         expect(!MacAddress.current().isEmpty, "this Mac's own addresses are read")
+        // network_rule's note on connections no rule reaches, from the engine's own lines in a simulator's log.
+        let notes = AgentTools.ruleNotes(log: """
+            [apksim] network: api.example.test:443 offers h2 alone: carried as a tunnel, so no inspector rule applies to it
+            [apksim] network: rule 1 added
+            [apksim] network: api.example.test:443 offers h2 alone: carried as a tunnel, so no inspector rule applies to it
+            [apksim] network: cdn.example.test:443 connected directly by okhttp3.Factory (it makes only connected sockets): no rule, mapping or condition reaches it
+            the app says: there is no rule here
+            """)
+        expect(notes == ["api.example.test:443 offers h2 alone: carried as a tunnel, so no inspector rule applies to it",
+                         "cdn.example.test:443 connected directly by okhttp3.Factory (it makes only connected sockets): no rule, mapping or condition reaches it"],
+               "the engine's lines about connections no rule reaches, each once: \(notes)")
+        expect(AgentTools.ruleNotes(log: "[apksim] network: reset GET https://a/b (flaky)\n").isEmpty, "other network lines are no note")
+
         print(ok ? "[greenroom] unreachable: all ok" : "[greenroom] unreachable: FAILED")
         exit(ok ? 0 : 1)
     }

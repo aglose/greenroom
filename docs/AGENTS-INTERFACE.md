@@ -252,7 +252,7 @@ The answers are built to be cheap to read:
 | Tool | |
 | --- | --- |
 | `network` | the app's HTTP traffic as the Network pane has it: `#12 GET 200 84 ms 3.1 KB https://...` (`mocked` when a rule answered), `filter`, `failed`, `limit`. With `id`: that exchange's headers and bodies, JSON pretty-printed, cut at 8 KB; `Authorization`, `Cookie`, `Set-Cookie` and any header named like a token, secret, password or API key are `••••` |
-| `network_rule` | the Network pane's rules: `list`, `add` (`method`, `pattern` with `*`, `status` or 0 to only delay, `body`, `patch` for a JSON merge patch over the server's answer, `content_type`, `latency_ms`), `remove` (`rule`), `clear` |
+| `network_rule` | the Network pane's rules: `list`, `add` (`method`, `pattern` with `*`, `status` or 0 to only delay, `body`, `patch` for a JSON merge patch over the server's answer, `content_type`, `latency_ms`), `remove` (`rule`), `clear`. The list ends with what the engine said about connections no rule reaches (a client that speaks HTTP/2 alone is carried as a tunnel): `network` still lists their requests, and a rule on them stays at 0 hits |
 | `perf` | frame rate, p50/p95 frame times and the share on pace since the last call, Java heap, footprint, CPU over `sample_ms`. It reads the same counter as the Diagnostics pane, so the pane's next sample starts from the agent's call |
 | `accessibility` | the Diagnostics pane's audit: each finding with its bounds and the node it is on |
 | `background` | scheduled jobs, services and alarms; `run_job` runs a job now |
