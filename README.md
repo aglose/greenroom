@@ -47,8 +47,8 @@ version of it and adds the workbench.
   agent wait (it can still read the screen) while every other session's goes on; Hand Back lets it act again and
   tells it so. Agents on different devices never wait for each other.
 - **CI, watched.** When a session's commit is pushed, Greenroom follows its GitHub Actions runs by itself (through
-  `gh`, your sign-in), shows them in the session's loop, fetches the APK for a repository that builds on CI so the
-  session's simulator runs it, and tells the agent how it ended. It never starts a workflow. Settings > Agents
+  `gh`, your sign-in), shows them in the session's loop, fetches the APK for a repository that builds on CI (the
+  session's simulator, when one runs, reloads on it), and tells the agent how it ended. It never starts a workflow. Settings > Agents
   turns it off.
 - Run an APK yourself from the APK screen: File > Run an APK… (⌘O) puts it on the stage, with a drop target, a file
   picker, the recent APKs and the sample app; Escape gives the stage back. An APK double-clicked in Finder opens too.

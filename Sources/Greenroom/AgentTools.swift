@@ -221,10 +221,12 @@ final class AgentTools {
             + "for it uses (main, sessions, pull requests, agents), and its walks and comparisons (a walk with other options is another map history). "
             + "Without arguments answers them and the stored skins. With skin and/or options it changes them for the repository: a running "
             + "simulator takes a new skin now, new options when it next launches. Also the launch profiles, named options for launches of "
-            + "any APK (launch's profile), from any folder: listed without arguments; profile with options saves one, with remove removes it, alone answers it.",
+            + "any APK (launch's profile), from any folder: listed without arguments; profile with options saves one, with remove removes it, alone answers it. "
+            + "default_profile names the one every simulator Greenroom starts for this repository has (the session's own included), after its options; no walk has it.",
          schema(["skin": ["type": "string", "description": "a stored skin's name, or \"\" (or off) for none"],
                  "options": ["type": "string", "description": "the whole options line, replacing the old one (\"\" for none): --appearance dark --locale de-DE ..."],
                  "profile": ["type": "string", "description": "a launch profile's name (a-z, 0-9, -): options are then the profile's, and the repository's settings stay as they are"],
+                 "default_profile": ["type": "string", "description": "the repository's default launch profile (a saved one's name), or \"\" for none"],
                  "remove": ["type": "boolean", "description": "remove the profile"], "worktree": worktree], sim: false)),
         ("simulators", "List running simulators and recently opened APKs.", schema(sim: false)),
         ("close", "Stop a simulator.", schema()),
@@ -630,6 +632,7 @@ final class AgentTools {
         let opened: Simulator?
         var note = ""
         var profileNote = profile.isEmpty ? "" : " | profile \(profile)"
+        var started = true   // not one that was already running
         var mark = true   // the simulator is the session's (not so for another app's APK)
         /// A simulator beside the session's, on a data slot of its own that nothing else uses.
         func throwaway(_ apk: URL) -> Simulator? {
@@ -711,6 +714,7 @@ final class AgentTools {
                 name = "the session's running simulator"
                 note = " (already running; \(profile.isEmpty ? "" : "profile \(profile), ")device and other options not applied)"
                 profileNote = ""
+                started = false
             } else {
                 guard let apk = found.apk else { throw Failure(message: "no build yet for \(label)") }
                 name = apk.lastPathComponent
@@ -723,6 +727,10 @@ final class AgentTools {
         }
         guard let sim = opened else { throw Failure(message: "Greenroom could not start \(name)") }
         currentSim = sim
+        if mark, started, let ws = session.flatMap({ s in DispatchQueue.main.sync { self.workbench?.sessions.workspace(at: s.workspace) } }), !ws.launchProfile.isEmpty {
+            if let problem = LaunchSettings.defaultProfile(of: ws).problem { note += " (started without the repository's default launch profile: \(problem))" }
+            else { profileNote = " | default profile \(ws.launchProfile)" + profileNote }
+        }
         // Marked as the session's, on whatever slot it runs.
         if let session, mark { DispatchQueue.main.sync { sim.agentSession = session.worktree.path } }
         let deadline = Date().addingTimeInterval(150)

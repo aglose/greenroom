@@ -52,6 +52,8 @@ final class SessionsController {
     private(set) var scanningWorkspaces = Set<String>()
     /// Slots whose simulator is to start as soon as the one that held the slot has exited.
     private var starting = Set<String>()
+    /// The APK (its path) each slot's simulator is being reloaded on, until it has started.
+    private var reloading: [String: String] = [:]
     static let noGit = "Sessions needs git: install the Command Line Tools (xcode-select --install)"
     /// The modified time of the file each session's simulator was last started from. An event for a file that is
     /// no newer (the system touching a file it has just read or cloned) is not a build.
@@ -124,7 +126,7 @@ final class SessionsController {
         Notifier.start()
         startAttentionClock()
         ciWatch.start()
-        if workspaces.contains(where: { !$0.skin.isEmpty }) { LaunchSettings.loadSkins() }   // each skin's device, for launches
+        if workspaces.contains(where: { !$0.skin.isEmpty || !$0.launchProfile.isEmpty }) { LaunchSettings.loadSkins() }   // each skin's device, for launches
         DevHooks.shared.owns = { [weak self] sim in self?.session(forSimulator: sim) != nil }   // reloaded here, once
         evidence.controller = self
         evidence.store = store
@@ -553,7 +555,8 @@ final class SessionsController {
             menu.addItem(noLocal)
             let launch = ClosureMenuItem("Skin & Launch Options…") { [weak self] in self?.editLaunchSettings(for: workspace) }
             launch.image = NSImage(systemSymbolName: "iphone", accessibilityDescription: nil)
-            let bits = [ws.skin.isEmpty ? nil : "skin \(ws.skin)", ws.launchOptions.isEmpty ? nil : ws.launchOptions].compactMap { $0 }
+            let bits = [ws.skin.isEmpty ? nil : "skin \(ws.skin)", ws.launchOptions.isEmpty ? nil : ws.launchOptions,
+                        ws.launchProfile.isEmpty ? nil : "launch profile \(ws.launchProfile)"].compactMap { $0 }
             launch.toolTip = bits.isEmpty ? "Pick a device skin and extra apksim options for this repository's simulators" : bits.joined(separator: " · ")
             menu.addItem(launch)
             menu.addItem(ClosureMenuItem(ws.hasPRFetchScript ? "Edit PR APK Script Settings…" : "Configure PR APK Script…") { [weak self] in
@@ -650,10 +653,13 @@ final class SessionsController {
         let isTrunkPath: (URL) -> Bool = { url in
             url.resolvingSymlinksInPath().path.hasPrefix(trunkResolved) || url.path.hasPrefix(trunkRaw)
         }
+        // Not part of the scan: that takes minutes with many worktrees, and is dropped when a newer one takes its place.
+        let bases = Task { @MainActor in
+            for ws in spaces { if let base = await Git.correctedBase(of: ws) { self.correctBase(base, of: ws.root) } }
+        }
         Task { @MainActor in
-            let scanned = await Task.detached(priority: .userInitiated) { () -> (all: [Session], live: Set<String>, complete: Bool, bases: [String: String]) in
+            let scanned = await Task.detached(priority: .userInitiated) { () -> (all: [Session], live: Set<String>, complete: Bool) in
                 var all: [Session] = []
-                var bases: [String: String] = [:]
                 var live = Set<String>()
                 var complete = Git.available
                 for ws in spaces {
@@ -662,10 +668,6 @@ final class SessionsController {
                     let wsModule = ws.module
                     let wsRootPath = ws.root.path
                     let skipLocalScan = ws.skipLocalAPKScan
-                    // A repository added before its default branch was looked for has "origin/main" whatever it has: put
-                    // right when there is no such branch. A base that is there, or any other, is the person's.
-                    if ws.baseRef == Workspace.usualBase, !(await Git.isCommit("refs/remotes/" + ws.baseRef, in: ws.root)),
-                       let base = await Git.defaultBase(of: ws.root), base != ws.baseRef { bases[wsRootPath] = base }
                     let list = await Git.worktrees(of: ws.root, lane: .scan)
                     if list.isEmpty {
                         complete = false   // git failed, or the repository moved: do not judge by it
@@ -723,13 +725,10 @@ final class SessionsController {
                         all.append(session)
                     }
                 }
-                return (all, live, complete, bases)
+                return (all, live, complete)
             }.value
+            await bases.value   // main's rows below are of the base as it was put right
             guard epoch == self.refreshEpoch else { return }
-            for i in self.workspaces.indices where self.workspaces[i].baseRef == Workspace.usualBase {
-                if let base = scanned.bases[self.workspaces[i].root.path] { self.workspaces[i].baseRef = base }
-            }
-            if !scanned.bases.isEmpty { self.store.saveWorkspaces(self.workspaces) }
             self.refreshing = false
             self.scanningWorkspaces = []
             self.activeScanGate = nil
@@ -761,6 +760,14 @@ final class SessionsController {
                 self.refresh()
             }
         }
+    }
+
+    /// Puts a stored base right (`Git.correctedBase`), unless somebody chose one meanwhile.
+    func correctBase(_ base: String, of root: URL) {
+        guard let i = workspaces.firstIndex(where: { $0.root.path == root.path }), workspaces[i].baseRef == Workspace.usualBase else { return }
+        workspaces[i].baseRef = base
+        store.saveWorkspaces(workspaces)
+        onChange?()
     }
 
     /// The rows the sidebar shows, by repository, with each session's simulator (when one is alive) attached, in the
@@ -1023,8 +1030,15 @@ final class SessionsController {
         refresh(supersede: true)
     }
 
-    /// The repository's own skin and apksim options (LaunchSettings.swift), for a launch of one of its simulators.
-    func launchOptions(forWorkspace root: URL) -> [String] { LaunchSettings.options(for: workspace(at: root)) }
+    /// The repository's own skin and apksim options, then its default launch profile's (LaunchSettings.swift), for a
+    /// launch of one of its simulators. A profile that is gone fails no launch: the person is told it goes without.
+    func launchOptions(forWorkspace root: URL) -> [String] {
+        let ws = workspace(at: root)
+        if let problem = LaunchSettings.defaultProfile(of: ws).problem {
+            workbench?.toast.show("\(root.lastPathComponent) starts without its launch profile: \(problem)", problem: true)
+        }
+        return LaunchSettings.launchOptions(for: ws)
+    }
     /// The same for a walk's or a comparison's launches, and the profile part saying so, by the repository's root.
     func walkLaunchOptions(forWorkspace root: URL?) -> [String] { LaunchSettings.walkOptions(for: root.flatMap { workspace(at: $0) }) }
     func walkLaunchKey(forWorkspace root: URL?) -> String? { LaunchSettings.walkKey(for: root.flatMap { workspace(at: $0) }) }
@@ -1045,7 +1059,7 @@ final class SessionsController {
         workspaces[i].launchOptions = options
         workspaces[i].launchAsked = true
         store.saveWorkspaces(workspaces)
-        if skinChanged {
+        if skinChanged, DevHooks.value("--skin", in: LaunchSettings.defaultProfile(of: workspaces[i]).words) == nil {   // a profile's skin wins
             for sim in Engine.shared.simulators where sim.isAlive && workspaceRoot(of: sim)?.path == root.path {
                 sim.send("skin \(skin.isEmpty ? "off" : skin)") { _ in }
             }
@@ -1056,6 +1070,16 @@ final class SessionsController {
                 ? "Saved \(root.lastPathComponent)'s launch options: its simulators take them when they next launch"
                 : "Saved \(root.lastPathComponent)'s launch options")
         }
+        onChange?()
+    }
+
+    /// Names the launch profile the repository's simulators start with ("" for none): when they next launch.
+    func setLaunchProfile(_ name: String, for root: URL) {
+        guard let i = workspaces.firstIndex(where: { $0.root.path == root.path }), workspaces[i].launchProfile != name else { return }
+        workspaces[i].launchProfile = name
+        store.saveWorkspaces(workspaces)
+        workbench?.toast.show(name.isEmpty ? "\(root.lastPathComponent)'s simulators start with no launch profile"
+                                           : "\(root.lastPathComponent)'s simulators start with the launch profile \(name) from now on")
         onChange?()
     }
 
@@ -1214,13 +1238,26 @@ final class SessionsController {
     /// swap's swap -> recreate -> relaunch ladder plugs in.
     private func reload(_ old: Simulator, of session: Session, to apk: URL) {
         launched[session.slot] = Self.modified(apk)
+        let path = apk.resolvingSymlinksInPath().path
+        reloading[session.slot] = path
         DevHooks.shared.relaunch(old, apk: apk, options: old.options) { [weak self] new in
-            guard let self, let new else { return }
+            guard let self else { return }
+            if self.reloading[session.slot] == path { self.reloading[session.slot] = nil }
+            guard let new else { return }
             new.displayLabel = session.simLabel
             self.workbench?.refreshCaptions()
             self.workbench?.toast.show("Reloaded \(session.title) on its new build")
             self.onReload?(session, new)
         }
+    }
+
+    /// What the session's simulator does with `build`, its newest, in words for its agent.
+    func whatRuns(_ build: Build, of session: Session) -> String {
+        let path = build.apk.resolvingSymlinksInPath().path
+        if reloading[session.slot] == path { return "the session's simulator reloads on it" }
+        if starting.contains(session.slot) { return "the session's simulator is starting (simulators says from which APK)" }
+        guard let sim = simulator(for: session) else { return "no simulator of the session runs it (launch starts the session's)" }
+        return sim.apk.resolvingSymlinksInPath().path == path ? "the session's simulator runs it" : "the session's simulator runs another build"
     }
 
     /// A build a recipe made, filed in the store: it is the session's newest, and its simulator (if one is alive,

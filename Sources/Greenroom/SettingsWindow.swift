@@ -601,6 +601,9 @@ struct WorkspaceRecipesSection: View {
     @State private var disableLocalBuilds = false
     @State private var skin = ""
     @State private var launchOptions = ""
+    @State private var launchProfile = ""
+    @State private var shownProfile = ""
+    @State private var profiles: [String] = []
     @State private var skins: [LaunchSettings.Skin] = LaunchSettings.cachedSkins
     @State private var remoteSandbox = ""
     @State private var remoteTemplate = ""
@@ -643,6 +646,9 @@ struct WorkspaceRecipesSection: View {
         disableLocalBuilds = ws.disableLocalBuilds
         skin = ws.skin
         launchOptions = ws.launchOptions
+        launchProfile = ws.launchProfile
+        shownProfile = ws.launchProfile
+        profiles = ((try? LaunchProfiles.all()) ?? [:]).keys.sorted()
         LaunchSettings.loadSkins { skins = $0 }
         remoteSandbox = ws.remote.sandbox
         remoteTemplate = ws.remote.template
@@ -666,6 +672,7 @@ struct WorkspaceRecipesSection: View {
         c.workspaces[i].remote.template = remoteTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
         c.store.saveWorkspaces(c.workspaces)
         c.setLaunch(skin: skin, options: launchOptions.trimmingCharacters(in: .whitespacesAndNewlines), for: ws.root)
+        if launchProfile != shownProfile { c.setLaunchProfile(launchProfile, for: ws.root); shownProfile = launchProfile }   // an agent may have set one meanwhile
         if moduleChanged { c.setAppModule(newMod, for: ws.root, silent: true) }
         if scanChanged { c.setSkipLocalAPKScan(skipLocalAPKScan, for: ws.root, silent: true) }
         if disableChanged { c.setDisableLocalBuilds(disableLocalBuilds, for: ws.root, silent: true) }
@@ -830,6 +837,21 @@ struct WorkspaceRecipesSection: View {
                         Text("Left out (Greenroom sets these itself): " + dropped.joined(separator: ", "))
                             .font(.system(size: 11))
                             .foregroundStyle(SettingsTheme.warning)
+                    }
+                    if !profiles.isEmpty || !launchProfile.isEmpty {   // an agent saves them (launch_settings)
+                        HStack(spacing: 8) {
+                            Text("Launch profile")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(SettingsTheme.mute)
+                            Picker("", selection: $launchProfile) {
+                                Text("None").tag("")
+                                ForEach(profiles, id: \.self) { Text($0).tag($0) }
+                                if !launchProfile.isEmpty, !profiles.contains(launchProfile) { Text("\(launchProfile) (not found)").tag(launchProfile) }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 260)
+                            Spacer()
+                        }
                     }
                 }
 

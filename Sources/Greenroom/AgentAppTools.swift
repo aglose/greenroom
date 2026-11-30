@@ -52,7 +52,7 @@ extension AgentTools {
         let action = args["action"] as? String
         switch name {
         case "app", "workspace": return args["setting"] == nil && args["value"] == nil && args["skin"] == nil && args["options"] == nil
-        case "launch_settings": return args["skin"] == nil && args["options"] == nil && args["remove"] as? Bool != true
+        case "launch_settings": return args["skin"] == nil && args["options"] == nil && args["default_profile"].map { $0 is NSNull } ?? true && args["remove"] as? Bool != true
         case "jobs", "pull_requests", "network_rule", "checkpoint": return action == nil || action == "list"
         case "recorder", "devtools": return action == nil || action == "status" || action == "list" || action == "har_list"
         case "snapshots": return action == nil || action == "status"
@@ -198,7 +198,7 @@ extension AgentTools {
 
     private func workspaceTool(_ args: [String: Any], _ connection: Connection) throws -> String {
         guard let wb = workbench else { throw Failure(message: "Greenroom is not ready") }
-        var ws = try workspaceNamed(args["repo"] as? String, connection)
+        var ws = withBase(try workspaceNamed(args["repo"] as? String, connection))
         if let key = args["setting"] as? String {
             guard let value = (args["value"] as? String)?.trimmingCharacters(in: .whitespaces) else { throw Failure(message: "setting needs value") }
             let root = ws.root
@@ -218,6 +218,12 @@ extension AgentTools {
             switch key {
             case "base_ref":
                 guard value.range(of: "^[A-Za-z0-9._/-]{1,200}$", options: .regularExpression) != nil, !value.contains("..") else { throw Failure(message: "base_ref is a branch, tag or commit (origin/main)") }
+                var asked = ws
+                asked.baseRef = value
+                let chosen = asked
+                if let other = blocking({ await Git.correctedBase(of: chosen) }) {   // it would be put right again at once
+                    throw Failure(message: "there is no \(value) here: the default branch is \(other) (git fetch gets a branch the remote has)")
+                }
                 update { $0.baseRef = value }
             case "module":
                 guard value.isEmpty || value.range(of: "^[A-Za-z0-9_:.-]{1,120}$", options: .regularExpression) != nil else { throw Failure(message: "module is a Gradle module (app, :feature:app), or \"\" for the one Greenroom finds") }
@@ -242,8 +248,8 @@ extension AgentTools {
             case "ci_workflow": let v = try safeText(value, key); update { $0.ci.workflow = v }
             case "ci_artifact": let v = try safeText(value, key); update { $0.ci.artifact = v }
             case "ci_apk": let v = try safeText(value, key); update { $0.ci.apk = v }
-            case "skin", "launch_options", "options":
-                throw Failure(message: "launch_settings changes the skin and launch options")
+            case "skin", "launch_options", "options", "default_profile":
+                throw Failure(message: "launch_settings changes the skin, launch options and default profile")
             case "share_maps", "share_signed_in_maps", "remote_consent", "recipes", "pr_fetch_script", "record_agent":
                 throw Failure(message: "\(key) is the owner's to change, in Greenroom > Settings > Recipes (it uploads to a remote, runs a program, or watches you)")
             default:
@@ -261,7 +267,7 @@ extension AgentTools {
         let custom = ws.recipes.keys.sorted()
         return [
             "\(ws.root.lastPathComponent) (\(Self.tilde(ws.root.path)))",
-            "base_ref = \(ws.baseRef)",
+            "base_ref = \(ws.baseRef)\(baseNote(ws))",
             "module = \(ws.module ?? "(found by Greenroom)")",
             "variant = \(ws.variant)",
             "default_recipe = \(ws.defaultRecipeName) (recipes: \(ws.recipeNames.joined(separator: ", ")))",
@@ -269,7 +275,7 @@ extension AgentTools {
             "walk_with_data = \(onOff(ws.walkWithData)), quick_walk = \(onOff(ws.quickWalk)), keep_main = \(onOff(ws.keepMain)), unsigned_baseline = \(onOff(ws.unsignedBaseline))",
             "skip_local_apk_scan = \(onOff(ws.skipLocalAPKScan)), disable_local_builds = \(onOff(ws.disableLocalBuilds))",
             "ci_workflow = \(ws.ci.workflow.isEmpty ? "none" : ws.ci.workflow), ci_artifact = \(ws.ci.artifact.isEmpty ? "any" : ws.ci.artifact), ci_apk = \(ws.ci.apk.isEmpty ? "*.apk" : ws.ci.apk)",
-            "skin = \(ws.skin.isEmpty ? "none" : ws.skin), launch options = \(ws.launchOptions.isEmpty ? "none" : ws.launchOptions) (launch_settings)",
+            "skin = \(ws.skin.isEmpty ? "none" : ws.skin), launch options = \(ws.launchOptions.isEmpty ? "none" : ws.launchOptions), default launch profile = \(ws.launchProfile.isEmpty ? "none" : ws.launchProfile) (launch_settings)",
             "owner's: share_maps = \(onOff(ws.shareMaps)), share_signed_in_maps = \(onOff(ws.shareSignedInMaps)), remote builds = \(ws.remote.consent == true ? "allowed" : "not allowed"), "
                 + "record_agent = \(onOff(ws.recordAgent)), pr_fetch_script = \(ws.prFetchScript.isEmpty ? "none" : "set"), custom recipes = \(custom.isEmpty ? "none" : custom.joined(separator: ", "))",
         ].joined(separator: "\n")

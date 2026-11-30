@@ -180,12 +180,41 @@ enum Git {
         return State(branch: branch?.isEmpty == false ? branch : nil, head: head, dirty: !changed.isEmpty, ahead: ahead, sourcesDate: newest)
     }
 
+    /// The remote's default branch as it was last fetched (`origin/HEAD`), or nil when that is not known.
+    static func remoteDefault(of repo: URL) async -> String? {
+        let head = (await run(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], in: repo))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !head.isEmpty, await isCommit("refs/remotes/" + head, in: repo) else { return nil }   // it can name a branch that is gone
+        return head
+    }
+
+    /// What the base of `ws` should be instead, when it was stored before the default branch was looked for ("origin/main"
+    /// whatever the repository has) and there is no such branch. Nil for a base that is there, or any other: the person's.
+    static func correctedBase(of ws: Workspace) async -> String? {
+        // Asked so that a git that failed (nil) is not taken for a branch that is not there ("").
+        guard ws.baseRef == Workspace.usualBase,
+              let found = await run(["for-each-ref", "--format=%(refname)", "refs/remotes/" + ws.baseRef], in: ws.root), found.isEmpty,
+              let base = await defaultBase(of: ws.root), base != ws.baseRef else { return nil }
+        return base
+    }
+
+    /// What an agent is told of the base of `ws`: that it is not there, or that the remote's default branch is another.
+    /// Nil when there is nothing to say.
+    static func baseNote(of ws: Workspace) async -> String? {
+        var there = false
+        for ref in ws.baseRefs where !there { there = await isCommit(ref, in: ws.root) }
+        if !there {
+            let other = await defaultBase(of: ws.root).map { "the default branch is \($0)" } ?? "git fetch gets a branch the remote has"
+            return "there is no such branch or commit here; \(other), and workspace base_ref changes it"
+        }
+        guard let remote = await remoteDefault(of: ws.root), remote != ws.baseRef, remote != "origin/" + ws.baseRef else { return nil }
+        return "the remote's default branch is \(remote); workspace base_ref changes it"
+    }
+
     /// What a change in this repository is compared with when nobody chose: the remote's default branch
     /// (`origin/HEAD`), else its main or master, else (with no remote called origin) the local one, named as the
     /// remote's it becomes once pushed (see `Workspace.baseRefs`). Nil when there is none. Reads what is fetched; no network.
     static func defaultBase(of repo: URL) async -> String? {
-        let head = (await run(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"], in: repo))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !head.isEmpty, await isCommit("refs/remotes/" + head, in: repo) { return head }   // it can name a branch that is gone
+        if let head = await remoteDefault(of: repo) { return head }
         let remote = (await run(["remote"], in: repo) ?? "").split(whereSeparator: \.isNewline).contains("origin")
         for name in ["main", "master"] where await isCommit((remote ? "refs/remotes/origin/" : "refs/heads/") + name, in: repo) { return "origin/" + name }
         return nil

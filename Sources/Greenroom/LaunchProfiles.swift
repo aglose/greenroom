@@ -2,7 +2,7 @@ import Foundation
 
 /// Named apksim options an agent keeps for its launches (`launch_settings profile: NAME options: LINE`, then
 /// `launch profile: NAME`), for any APK. Global to this Mac and kept in Greenroom's state folder alone: they change no
-/// repository's stored settings and no walk.
+/// repository's stored settings and no walk. A repository may name one as its default (`Workspace.launchProfile`).
 enum LaunchProfiles {
     struct Problem: Error { let message: String }
 

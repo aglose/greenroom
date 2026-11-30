@@ -40,6 +40,7 @@ extension AgentTools {
             if let ws = wb.sessions.workspaces.first(where: { $0.root.path == s.workspace.path }) { found = (s, ws) }
         }
         guard var (s, ws) = found else { throw Failure(message: Self.noSession) }
+        ws = withBase(ws)
         let wt = s.worktree
         if let state = blocking({ await Git.state(of: wt) }) {
             s.head = state.head; s.branch = state.branch; s.dirty = state.dirty; s.ahead = state.ahead
@@ -48,6 +49,17 @@ extension AgentTools {
         if Engine.agentCheck { AgentCheckHooks.adjust(&ws) }
         return (s, ws)
     }
+
+    /// `ws` with its base put right, if it is one stored before the default branch was looked for and not there: the
+    /// answer does not wait for the sidebar's own look.
+    func withBase(_ ws: Workspace) -> Workspace {
+        guard let wb = workbench, let base = blocking({ await Git.correctedBase(of: ws) }) else { return ws }
+        mainSync { wb.sessions.correctBase(base, of: ws.root) }
+        return mainSync { wb.sessions.workspace(at: ws.root) } ?? ws
+    }
+
+    /// " (why it is not what one would expect)" after the base, or "".
+    func baseNote(_ ws: Workspace) -> String { blocking { await Git.baseNote(of: ws) }.map { " (\($0))" } ?? "" }
 
     /// The base branch by the name `changes` finds it under: the local branch when the remote's is not there.
     private func baseName(_ s: Session, _ ws: Workspace) -> String {
@@ -104,8 +116,8 @@ extension AgentTools {
         let name = mainSync { ws.defaultRecipeName }
         let others = ws.recipeNames.filter { $0 != name }
         lines.append("default recipe: \(name)" + (others.isEmpty ? "" : " (others: \(others.joined(separator: ", ")))"))
-        lines.append("base: \(baseName(s, ws))")
-        lines.append("launch: skin \(ws.skin.isEmpty ? "none" : ws.skin), options \(ws.launchOptions.isEmpty ? "none" : ws.launchOptions) (launch_settings changes them)")
+        lines.append("base: \(baseName(s, ws))\(baseNote(ws))")
+        lines.append("launch: skin \(ws.skin.isEmpty ? "none" : ws.skin), options \(ws.launchOptions.isEmpty ? "none" : ws.launchOptions)\(ws.launchProfile.isEmpty ? "" : ", default profile \(profileWord(ws))") (launch_settings changes them)")
         let sim = mainSync { wb.sessions.simulator(for: s) }
         lines.append(sim.map { "simulator: \(id($0)) running" } ?? "simulator: none (launch starts it)")
         if let c = s.agent {
@@ -119,13 +131,22 @@ extension AgentTools {
 
     // MARK: launch_settings
 
+    /// The repository's default launch profile, and what is wrong with it when something is.
+    private func profileWord(_ ws: Workspace) -> String {
+        ws.launchProfile.isEmpty ? "none" : ws.launchProfile + (LaunchSettings.defaultProfile(of: ws).problem.map { " (\($0): launches go without it)" } ?? "")
+    }
+
     func launchSettingsTool(_ args: [String: Any], _ connection: Connection) throws -> String {
         if let given = args["profile"], !(given is NSNull) { return try launchProfile(given as? String ?? "", args) }   // never the repository's options then
         guard args["remove"] == nil || args["remove"] as? Bool == false || args["remove"] is NSNull else { throw Failure(message: "remove needs profile: the launch profile's name") }
         guard let wb = workbench else { throw Failure(message: Self.noSession) }
         let skinArg = (args["skin"] as? String)?.trimmingCharacters(in: .whitespaces)
         let optionsArg = (args["options"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if skinArg != nil || optionsArg != nil { _ = try tied(connection) }   // refused before the skins are listed
+        let given = args["default_profile"].flatMap { $0 is NSNull ? nil : $0 }
+        let defaultArg = (given as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if given != nil, defaultArg == nil { throw Failure(message: "default_profile is a launch profile's name, or \"\" for none") }
+        if skinArg != nil || optionsArg != nil || defaultArg != nil { _ = try tied(connection) }   // refused before the skins are listed
+        if let name = defaultArg, !name.isEmpty { _ = try mapped { try LaunchProfiles.words(name) } }   // before anything is changed
         let skins: [LaunchSettings.Skin] = {
             let done = DispatchSemaphore(value: 0)
             var listed: [LaunchSettings.Skin] = []
@@ -136,7 +157,7 @@ extension AgentTools {
         let ws: Workspace
         do { ws = try tied(connection).workspace } catch let f as Failure {
             // No repository here: the skins and profiles are for any launch, and only the repository's own settings need one.
-            guard skinArg == nil, optionsArg == nil else { throw f }
+            guard skinArg == nil, optionsArg == nil, defaultArg == nil else { throw f }
             return ([stored] + profileLines() + ["repository: none (\(f.message))"]).joined(separator: "\n")
         }
         var lines: [String] = []
@@ -152,10 +173,15 @@ extension AgentTools {
             lines.append("saved for \(ws.root.lastPathComponent): a running simulator takes the skin now, the options when it next launches")
             if !dropped.isEmpty { lines.append("left out (Greenroom sets these itself): \(dropped.joined(separator: ", "))") }
         }
+        if let defaultArg {
+            mainSync { wb.sessions.setLaunchProfile(defaultArg, for: ws.root) }
+            lines.append(defaultArg.isEmpty ? "\(ws.root.lastPathComponent) has no default launch profile" : "the simulators of \(ws.root.lastPathComponent) start with profile \(defaultArg) when they next launch")
+        }
         let now = mainSync { wb.sessions.workspaces.first { $0.root.path == ws.root.path } } ?? ws
         lines.append("skin: \(now.skin.isEmpty ? "none" : now.skin)")
         lines.append("options: \(now.launchOptions.isEmpty ? "none" : now.launchOptions)")
-        let effective = mainSync { LaunchSettings.options(for: now) }
+        lines.append("default profile: \(profileWord(now))")
+        let effective = mainSync { LaunchSettings.launchOptions(for: now) }
         if !effective.isEmpty { lines.append("added to each launch: \(effective.joined(separator: " "))") }
         lines.append(stored)
         return (lines + profileLines()).joined(separator: "\n")
@@ -166,13 +192,15 @@ extension AgentTools {
         let name = given.trimmingCharacters(in: .whitespacesAndNewlines)
         guard LaunchProfiles.isName(name) else { throw Failure(message: "a profile's name is 1 to 64 of a-z, 0-9 and - (not first)") }
         guard args["skin"] == nil || args["skin"] is NSNull else { throw Failure(message: "a profile has no skin of its own: put --skin NAME in its options") }
+        guard args["default_profile"] == nil || args["default_profile"] is NSNull else { throw Failure(message: "default_profile is the repository's: give it without profile") }
         let line = args["options"].flatMap { $0 is NSNull ? nil : $0 as? String ?? "" }
         let remove = args["remove"].flatMap { $0 is NSNull ? nil : $0 } ?? false
         guard let remove = remove as? Bool else { throw Failure(message: "remove is true or false") }
         if remove {
             guard line == nil else { throw Failure(message: "give options to save the profile or remove to remove it, not both") }
             try mapped { try LaunchProfiles.remove(name) }
-            return "removed profile \(name)"
+            let users = mainSync { workbench?.sessions.workspaces.filter { $0.launchProfile == name }.map(\.root.lastPathComponent) } ?? []
+            return "removed profile \(name)" + (users.isEmpty ? "" : ": it was the default of \(users.joined(separator: ", ")), whose simulators now start without it")
         }
         guard let line else { return "profile \(name): \(LaunchSettings.line(try mapped { try LaunchProfiles.words(name) }))" }
         let (kept, dropped) = LaunchProfiles.sanitized(LaunchSettings.tokens(line))

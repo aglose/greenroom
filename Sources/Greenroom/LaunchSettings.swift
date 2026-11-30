@@ -111,6 +111,24 @@ enum LaunchSettings {
         return out + own
     }
 
+    /// The options of the launch profile `ws` names as its default, and why it has none when the named one cannot be read.
+    static func defaultProfile(of ws: Workspace?) -> (words: [String], problem: String?) {
+        guard let name = ws?.launchProfile, !name.isEmpty else { return ([], nil) }
+        do {
+            guard let words = try LaunchProfiles.all()[name] else { return ([], "\(name) is not saved any more") }
+            return (LaunchProfiles.sanitized(words).kept, nil)
+        } catch { return ([], (error as? LaunchProfiles.Problem)?.message ?? error.localizedDescription) }
+    }
+
+    /// What `ws` adds to the launch of a simulator: its own skin and options, then its default profile's. A walk and
+    /// Changes' comparison have no profile (`walkOptions`): naming one must not change which maps a map is compared with.
+    static func launchOptions(for ws: Workspace?) -> [String] {
+        var words = defaultProfile(of: ws).words
+        if let skin = DevHooks.value("--skin", in: words), DevHooks.value("--device", in: words) == nil,
+           let d = cachedSkins.first(where: { $0.name == skin })?.device, !d.isEmpty { words += ["--device", d] }   // as `options` adds its skin's
+        return layered(options(for: ws), words)
+    }
+
     /// What `ws` adds to a walk's launches and a comparison's: the same, less `--appearance` (a walk captures the
     /// appearances its matrix names, a change tour is light).
     static func walkOptions(for ws: Workspace?) -> [String] { withoutAppearance(options(for: ws)) }

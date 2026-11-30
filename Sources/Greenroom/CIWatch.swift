@@ -4,7 +4,7 @@ import Foundation
 /// repository whose APKs come from CI. For each shown session on a branch whose head is what its upstream has,
 /// GitHub is asked for that commit's runs (`gh run list --commit`, as the person's own sign-in). While a run goes
 /// the session is Working and its loop strip says so; when the runs succeed the `ci` recipe fetches the APK through
-/// the ordinary build queue, with `GREENROOM_CI_DISPATCH=0`, so the session's simulator reloads on it; when one
+/// the ordinary build queue, with `GREENROOM_CI_DISPATCH=0`, so the session's simulator, when one runs, reloads on it; when one
 /// fails the strip says that. Either way the session's agent is told with its next call's answer or its turn's end.
 ///
 /// It only reads GitHub. It never starts a workflow: listing runs starts none, and the recipe is told not to.
@@ -223,7 +223,7 @@ final class CIWatch {
             guard !e.told else { return }
             if have?.sha == e.sha, have?.source == .ci {
                 e.told = true
-                tell?(path, "CI built \(short): Greenroom fetched its APK (build \(have!.key)), and the session's simulator runs it.")
+                tell?(path, "CI built \(short): Greenroom fetched its APK (build \(have!.key)), and \(sessions.whatRuns(have!, of: s)).")
             } else if let job = sessions.buildQueue.job(for: s), let why = job.failure {
                 e.told = true
                 tell?(path, "CI passed for \(short), but its APK could not be fetched: \(why)")
