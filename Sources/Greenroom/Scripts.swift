@@ -15,6 +15,9 @@ import Security
 /// - Output is shown in a window of its own, secret values masked; nothing is written to disk.
 /// - An agent may run a script from `<state>/scripts/` only once the person has allowed it in Settings, and only
 ///   as it was when allowed: the approval is the file's SHA-256, in the Keychain. An agent never reads a variable.
+/// - A script an agent proposed (ScriptProposals) is the person's once they approved it, and stays narrower than one
+///   they wrote: whoever runs it, it gets only the variables they ticked, a control channel with the commands an
+///   agent may use (ScriptChannel), and it runs only as it was approved.
 enum Scripts {
     struct Script: Equatable {
         let url: URL
@@ -57,7 +60,13 @@ enum Scripts {
         guard FileManager.default.createFile(atPath: url.path, contents: Data(template.utf8), attributes: [.posixPermissions: 0o700]) else {
             throw CocoaError(.fileWriteUnknown)
         }
+        forgetProposed(url.lastPathComponent)
         return url
+    }
+
+    /// The person's own script took this name: what was allowed of a proposed one (gone now) is not about it.
+    static func forgetProposed(_ name: String) {
+        if let g = try? grant(name), g.proposed { try? setGrant(name, nil) }
     }
 
     static let template = """
@@ -181,43 +190,108 @@ enum Scripts {
 
     /// The Keychain service holding approvals: account = script name, data = its SHA-256 when approved.
     private static var approvalService: String { (Bundle.main.bundleIdentifier ?? "Greenroom") + ".scripts" }
-    private static var memoryApprovals: [String: String] = [:]
+    private static var memoryApprovals: [String: Grant] = [:]
+    private static let memoryLock = NSLock()
     private static var memory: Bool { CommandLine.arguments.contains { $0.hasPrefix("--") && $0.hasSuffix("-check") } }
 
-    static func digest(_ url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    static func digest(_ url: URL) -> String? { (try? Data(contentsOf: url)).map(digest) }
+
+    static func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     enum Approval: Equatable { case no, yes, changed }
 
+    /// What the person allowed of a script.
+    struct Grant: Codable, Equatable {
+        /// The script's SHA-256 when it was allowed.
+        var digest: String
+        /// Agents may run it.
+        var allowed = true
+        /// An agent wrote it: `variables` (of the `declared` ones) are all it ever gets, and it never runs changed.
+        var proposed = false
+        var declared: [String] = []
+        var variables: [String] = []
+    }
+
+    struct KeychainProblem: LocalizedError {
+        let status: OSStatus
+        var errorDescription: String? { "The Keychain could not be read: " + ((SecCopyErrorMessageString(status, nil) as String?) ?? "error \(status)") }
+    }
+
+    private static func item(_ name: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: approvalService, kSecAttrAccount as String: name]
+    }
+
+    /// What was allowed of the script of this name. Nil: nothing ever was. Throws when that cannot be told: a
+    /// proposed script must not pass for the person's own, which gets every variable.
+    static func grant(_ name: String) throws -> Grant? {
+        if memory { memoryLock.lock(); defer { memoryLock.unlock() }; return memoryApprovals[name] }
+        var q = item(name)
+        q[kSecReturnData as String] = true
+        var out: CFTypeRef?
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let d = out as? Data else { throw KeychainProblem(status: status) }
+        if d.first == UInt8(ascii: "{") {
+            guard let g = try? JSONDecoder().decode(Grant.self, from: d) else { throw KeychainProblem(status: errSecDecode) }
+            return g
+        }
+        return Grant(digest: String(decoding: d, as: UTF8.self))   // the person's own script: the SHA-256 alone
+    }
+
+    static func setGrant(_ name: String, _ grant: Grant?) throws {
+        if memory { memoryLock.lock(); defer { memoryLock.unlock() }; memoryApprovals[name] = grant; return }
+        guard let grant else {
+            let status = SecItemDelete(item(name) as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw KeychainProblem(status: status) }
+            return
+        }
+        let attrs: [String: Any] = [kSecValueData as String: grant.proposed ? try JSONEncoder().encode(grant) : Data(grant.digest.utf8),
+                                    kSecAttrLabel as String: "Greenroom script an agent may run"]
+        var status = SecItemUpdate(item(name) as CFDictionary, attrs as CFDictionary)
+        if status == errSecItemNotFound {
+            var add = item(name).merging(attrs) { $1 }
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+            status = SecItemAdd(add as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw KeychainProblem(status: status) }
+    }
+
     /// Whether an agent may run the script: approved, and the file is byte for byte what was approved.
     static func approval(_ script: Script) -> Approval {
-        guard !script.fromWorktree, let stored = approvedDigest(script.name) else { return .no }
-        return digest(script.url) == stored ? .yes : .changed
+        guard !script.fromWorktree, let g = try? grant(script.name), g.allowed else { return .no }
+        return digest(script.url) == g.digest ? .yes : .changed
     }
 
+    /// The person's switch for agents. A proposed script is only ever switched on by reading it (`approveRead`).
     static func approve(_ script: Script, _ on: Bool) {
         guard !script.fromWorktree else { return }
-        let match: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: approvalService,
-                                    kSecAttrAccount as String: script.name]
-        if memory { memoryApprovals[script.name] = on ? digest(script.url) : nil; return }
-        SecItemDelete(match as CFDictionary)
-        guard on, let d = digest(script.url) else { return }
-        var add = match
-        add[kSecValueData as String] = Data(d.utf8)
-        add[kSecAttrLabel as String] = "Greenroom script an agent may run"
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-        SecItemAdd(add as CFDictionary, nil)
+        do {
+            if var g = try grant(script.name), g.proposed {
+                guard !on else { return }
+                g.allowed = false
+                try setGrant(script.name, g)
+            } else {
+                try setGrant(script.name, on ? digest(script.url).map { Grant(digest: $0) } : nil)
+            }
+        } catch { NSLog("greenroom: the approval of \(script.name) was not changed: \(error.localizedDescription)") }
     }
 
-    private static func approvedDigest(_ name: String) -> String? {
-        if memory { return memoryApprovals[name] }
-        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: approvalService,
-                                kSecAttrAccount as String: name, kSecReturnData as String: true]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
-        return String(data: d, encoding: .utf8)
+    /// The person read a proposed script again (`body` is what they were shown) and allows that, with these of its
+    /// declared variables. The file is left alone: if it is not what they read, it is still refused.
+    static func approveRead(_ name: String, body: String, variables: [String]) throws {
+        guard var g = try grant(name), g.proposed else { return }
+        g.digest = digest(Data(body.utf8))
+        g.allowed = true
+        g.variables = variables.filter(g.declared.contains)
+        try setGrant(name, g)
+    }
+
+    /// The environment a proposed script starts from: where programs are and who the person is, not whatever else
+    /// their shell exports.
+    static func plain(_ env: [String: String]) -> [String: String] {
+        env.filter { ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "TERM"].contains($0.key) || $0.key.hasPrefix("LC_") }
     }
 }
 
@@ -232,8 +306,9 @@ final class ScriptRun {
     private var cancelled = false
     private var reaped = false
     private var lines: [String] = []
-    private let env: [String: String]
+    private var env: [String: String]
     private let cwd: URL
+    private weak var sim: Simulator?
 
     /// What the run came to: the exit code (nil: did not start, or stopped), and every line, masked.
     struct Outcome {
@@ -249,6 +324,7 @@ final class ScriptRun {
         guard sim.isAlive, let port = sim.controlPort else { return nil }
         self.script = script
         simName = sim.name
+        self.sim = sim
         var e: [String: String] = [
             "GREENROOM_CONTROL_PORT": String(port),
             "GREENROOM_APK": sim.apk.path,
@@ -267,14 +343,32 @@ final class ScriptRun {
         let helper: URL
         do { helper = try Scripts.installHelper() } catch { return Outcome(code: nil, timedOut: false, cancelled: false, failure: "Could not write the gr helper: \(error.localizedDescription)", output: []) }
         let (base, _) = LoginEnvironment.resolve()
-        var full = base
+        // A script an agent proposed runs as it was approved, whoever starts it, and with less than the person's own.
+        let scope: Scripts.Grant?
+        func refused(_ why: String) -> Outcome { Outcome(code: nil, timedOut: false, cancelled: false, failure: why, output: []) }
+        do { scope = script.fromWorktree ? nil : try Scripts.grant(script.name).flatMap { $0.proposed ? $0 : nil } } catch {
+            return refused(error.localizedDescription)
+        }
+        var full = scope == nil ? base : Scripts.plain(base)
         // One read of the Keychain, then 1Password for any reference (it may ask the person to approve).
         let vars: [Variables.Variable]
-        do { vars = try Variables.resolved(Variables.shared.all(), env: base) } catch {
+        do { vars = try Variables.resolved(Variables.shared.all(only: scope.map { Set($0.variables) }), env: base) } catch {
             return Outcome(code: nil, timedOut: false, cancelled: false, failure: error.localizedDescription, output: [])
         }
         let secrets = Variables.secrets(of: vars)
         for v in vars { full[v.name] = v.value }
+        var channel: ScriptChannel?
+        defer { channel?.end() }
+        if scope != nil {
+            let target = sim
+            guard let c = ScriptChannel(send: { target?.sendSync($0) ?? "error: the simulator has gone" }) else {
+                return refused("Could not open a channel to the simulator for \(script.name)")
+            }
+            channel = c
+            env["GREENROOM_CONTROL_PORT"] = String(c.port)
+            env["GREENROOM_CONTROL_TOKEN"] = c.token
+            env["GREENROOM_ENGINE_SCRIPTS"] = nil
+        }
         for (k, v) in env { full[k] = v }
         full["PATH"] = helper.deletingLastPathComponent().path + ":" + (full["PATH"] ?? "/usr/bin:/bin")
 
@@ -284,6 +378,9 @@ final class ScriptRun {
         let (exe, args) = fm.isExecutableFile(atPath: path) ? (path, [String]()) : ("/bin/bash", [path])
         lock.lock(); let early = cancelled; lock.unlock()
         if early { return Outcome(code: nil, timedOut: false, cancelled: true, failure: nil, output: []) }
+        if let scope, Scripts.digest(script.url) != scope.digest {
+            return refused("\(script.name) was proposed by an agent and has changed since you approved it: review it in Settings > Scripts")
+        }
         let (spawned, why) = ProcessGroup.spawn(exe, args, env: full, cwd: cwd.path)
         guard let child = spawned else { return Outcome(code: nil, timedOut: false, cancelled: false, failure: "Could not start \(script.name): \(why)", output: []) }
         lock.lock(); pid = child.pid; let was = cancelled; lock.unlock()

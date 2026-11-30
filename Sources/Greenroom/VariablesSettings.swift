@@ -258,11 +258,15 @@ struct ScriptsSection: View {
 
     @State private var scripts: [Scripts.Script] = []
     @State private var approvals: [String: Scripts.Approval] = [:]
+    @State private var grants: [String: Scripts.Grant] = [:]
+    @State private var proposals: [ScriptProposal] = []
 
     private func refresh() {
         scripts = Scripts.list(in: Scripts.folder)
         approvals = Dictionary(uniqueKeysWithValues: scripts.map { ($0.name, Scripts.approval($0)) })
-        onChangedState?(approvals.values.contains(.changed))
+        grants = Dictionary(uniqueKeysWithValues: scripts.compactMap { s in (try? Scripts.grant(s.name)).flatMap { $0 }.map { (s.name, $0) } }).filter(\.value.proposed)
+        proposals = ScriptProposals.shared.pending
+        onChangedState?(approvals.values.contains(.changed) || !proposals.isEmpty)
     }
 
     private func openInEditor(_ script: Scripts.Script) {
@@ -305,6 +309,29 @@ struct ScriptsSection: View {
                 }
             }
 
+            if !proposals.isEmpty {
+                SettingsCard {
+                    Text("Proposed by agents")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(SettingsTheme.ink)
+                    ForEach(proposals) { p in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(p.name).font(.system(size: 12.5, weight: .semibold, design: .monospaced)).foregroundStyle(SettingsTheme.ink)
+                                Text(p.why).font(.system(size: 11.5)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Button("Review…") { ScriptReviewWindow.show(p) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(SettingsTheme.warning)
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(SettingsTheme.warning.opacity(0.18)))
+                        }
+                    }
+                }
+            }
+
             SettingsCard {
                 if scripts.isEmpty {
                     Text("No scripts yet. Create one to automate sign-ins or test flows on your simulators.")
@@ -328,6 +355,11 @@ struct ScriptsSection: View {
                                          : (status == .yes ? "Approved for current file hash. Secret values stay masked." : "Run manually from Device › Run Script or ⌘K."))
                                         .font(.system(size: 11.5))
                                         .foregroundStyle(SettingsTheme.mute)
+                                    if let g = grants[s.name] {
+                                        Text("Proposed by an agent · gets " + (g.variables.isEmpty ? "no variables" : g.variables.joined(separator: ", ")) + " · runs only as approved")
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(SettingsTheme.mute)
+                                    }
                                 }
                                 Spacer()
                                 Button("Edit") { openInEditor(s) }
@@ -338,8 +370,8 @@ struct ScriptsSection: View {
                                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.07)))
 
                                 if status == .changed {
-                                    Button("Re-approve") {
-                                        Scripts.approve(s, true)
+                                    Button(grants[s.name] == nil ? "Re-approve" : "Review…") {
+                                        if let g = grants[s.name] { ScriptReviewWindow.showAgain(s, g) } else { Scripts.approve(s, true) }
                                         refresh()
                                     }
                                     .buttonStyle(.plain)
@@ -351,7 +383,10 @@ struct ScriptsSection: View {
                                 } else {
                                     Toggle("", isOn: Binding(
                                         get: { status == .yes },
-                                        set: { on in Scripts.approve(s, on); refresh() }
+                                        set: { on in
+                                            if on, let g = grants[s.name] { ScriptReviewWindow.showAgain(s, g) } else { Scripts.approve(s, on) }
+                                            refresh()
+                                        }
                                     ))
                                     .labelsHidden()
                                     .toggleStyle(.switch)
@@ -363,6 +398,7 @@ struct ScriptsSection: View {
             }
         }
         .onAppear(perform: refresh)
+        .onReceive(NotificationCenter.default.publisher(for: ScriptProposals.changed)) { _ in refresh() }
     }
 
     private func statusBadge(_ status: Scripts.Approval) -> some View {

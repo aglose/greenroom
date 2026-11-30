@@ -382,7 +382,8 @@ repository: Ready for review, Needs you, Working, Quiet, and at the bottom Compl
 - A session whose pull request merged is **Completed**, unless it is ready, needs the person or is working: those
   come first. A turn that ended before the merge no longer asks for a review. The person's Reopen, or a new pull
   request of the session, takes it back out. `complete_on_merge` (the `app` tool) turns this off.
-- A harness waiting on a permission, the app on a sign-in screen the person has a script for, and `build` with the
+- A harness waiting on a permission, a script its agent proposed (`propose_script`), the app on a sign-in screen the
+  person has a script for, and `build` with the
   remote recipe refused for want of the person's yes: Needs you.
 
 `sessions` says where each is filed. Hooks are what make this work for a harness (see "Session status"): without
@@ -533,6 +534,24 @@ The approval is the script's SHA-256, kept in the Keychain: a script that has ch
 until the owner allows it again, so an agent cannot edit an allowed script into one that prints a password. Scripts
 in a worktree's `.greenroom/scripts` are the person's to run, never an agent's.
 
+### Proposing a script
+
+Where no script does what is needed, an agent may propose one: `propose_script` (`name`, `body`, `variables`, `why`).
+It is kept apart from the scripts that can run, its session is filed under **Needs you**, and Settings > Scripts lists
+it. The person reads the whole of it in one window, opened from either place, ticks which of the named variables it
+gets (a secret one is never ticked for them), and approves or declines. The agent hears which with its next answer,
+and `scripts` says what still waits. The same proposal is not asked again once declined.
+
+- What is written and approved is the text that was shown, by its SHA-256. A proposal edited meanwhile waits for an
+  approval of its own, and one for a script already approved leaves that one as it is until then.
+- The body is at most 16 KB and holds no character that cannot be seen (control, zero-width, reordering). A name that
+  is one of the owner's own scripts, or a proposed one they changed since, is refused.
+- Whoever starts it (an agent, Run Script, a quick sign-in, a walk), it gets only the ticked variables, a plain
+  environment rather than the person's shell's, and a control channel that takes `tap`, `type`, `key`, `swipe`,
+  `back`, `home`, `open`, `nodes` and `activity` and refuses the rest: not the app's traffic, no file to write. Changed
+  on disk, it does not run for anyone until the person has read it again.
+- It is not sandboxed: it runs on the Mac as the person, with the network and their files. The window says so.
+
 A variable may be a 1Password secret reference (`op://Private/My App/password`, Settings > Variables). The value is
 read by the 1Password CLI (`op read`) when the script starts, so the credentials stay in the owner's vault, and 1Password
 asks the owner to approve. A reference that cannot be read stops `run_script` before the script runs, with the CLI's
@@ -550,7 +569,7 @@ reason, never the value. The agent's view is unchanged: names only, output maske
 - Change what is the owner's alone: telemetry, reading Claude Code's or T3 Code's sessions, the pause switch, whether
   agents are recorded, sharing maps through git, custom recipes and the PR fetch script (programs Greenroom runs).
   `app` and `workspace` answer them and refuse to set them.
-- Read a variable, or run a script the owner has not allowed as it is now: see "Signing in: scripts".
+- Read a variable, or run a script the owner has not allowed as it is now, its own proposals included: see "Signing in: scripts".
 - Act on a session's device while the person has it. **Take Over** (the session's loop strip, the Window menu, ⌘K)
   is the pause for one session: that session's agent's actions are refused with `The person at the Mac took over
   this session's device ...`, whichever agent calls and whether the call names the simulator or not, while reading

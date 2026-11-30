@@ -78,8 +78,9 @@ final class Variables {
     }
 
     /// Every variable with its value. The Keychain may ask the person first (a new build of the app, say).
-    func all() -> [Variable] {
-        names().compactMap { n in value(of: n.name).map { Variable(name: n.name, value: $0, secret: n.secret) } }
+    /// `only`: just those of these names (nil: every one); no other value is read.
+    func all(only: Set<String>? = nil) -> [Variable] {
+        names().filter { only?.contains($0.name) ?? true }.compactMap { n in value(of: n.name).map { Variable(name: n.name, value: $0, secret: n.secret) } }
     }
 
     func value(of name: String) -> String? {

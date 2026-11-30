@@ -202,7 +202,8 @@ sign-in itself, though a session that was started signed in from one is saved si
 
 Variables you add in Settings (sign-ins for your scripts) are in your login Keychain, under
 `<bundle id>.variables`, never in a file of Greenroom's; which scripts agents may run is there too, under
-`<bundle id>.scripts`. Keychain Access shows and deletes them. Their values go only into the environment of the
+`<bundle id>.scripts`, with the variables you gave a script an agent proposed. Proposed scripts waiting for you, and
+the last you declined, are in `script-proposals.json` in the state folder. Keychain Access shows and deletes them. Their values go only into the environment of the
 scripts and build recipes you run on this Mac; secret ones are replaced by `••••` in the output Greenroom shows.
 
 A variable can instead name a 1Password item's field (`op://Vault/Item/field`). Greenroom keeps only that reference

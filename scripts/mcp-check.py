@@ -1566,7 +1566,7 @@ try:
                      "so call screen or screenshot only when you need all of it. check verifies texts in one call; sequence runs steps that must follow each other at once. In a worktree: spec says what you set out to do, "
                      "check with criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block that begins "
                      "\"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
-                     "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed (scripts lists them): "
+                     "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed (scripts lists them; propose_script offers them a new one): "
                      "it types their stored credentials, which you never see. "
                      "Working in another worktree than you were started in: pass its path as worktree to each tool that has it.")
     # In an app, where its own greenroom command is: nothing has to be on the PATH for a script.

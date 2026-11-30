@@ -119,7 +119,7 @@ final class AgentTools {
         + "criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block "
         + "that begins \"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
         + "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed "
-        + "(scripts lists them): it types their stored credentials, which you never see. "
+        + "(scripts lists them; propose_script offers them a new one): it types their stored credentials, which you never see. "
         + "Working in another worktree than you were started in: pass its path as worktree to each tool that has it."
 
     // MARK: Schemas
@@ -297,6 +297,7 @@ final class AgentTools {
             + "(secret values as ••••) and what changed on screen. Use it to sign in instead of typing credentials.",
          schema(["name": ["type": "string", "description": "the script's file name, from scripts"],
                  "timeout_s": ["type": "integer", "description": "10-300 s (default 120); the script is stopped after it"]], required: ["name"])),
+        proposeTool,
         sequenceTool,
         ("logs", "The app's log lines since the last call (android.util.Log and the engine's own).",
          schema(["filter": ["type": "string", "description": "keep lines containing this"], "lines": int])),
@@ -406,6 +407,7 @@ final class AgentTools {
         case "logs": return text(try logs(args))
         case "scripts": return text(scriptsList())
         case "run_script": return text(try runScript(args).answer)
+        case "propose_script": return text(try proposeScript(args, connection))
         case "sequence": return try sequence(args, connection)
         case "compare": return try compare(args)
         default:
@@ -419,13 +421,17 @@ final class AgentTools {
     private func scriptsList() -> String {
         let all = Scripts.list(in: Scripts.folder)
         var out: [String] = []
-        if all.isEmpty { out.append("no scripts: the owner adds them in Greenroom (Device > Run Script > New Script…)") }
+        if all.isEmpty { out.append("no scripts: the owner adds them in Greenroom (Device > Run Script > New Script…), or you propose one (propose_script)") }
         for s in all {
             switch Scripts.approval(s) {
             case .yes: out.append("\(s.name): you may run it")
             case .no: out.append("\(s.name): not allowed for agents (the owner can allow it in Greenroom > Settings > Scripts)")
             case .changed: out.append("\(s.name): changed since the owner allowed it, so not allowed until they allow it again")
             }
+        }
+        for p in ScriptProposals.shared.pending { out.append("\(p.name): proposed, waits for the owner to approve it" + (all.contains { $0.name == p.name } ? " (until then the one they approved stays)" : "")) }
+        for p in ScriptProposals.shared.declined where !all.contains(where: { $0.name == p.name }) && !ScriptProposals.shared.pending.contains(where: { $0.name == p.name }) {
+            out.append("\(p.name): proposed, and the owner declined it")
         }
         let names = Variables.shared.names().map(\.name)
         out.append("variables: " + (names.isEmpty ? "none" : names.joined(separator: ", ")) + " (values are never shown)")

@@ -60,6 +60,8 @@ struct AttentionFacts: Equatable {
     var waiting: String? = nil
     /// The app is on a sign-in screen one of the person's scripts signs in from.
     var signIn = false
+    /// A script its agent proposed waits for the person to read it.
+    var script: String? = nil
     /// What the agent asked for that only the person can give ("remote").
     var asked: String? = nil
     /// Agents are paused, and one is at work here.
@@ -107,6 +109,7 @@ struct AttentionState: Equatable {
         }
         if f.review != nil { let v = verdict(); return AttentionState(group: .ready, line: v.0, tone: v.1 == .plain ? .ok : v.1) }
         if let who = f.waiting { return AttentionState(group: .needs, line: "\(who) is waiting for you", tone: .warn) }
+        if let name = f.script { return AttentionState(group: .needs, line: "\(name) needs your approval", tone: .warn) }
         if f.signIn { return AttentionState(group: .needs, line: "Needs a sign-in", tone: .warn) }
         if f.asked == "remote" { return AttentionState(group: .needs, line: "A remote build needs your yes", tone: .warn) }
         if f.paused { return AttentionState(group: .needs, line: "Agents are paused", tone: .warn) }
@@ -180,6 +183,7 @@ extension SessionsController {
         f.waiting = agents.first { $0.status == .waiting }?.sourceName
         f.working = agents.first { $0.running && $0.status == .working }?.sourceName
         if let sim = simulator(for: s) { f.signIn = workbench?.stage.view(for: sim)?.quickSignIn != nil }
+        f.script = ScriptProposals.shared.pending(worktree: path).first?.name
         // What was asked for stands only while it is still missing (the remote recipe's yes may have been given since).
         if work.asked == "remote", workspace(of: s)?.refusal(forRecipe: "remote") != nil { f.asked = "remote" }
         if let job = buildQueue.job(for: s), job.isActive {

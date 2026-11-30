@@ -52,6 +52,8 @@ struct SessionPanelState: Equatable {
     var calls: [Call] = []
     var steps: [LoopStep] = []
     var hasSimulator = false
+    /// The scripts its agent proposed, waiting for the person.
+    var scripts: [ScriptProposal] = []
 }
 
 /// The pull request's line in the panel.
@@ -323,6 +325,7 @@ final class ReviewController {
             SessionPanelState.Call(id: i, time: f.string(from: e.time), tool: e.tool, summary: e.summary, failed: e.failed)
         }
         st.steps = sessions.loop(for: s)
+        st.scripts = ScriptProposals.shared.pending(worktree: path)
         return st
     }
 
