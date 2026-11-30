@@ -4,7 +4,7 @@ import Foundation
 /// `--max-depth`, the four-hour ceiling for `--max-seconds`) on more than one device; a chosen depth and time are passed
 /// as they are; the crawler's `--events` lines are read (a screen explored, a screen found and never opened, another
 /// build's, a line that is no event); a build made with uncommitted changes is not kept in the history until the person
-/// accepts it, and the reason is said in words. One `ok|FAIL` line per step, then `walk-defaults check: PASS|FAIL`.
+/// accepts it, and the reason is said in words; the map's counts say one in the singular. One `ok|FAIL` line per step, then `walk-defaults check: PASS|FAIL`.
 enum WalkDefaultsCheck {
     static func run(dir: URL) -> Never {
         var failures = 0
@@ -46,6 +46,9 @@ enum WalkDefaultsCheck {
         else { expect(false, "other events are left to the human lines") }
         if case .level(let d, let n, let k) = CrawlRun.parse("[new] depth 1: 3 screen(s) to explore, 4 known") { expect(d == 1 && n == 3 && k == 4, "the level line still reads") }
         else { expect(false, "the level line still reads") }
+
+        let words = [0, 1, 2].map { ScreenMap.counted($0, "screen") } + [ScreenMap.counted(1, "transition")]
+        expect(words == ["0 screens", "1 screen", "2 screens", "1 transition"], "the map's counts say one in the singular (\(words.joined(separator: ", ")))")
 
         let sha = String(repeating: "a", count: 40), key = "check-" + UUID().uuidString
         let clean = Build(key: key + "c", apk: apk, source: .local, sha: sha, ref: nil, dirty: false, date: Date())

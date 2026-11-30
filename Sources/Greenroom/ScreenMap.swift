@@ -120,6 +120,8 @@ final class ScreenMap: NSView {
     private var resumedFrom: URL?
     nonisolated static let resumedMarker = "greenroom-resumed"
     var pausedText: String? { pausedHere.map { Self.pausedWords($0) } }
+    /// "1 screen", "2 screens": a count with its word.
+    nonisolated static func counted(_ n: Int, _ word: String) -> String { "\(n) \(word)\(n == 1 ? "" : "s")" }
     static func pausedWords(_ p: Paused) -> String {
         "Paused: \(p.found) screen\(p.found == 1 ? "" : "s") found" + (p.toOpen > 0 ? ", \(p.toOpen) still to open" : "") + ". Resume goes on from here; nothing found so far is walked again."
     }
@@ -961,7 +963,7 @@ final class ScreenMap: NSView {
                 showsPaused = true
                 present(part, animated: isOpen, live: false)
                 setSummary(Self.pausedWords(p))
-                onSay?("Walk paused: \(p.found) screens found", false)
+                onSay?("Walk paused: \(Self.counted(p.found, "screen")) found", false)
                 if let t = ticket { JobQueue.shared.suspended(t, detail: "\(p.found) screen\(p.found == 1 ? "" : "s") found, \(p.toOpen) to open") }
             } else {
                 host.clear()
@@ -975,7 +977,7 @@ final class ScreenMap: NSView {
             lastFolder = map.folder
             present(map, animated: isOpen)
             let crashes = map.crashes.count
-            onSay?("Screen map: \(map.screens.count) screens" + (crashes > 0 ? ", \(crashes) crash\(crashes == 1 ? "" : "es")" : ""), crashes > 0)
+            onSay?("Screen map: \(Self.counted(map.screens.count, "screen"))" + (crashes > 0 ? ", \(crashes) crash\(crashes == 1 ? "" : "es")" : ""), crashes > 0)
         case .failed(let why):
             if let t = ticket { JobQueue.shared.finish(t, .failed(why)) }
             host.clear()
@@ -1021,7 +1023,7 @@ final class ScreenMap: NSView {
     private func applyPresentation(_ map: ScreenMapData, live: Bool) {
         data = map
         let transitions = map.edges.filter { if case .screen = $0.to { return true } else { return false } }.count
-        var parts = ["\(map.screens.count) screens", "\(transitions) transitions"]
+        var parts = [Self.counted(map.screens.count, "screen"), Self.counted(transitions, "transition")]
         let unexplored = map.incomplete.first { $0.hasPrefix("--max-depth") }.map { _ in "deepest level not opened" }
         let outOfTime = map.incomplete.contains { $0.hasPrefix("--max-seconds") } ? "stopped at the time limit" : nil
         parts += [unexplored, outOfTime].compactMap { $0 }
