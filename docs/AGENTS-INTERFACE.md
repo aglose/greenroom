@@ -120,6 +120,21 @@ testing an Android app use the greenroom server."
 the background if it is not open, so what an agent launches appears in the window and what the person opened is
 there for the agent.
 
+**When Greenroom restarts or updates.** `Greenroom --mcp` outlives the app: it finds the next one by itself, so the
+agent's connection stays. Meanwhile it answers `initialize`, `server/discover`, `tools/list` and `ping` itself (an
+error there makes a harness give the server up for the session), and a tool call that finds no app waits up to 20 s
+for one and then fails with "Greenroom is restarting, try again in 10 s". The app leaves a note when it quits
+(`agent-quit.json` in its state folder, until the next one listens): for 10 s after that, 60 s when it quit to install
+an update, nothing is started, and nothing is while the app's files are not all in place, so that an update is not met
+by the old copy. A call the app quit under is made again only when its tool just reads; another fails saying that it
+may have been done. An agent that began with `initialize` is told (`notifications/tools/list_changed`) when another
+copy than the one that listed its tools answers. Simulators end with the app that ran them: `launch` again.
+
+What ends the process is its agent, or an install that writes over the app's files where they are (`cp -R` or
+`rsync --inplace` onto the installed app): macOS kills a program whose signed pages change under it. Sparkle, Finder,
+Homebrew and `ditto` put new files in place and do not. A harness that lost the connection can be told to connect
+again (`/mcp` in Claude Code; a new session elsewhere), and the `greenroom` command works throughout.
+
 ### The `greenroom` command
 
 The same tools from a shell: for a harness that has a shell and weak MCP, for scripts, and for a harness's hooks.
@@ -627,7 +642,7 @@ The app listens on the loopback interface only, on a port the system picks, and 
 token it writes to `~/Library/Application Support/Greenroom/agent.json` (readable by you alone). A request with an
 `Origin` header, which a browser adds to any page's cross-site request, is refused, as is one whose `Host` is not
 this address: a web page cannot drive it. The `greenroom` command reaches the app the same way, with the same
-token. `scripts/mcp-check.py` runs a session as an agent would (`--tools` checks the tools above and the command);
+token. `scripts/mcp-check.py` runs a session as an agent would (`--tools` checks the tools above and the command, `--restart` one shim across the app's quitting, replacement and next start);
 `--connect-check` covers the skill files and the link on the PATH, in a home folder of its own.
 
 An agent you connect sees the screens and logs of the apps you run, as you asked it to. Greenroom itself sends

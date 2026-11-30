@@ -658,7 +658,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.prohibited)
         CATransaction.flush()
         Reports.shared.saveUsage()
-        agent.stop()
+        agent.stop(updating: Updates.shared.installing)
         TestRun.terminateAll()
         workbench?.sessions.buildQueue.terminateAll()   // a running recipe is not left behind
         ReplayRunner.shared.cancelAll(wait: true)   // replays started from the recordings pane

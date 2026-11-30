@@ -60,6 +60,9 @@ final class AgentServer {
     var onReady: (() -> Void)?
 
     static var file: URL { Engine.shared.state.appendingPathComponent("agent.json") }
+    /// That the app quit, when, and whether for an update: there until the next one listens. A shim leaves a copy that
+    /// is on its way out, or being replaced, alone (AgentShim.Departure).
+    static var quitFile: URL { Engine.shared.state.appendingPathComponent("agent-quit.json") }
 
     init() {
         var bytes = [UInt8](repeating: 0, count: 32)
@@ -83,13 +86,17 @@ final class AgentServer {
         self.listener = listener
     }
 
-    func stop() {
+    /// `updating`: the app quits for an update to be installed (Updates).
+    func stop(updating: Bool = false) {
         listener?.cancel()
         // Only this copy's own word is taken back: another copy on the same state folder may have published since,
         // and agents reach that one.
         if let data = try? Data(contentsOf: AgentServer.file),
            let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
            let pid = json["pid"] as? Int, pid != Int(ProcessInfo.processInfo.processIdentifier) { return }
+        // Before the endpoint goes, so that a shim that finds none finds this.
+        let note: [String: Any] = ["pid": Int(ProcessInfo.processInfo.processIdentifier), "at": Date().timeIntervalSince1970, "update": updating]
+        if port != 0, let data = try? JSONSerialization.data(withJSONObject: note) { try? data.write(to: AgentServer.quitFile, options: .atomic) }
         try? FileManager.default.removeItem(at: AgentServer.file)
     }
 
@@ -101,6 +108,7 @@ final class AgentServer {
         let file = AgentServer.file
         try? FileManager.default.removeItem(at: file)
         FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600])
+        try? FileManager.default.removeItem(at: AgentServer.quitFile)
     }
 
     // MARK: HTTP
@@ -406,6 +414,40 @@ final class AgentServer {
 
     // MARK: The protocol
 
+    /// What the protocol refuses of a message before its method is looked at.
+    static func refusal(_ m: [String: Any]) -> (code: Int, message: String, data: Any?)? {
+        if let p = m["params"], !(p is [String: Any]), !(p is NSNull) { return (-32602, "params must be an object", nil) }
+        let meta = (m["params"] as? [String: Any])?["_meta"] as? [String: Any] ?? [:]
+        if let version = meta["io.modelcontextprotocol/protocolVersion"] as? String, version != modern, m["method"] as? String != "initialize" {
+            return (-32022, "Unsupported protocol version", ["supported": [modern] + legacy, "requested": version])
+        }
+        return nil
+    }
+
+    /// The result of a message that only introduces the server and needs nothing of the running app: the shim gives
+    /// the same one itself while there is no app to ask. nil: another message.
+    static func handshake(_ method: String, _ params: [String: Any]) -> [String: Any]? {
+        switch method {
+        case "initialize":
+            let want = params["protocolVersion"] as? String ?? ""
+            let version = legacy.contains(want) ? want : (want == modern ? modern : legacy[0])
+            // listChanged: the shim says so when an updated app is the one that answers from then on.
+            return ["protocolVersion": version, "capabilities": ["tools": ["listChanged": true]],
+                    "serverInfo": info, "instructions": AgentTools.instructions]
+        case "server/discover":
+            return ["resultType": "complete", "supportedVersions": [modern] + legacy,
+                    "capabilities": ["tools": [String: Any]()], "instructions": AgentTools.instructions,
+                    "ttlMs": 3_600_000, "cacheScope": "public",
+                    "_meta": ["io.modelcontextprotocol/serverInfo": info]]
+        case "ping":
+            return [:]
+        case "tools/list":
+            return ["resultType": "complete", "tools": AgentTools.list(), "ttlMs": 3_600_000, "cacheScope": "public"]
+        default:
+            return nil
+        }
+    }
+
     /// One JSON-RPC message in, its answer out (nil for a notification).
     func dispatch(_ m: [String: Any], connection: AgentTools.Connection = AgentTools.Connection()) -> [String: Any]? {
         guard let method = m["method"] as? String, let id = m["id"], !(id is NSNull) else { return nil }
@@ -416,29 +458,14 @@ final class AgentServer {
             return ["jsonrpc": "2.0", "id": id, "error": e]
         }
         let params = m["params"] as? [String: Any] ?? [:]
-        if let p = m["params"], !(p is [String: Any]), !(p is NSNull) { return failure(-32602, "params must be an object") }
-        let meta = params["_meta"] as? [String: Any] ?? [:]
-        if let version = meta["io.modelcontextprotocol/protocolVersion"] as? String, version != AgentServer.modern, method != "initialize" {
-            return failure(-32022, "Unsupported protocol version",
-                           ["supported": [AgentServer.modern] + AgentServer.legacy, "requested": version])
-        }
+        if let refused = AgentServer.refusal(m) { return failure(refused.code, refused.message, refused.data) }
         switch method {
-        case "initialize":
-            let want = params["protocolVersion"] as? String ?? ""
-            let version = AgentServer.legacy.contains(want) ? want : (want == AgentServer.modern ? AgentServer.modern : AgentServer.legacy[0])
-            let client = ((params["clientInfo"] as? [String: Any])?["name"] as? String) ?? "an agent"
-            DispatchQueue.main.async { self.onClient?(client) }
-            return result(["protocolVersion": version, "capabilities": ["tools": ["listChanged": false]],
-                           "serverInfo": AgentServer.info, "instructions": AgentTools.instructions])
-        case "server/discover":
-            return result(["resultType": "complete", "supportedVersions": [AgentServer.modern] + AgentServer.legacy,
-                           "capabilities": ["tools": [String: Any]()], "instructions": AgentTools.instructions,
-                           "ttlMs": 3_600_000, "cacheScope": "public",
-                           "_meta": ["io.modelcontextprotocol/serverInfo": AgentServer.info]])
-        case "ping":
-            return result([:])
-        case "tools/list":
-            return result(["resultType": "complete", "tools": AgentTools.list(), "ttlMs": 3_600_000, "cacheScope": "public"])
+        case "initialize", "server/discover", "ping", "tools/list":
+            if method == "initialize" {
+                let client = ((params["clientInfo"] as? [String: Any])?["name"] as? String) ?? "an agent"
+                DispatchQueue.main.async { self.onClient?(client) }
+            }
+            return result(AgentServer.handshake(method, params) ?? [:])
         case "greenroom/open":
             // `greenroom open`: the window comes forward, on a place a link names. It only navigates (Links).
             guard let workbench = tools.workbench else { return failure(-32603, "Greenroom is not ready") }
@@ -491,36 +518,88 @@ enum AgentShim {
         return Endpoint(port: port, token: token, pid: Int32(pid))
     }
 
-    /// The running app's endpoint, starting the app (in the background) when there is none. Not under a check: a
-    /// check starts the copy it tests itself, in its own state folder, and an app started here would be an ordinary
-    /// one on the person's real state folder, left running after the check. It waits for the check's copy instead.
-    static func connect() -> Endpoint? {
-        if let e = endpoint() { return e }
-        if Engine.agentCheck {
-            for _ in 0..<150 {
-                Thread.sleep(forTimeInterval: 0.1)
-                if let e = endpoint() { return e }
-            }
-            return nil
+    /// What a copy of the app left when it quit (AgentServer.stop).
+    struct Departure {
+        let pid: Int32, at: Date, update: Bool
+
+        static func read() -> Departure? {
+            guard let data = try? Data(contentsOf: AgentServer.quitFile),
+                  let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let pid = (json["pid"] as? Int).flatMap({ Int32(exactly: $0) }), let at = json["at"] as? Double else { return nil }
+            return Departure(pid: pid, at: Date(timeIntervalSince1970: at), update: json["update"] as? Bool ?? false)
         }
+
+        private var age: TimeInterval { max(0, Date().timeIntervalSince(at)) }
+        /// Whether to leave it be. It can take seconds to quit, and `open` on one that is quitting starts nothing. Then
+        /// it may be replaced: the old copy started under an update is the one that stays running, and a copy started
+        /// while its files are put in place may not run at all.
+        var holds: Bool { age < (update ? 60 : 10) || (age < 60 && kill(pid, 0) == 0) }
+        /// Whether a call that finds no app met a restart, and is worth making again.
+        var recent: Bool { age < 120 }
+    }
+
+    /// The copy this shim is of: the app that is started when none runs. Looked at once, before an update can have
+    /// replaced its files.
+    private static let bundle = Bundle.main.bundleURL
+    private static let bundleParts: [String] = {
+        let contents = bundle.appendingPathComponent("Contents")
+        return [Bundle.main.executableURL?.path ?? CommandLine.arguments[0]]
+            + ["Info.plist", "_CodeSignature/CodeResources", "Frameworks/Sparkle.framework/Sparkle"].map { contents.appendingPathComponent($0).path }
+            .filter { FileManager.default.fileExists(atPath: $0) }
+    }()
+    /// Whether all of it is there: not while it is moved aside or half copied.
+    private static var isWhole: Bool { bundleParts.allSatisfy { FileManager.default.fileExists(atPath: $0) } }
+    /// Under a check, what is run in place of starting the app (scripts/mcp-check.py).
+    private static let checkStart = Engine.agentCheck ? ProcessInfo.processInfo.environment["GREENROOM_CHECK_START"] : nil
+    private static var startedAt: Date?
+    private static var firstStart: Date?   // the first try since an app was last seen
+
+    /// Starts the app in the background. At most one try in 15 s: a development build's bare executable would be a
+    /// second copy each time.
+    private static func start() {
+        if let startedAt, Date().timeIntervalSince(startedAt) < 15 { return }
+        startedAt = Date()
+        if firstStart == nil { firstStart = startedAt }
         let p = Process()
-        let bundle = Bundle.main.bundleURL
-        if bundle.pathExtension == "app" {
+        if let checkStart {
+            p.executableURL = URL(fileURLWithPath: checkStart)
+        } else if bundle.pathExtension == "app" {
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             p.arguments = ["-g", bundle.path]
         } else {
             p.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])   // a development build: the bare executable
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            p.standardInput = FileHandle.nullDevice
         }
-        guard (try? p.run()) != nil else { return nil }
-        for _ in 0..<150 {
-            if let e = endpoint() { return e }
+        p.standardOutput = FileHandle.nullDevice   // the protocol's, in a shim
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
+        try? p.run()
+    }
+
+    enum Reached { case app(Endpoint), none(String) }
+
+    /// The running app's endpoint, starting the app when there is none, or by `deadline` what to say instead. Not
+    /// started under a check: a check starts the copy it tests itself, in its own state folder, and an app started
+    /// here would be an ordinary one on the person's real state folder, left running after the check. It waits for the
+    /// check's copy instead, unless it is given a way to start it.
+    static func reach(by deadline: Date) -> Reached {
+        while true {
+            if let e = endpoint() { firstStart = nil; return .app(e) }
+            let left = Departure.read()
+            if !Engine.agentCheck || checkStart != nil, left?.holds != true, isWhole { start() }
+            if Date() >= deadline { return .none(absence(left)) }
             Thread.sleep(forTimeInterval: 0.1)
         }
-        return nil
     }
+
+    private static func absence(_ left: Departure?) -> String {
+        if left?.recent == true { return "\(Variant.name) is restarting, try again in 10 s" }
+        if !isWhole { return "\(Variant.name) is not at \(bundle.path) just now (it is being replaced, or was moved), try again in 10 s" }
+        if let firstStart, Date().timeIntervalSince(firstStart) < 60 { return "\(Variant.name) is starting, try again in 10 s" }
+        return "\(Variant.name) is not running and could not be started"
+    }
+
+    /// How long a call waits for an app: long enough for one to start, short of any harness's patience with a call.
+    static let patience: TimeInterval = 20
 
     /// How long the app is given to answer a message: five minutes, or longer for a call that says it waits
     /// longer (`review` waits up to half an hour), with a minute to spare, and ten for a sequence.
@@ -535,7 +614,68 @@ enum AgentShim {
     /// not sent again (it may have done it).
     static func stillRunning(_ e: Endpoint) -> Bool { endpoint()?.pid == e.pid }
 
+    enum Posted {
+        case answered(status: Int, data: Data)
+        case undelivered       // nothing listens there: the app never had it
+        case cut               // the app had it, or may have, and the connection ended without an answer
+        case timedOut
+    }
+
+    enum Delivered {
+        case answer(Data, from: Int32)
+        case accepted          // a notification
+        case absent(String)    // there is no app, or not yet
+        case failed(String)
+    }
+
+    /// One message to the running app, which is started if it is not open. Sent again only when the first time cannot
+    /// have done anything: the app never had it, refused it, or quit under a message that only reads.
+    static func deliver(_ body: Data, _ message: [String: Any]?, cwd: String? = nil, timeout: TimeInterval, patience: TimeInterval = patience) -> Delivered {
+        let deadline = Date().addingTimeInterval(patience)
+        var why = "\(Variant.name) is not running and could not be started"
+        for _ in 0..<2 {
+            let e: Endpoint
+            switch reach(by: deadline) {
+            case .app(let up): e = up
+            case .none(let absence): return .absent(absence)
+            }
+            let posted = send(body, to: e, cwdOverride: cwd, timeout: timeout)
+            switch posted {
+            case .answered(200, _), .answered(202, _): break
+            default: Thread.sleep(forTimeInterval: 0.5)   // the app may be just quitting: then it is gone by now
+            }
+            switch posted {
+            case .answered(200, let data): return .answer(data, from: e.pid)
+            case .answered(202, _): return .accepted
+            case .answered(let status, _):   // the token of an app that has quit since, for one
+                why = "\(Variant.name) refused the message (HTTP \(status))"
+            case .undelivered:
+                why = "\(Variant.name) could not be reached, try again in 10 s"
+            case .timedOut where stillRunning(e):
+                return .failed("\(Variant.name) is running but did not answer within \(Int(timeout)) s")
+            case .cut where stillRunning(e):
+                return .failed("\(Variant.name) is running but closed the connection without an answer")
+            case .cut, .timedOut:
+                let name = (message?["params"] as? [String: Any])?["name"] as? String ?? "the call"
+                why = "\(Variant.name) quit before it answered: \(name) may or may not have been done. It is restarting: try again in 10 s, and look at what there is before repeating it"
+                if !repeats(message) { return .failed(why) }
+            }
+        }
+        return .failed(why)
+    }
+
+    /// Whether doing it twice is the same as doing it once.
+    private static func repeats(_ message: [String: Any]?) -> Bool {
+        guard message?["method"] as? String == "tools/call" else { return true }
+        return ((message?["params"] as? [String: Any])?["name"] as? String).map(AgentTools.readOnly.contains) ?? false
+    }
+
     static func post(_ body: Data, to e: Endpoint, cwdOverride: String? = nil, timeout: TimeInterval = 300) -> (status: Int, data: Data)? {
+        if case .answered(let status, let data) = send(body, to: e, cwdOverride: cwdOverride, timeout: timeout) { return (status, data) }
+        return nil
+    }
+
+    static func send(_ body: Data, to e: Endpoint, cwdOverride: String? = nil, timeout: TimeInterval = 300) -> Posted {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(e.port)/mcp")!)
         request.httpMethod = "POST"
         request.httpBody = body
@@ -551,16 +691,20 @@ enum AgentShim {
         }
         request.setValue(String(getppid()), forHTTPHeaderField: "X-Greenroom-Parent")
         let done = DispatchSemaphore(value: 0)
-        var out: (Int, Data)?
+        var out = Posted.cut
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = timeout
         config.connectionProxyDictionary = [:]   // loopback only: never through a proxy
-        URLSession(configuration: config).dataTask(with: request) { data, response, _ in
-            if let http = response as? HTTPURLResponse { out = (http.statusCode, data ?? Data()) }
+        URLSession(configuration: config).dataTask(with: request) { data, response, error in
+            switch (error as? URLError)?.code {
+            case .cannotConnectToHost?: out = .undelivered
+            case .timedOut?: out = .timedOut
+            default: if error == nil, let http = response as? HTTPURLResponse { out = .answered(status: http.statusCode, data: data ?? Data()) }
+            }
             done.signal()
         }.resume()
         done.wait()
-        return out.map { (status: $0.0, data: $0.1) }
+        return out
     }
 
     /// `Greenroom --link-apk APK [--pr N] [--worktree DIR] [--open]`: notifies the running Greenroom app that a
@@ -605,10 +749,8 @@ enum AgentShim {
             "params": ["name": "link_apk", "arguments": toolArgs],
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload),
-              let e = connect(),
-              let r = post(body, to: e, cwdOverride: worktreePath),
-              r.status == 200,
-              let json = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any] else {
+              case .answer(let data, _) = deliver(body, payload, cwd: worktreePath, timeout: 300),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             FileHandle.standardError.write(Data("error: could not contact Greenroom to link \(absAPK)\n".utf8))
             exit(1)
         }
@@ -629,40 +771,75 @@ enum AgentShim {
         exit(1)
     }
 
+    /// The connection outlives the app: only the agent's closing it ends this process. What the app's files are asked
+    /// for is read before the loop, as an update replaces them underneath.
     static func run() -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
+        _ = (Engine.shared, AgentTools.instructions, bundleParts)
+        var hello: Data?             // this agent's initialize
+        var greeted: Int32?          // the app that has had it
+        var listed: Int32?           // who gave the agent its tools: an app, or 0 for this shim
+        var absent = Date.distantPast   // when a message last met no app
         while let line = readLine(strippingNewline: true) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, let body = trimmed.data(using: .utf8) else { continue }
-            let message = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any]
-            let id = message?["id"]
-            let wantsAnswer = message?["method"] != nil && id != nil && !(id is NSNull)
-            var answer: Data?
-            let timeout = timeout(for: message)
-            var unanswered = false
-            for attempt in 0..<2 {
-                guard let e = connect() else { break }
-                if let r = post(body, to: e, timeout: timeout) {
-                    if r.status == 200 { answer = r.data }
-                    if r.status == 200 || r.status == 202 { break }
-                } else if stillRunning(e) {
-                    unanswered = true   // it is running and did not answer in time: sending it again could do it twice
-                    break
+            guard let message = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else {
+                say(Data(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#.utf8))
+                continue
+            }
+            guard let method = message["method"] as? String, let id = message["id"], !(id is NSNull) else {
+                if let e = endpoint() { _ = post(body, to: e, timeout: 5) }   // a notification: nothing to start an app for
+                continue
+            }
+            let params = message["params"] as? [String: Any] ?? [:]
+            func reply(_ answer: [String: Any]) {
+                if let data = try? JSONSerialization.data(withJSONObject: answer.merging(["jsonrpc": "2.0", "id": id]) { $1 }) { say(data) }
+            }
+            // A harness that gets no answer, or an error, to its first messages gives the server up for the whole
+            // session. So these are answered here when there is no app to: they say the same whoever does.
+            let introduces = AgentServer.handshake(method, params) != nil
+            if method == "initialize" { hello = body }
+            // Calls made together are read one after another: the first has waited for all of them.
+            let patience = Date().timeIntervalSince(absent) < 5 ? 1 : introduces ? 5 : AgentShim.patience
+            let delivered = deliver(body, message, timeout: introduces ? 10 : timeout(for: message), patience: patience)
+            if case .absent = delivered { absent = Date() } else { absent = .distantPast }
+            switch delivered {
+            case .answer(let data, let pid):
+                say(data)
+                if method == "initialize" { greeted = pid }
+                if method == "tools/list" { listed = pid }
+                // Another app than before (an update, most often): it is told who this is, and the agent that the
+                // tools may be others. Only a connection begun with `initialize` is: the later protocol has no
+                // messages of the server's own accord, and the list says there how long it is good for.
+                if let hello, pid != greeted {
+                    greeted = pid
+                    if let e = endpoint() { _ = post(hello, to: e, timeout: 5) }
                 }
-                if attempt == 0 { Thread.sleep(forTimeInterval: 0.5) }   // the app may have just quit: look again
-            }
-            if message == nil, answer == nil {
-                answer = Data(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#.utf8)
-            } else if wantsAnswer, answer == nil {
-                let why = unanswered ? "Greenroom is running but did not answer within \(Int(timeout)) s" : "Greenroom is not running and could not be started"
-                let failure: [String: Any] = ["jsonrpc": "2.0", "id": id!, "error": ["code": -32603, "message": why]]
-                answer = try? JSONSerialization.data(withJSONObject: failure)
-            }
-            if let answer, wantsAnswer || message == nil {
-                FileHandle.standardOutput.write(answer)
-                FileHandle.standardOutput.write(Data("\n".utf8))
+                if hello != nil, let was = listed, was != pid {
+                    listed = nil
+                    say(Data(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8))
+                }
+            case .accepted:
+                break
+            case .absent(let why), .failed(let why):
+                if introduces {
+                    if let refused = AgentServer.refusal(message) {
+                        var e: [String: Any] = ["code": refused.code, "message": refused.message]
+                        if let data = refused.data { e["data"] = data }
+                        reply(["error": e])
+                    } else {
+                        reply(["result": AgentServer.handshake(method, params) ?? [:]])
+                        if method == "tools/list" { listed = 0 }
+                    }
+                } else if method == "tools/call" {
+                    reply(["result": ["resultType": "complete", "isError": true, "content": [["type": "text", "text": why]]]])
+                } else {
+                    reply(["error": ["code": -32603, "message": why]])
+                }
             }
         }
         exit(0)
     }
+
+    private static func say(_ line: Data) { FileHandle.standardOutput.write(line + Data("\n".utf8)) }
 }

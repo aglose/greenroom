@@ -270,19 +270,13 @@ enum CLI {
         nextID += 1
         let message: [String: Any] = ["jsonrpc": "2.0", "id": nextID, "method": method, "params": params]
         guard let body = try? JSONSerialization.data(withJSONObject: message) else { usage("the arguments could not be written as JSON") }
-        let timeout = AgentShim.timeout(for: message)
-        for attempt in 0..<2 {
-            guard let e = AgentShim.connect() else { break }
-            let r = AgentShim.post(body, to: e, cwdOverride: cwd, timeout: timeout)
-            if let r, r.status == 200,
-               let json = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any] { return json }
-            if r == nil, AgentShim.stillRunning(e) {
-                err("greenroom: \(Variant.name) is running but did not answer within \(Int(timeout)) s.")
-                exit(3)
-            }
-            if attempt == 0 { Thread.sleep(forTimeInterval: 0.5) }   // the app may have just quit: look again
+        switch AgentShim.deliver(body, message, cwd: cwd, timeout: AgentShim.timeout(for: message)) {
+        case .answer(let data, _):
+            if let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] { return json }
+            err("greenroom: \(Variant.name) gave an answer that is not JSON.")
+        case .accepted: err("greenroom: \(Variant.name) gave no answer.")
+        case .absent(let why), .failed(let why): err("greenroom: \(why).")
         }
-        err("greenroom: \(Variant.name) is not running and could not be started.")
         exit(3)
     }
 

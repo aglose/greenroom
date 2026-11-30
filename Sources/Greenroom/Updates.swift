@@ -10,6 +10,8 @@ import Sparkle
 final class Updates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
     static let shared = Updates()
     private static let log = Logger(subsystem: "io.github.aglose.greenroom", category: "updates")
+    /// An update is about to be installed: this copy's quitting is for that (AgentServer.stop).
+    private(set) var installing = false
     private(set) var controller: SPUStandardUpdaterController?
 
     /// Starts the updater in the app, not in its command-line modes (smoke runs, checks), where a prompt or a check
@@ -56,7 +58,13 @@ final class Updates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
     func allowedSystemProfileKeys(for updater: SPUUpdater) -> [String]? { [] }
 
     func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
+        installing = true
         Self.log.info("installing update \(item.displayVersionString, privacy: .public) (\(item.versionString, privacy: .public))")
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        installing = true
+        return false   // Sparkle goes on as it would
     }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
@@ -71,6 +79,7 @@ final class Updates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
         let ns = error as NSError
         // Ignore the routine "already up to date" error code (SUNoUpdateError = 1001).
         if ns.domain == SUSparkleErrorDomain && ns.code == 1001 { return }
+        installing = false
         Self.log.error("update cycle aborted (\(ns.domain, privacy: .public) \(ns.code)): \(ns.localizedDescription, privacy: .public)")
     }
 }

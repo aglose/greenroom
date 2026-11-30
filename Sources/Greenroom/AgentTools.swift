@@ -110,7 +110,7 @@ final class AgentTools {
     static let instructions = instructions(debug: Variant.isDebug)
     static let debugNotice = "This is Greenroom Debug, the development build of Greenroom itself. Use it only when asked to test the debug build; for testing an Android app use the greenroom server. "
     static func instructions(debug: Bool, script: URL? = CommandLink.lastingScript) -> String {
-        (debug ? debugNotice : "") + releaseInstructions + (script.map { " In scripts, the same tools are the command \"\($0.path)\" (its help says how): run it from your worktree." } ?? "")
+        (debug ? debugNotice : "") + releaseInstructions + (script.map { " In scripts, the same tools are the command \"\($0.path)\" (its help says how): run it from your worktree. It works too if this connection is lost (an update can do that; your harness may reconnect it: /mcp in Claude Code)." } ?? "")
     }
     static let releaseInstructions = "Drives Android apps in Greenroom on this Mac; the person there sees the same simulators. "
         + "launch an APK, then tap/type/key/swipe: each action answers with the nodes that changed (+ added, - removed, "
