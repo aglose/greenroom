@@ -763,6 +763,20 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     t, err = a.call("devtools", sim=sim2, action="adb_off")
     sim2 = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else sim2
     expect("... and adb_off turns it off", not err and "adb is off" in t, t)
+    # A simulator launched fresh restarts on the data it has by now: the restart must not empty it again.
+    t, err = away.call("launch", apk=apk, fresh=True)
+    fresh = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else None
+    def line_of(s):
+        return next((l for l in away.call("simulators")[0].split("\n") if l.split()[:1] == [s]), "")
+    before = line_of(fresh) if fresh else ""
+    slot = re.search(r"--data-slots (\S+)", before)
+    t, err = away.call("devtools", sim=fresh, action="debugger_on") if fresh else ("no fresh simulator: " + t, True)
+    fresh2 = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else None
+    after = line_of(fresh2) if fresh2 else ""
+    expect("a fresh launch restarted by devtools keeps its data slot and is not emptied again",
+           slot is not None and "--fresh" in before and f"--data-slots {slot.group(1)} " in after + " " and "--fresh" not in after, before + "\n" + t + "\n" + after)
+    if fresh2 or fresh:
+        away.call("close", sim=fresh2 or fresh)
     t, err = a.call("devtools", sim=sim2, action="har_record")
     sim2 = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else sim2
     har = re.search(r"to (agent-\S+):", t).group(1) if not err and re.search(r"to (agent-\S+):", t) else None
