@@ -35,6 +35,17 @@ enum ScriptsCheck {
             expect("a plain launch uses the phone's data slot", slot(first) == "gdphone", first.options.joined(separator: " "))
             expect("... which the engine keeps as gdphone-0", slots().contains("gdphone-0"), slots().joined(separator: ","))
 
+            // The serial that came with a checkpoint's copy: an option of that launch alone (not of Open Beside As, or a comparison).
+            var record = Checkpoints.Record(name: "c", package: "p", date: Date(), apk: "a.apk", signers: [], biometrics: "auto", serial: "KEPT")
+            let launched = ["--appearance", "dark"] + Checkpoints.options(record, slot: "gc12345678", own: ["--device", "phone"])
+            expect("a checkpoint's launch has its serial and biometrics", launched == ["--appearance", "dark", "--serial", "KEPT", "--data-slots", "gc12345678", "--biometrics", "auto", "--device", "phone"], launched.joined(separator: " "))
+            expect("... which a launch that names its own wins over", Checkpoints.options(record, slot: "gc1", own: ["--serial", "MINE"]) == ["--data-slots", "gc1", "--biometrics", "auto", "--serial", "MINE"])
+            expect("... and which goes with its data", Checkpoints.withoutSerial(launched) == ["--appearance", "dark", "--data-slots", "gc12345678", "--biometrics", "auto", "--device", "phone"], Checkpoints.withoutSerial(launched).joined(separator: " "))
+            let ownSerial = ["--serial", "KEPT", "--data-slots", "gc87654321"]
+            expect("a serial that came with no checkpoint stays", Checkpoints.withoutSerial(ownSerial) == ownSerial && Checkpoints.withoutSerial(["--data-slots", "gdphone", "--serial", "A"]) == ["--data-slots", "gdphone", "--serial", "A"])
+            record.serial = nil
+            expect("one with no serial adds none", !Checkpoints.options(record, slot: "gc1", own: []).contains("--serial"))
+
             // 2. Variables (in memory here) reach a script; a secret one is masked in what comes back.
             let secret = "hunter2-\(Int.random(in: 1000...9999))"
             do {

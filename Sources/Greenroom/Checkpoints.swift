@@ -1,12 +1,14 @@
 import Compression
+import CryptoKit
 import Foundation
 
 /// App data an agent saved under a name (`checkpoint save`), to start later simulators on (`launch` with `data`): sign
 /// in once, then launch that state again and again, also with another build of the app.
 ///
 /// - Kept in `checkpoints/<package>/<name>` of Greenroom's state folder (only the user can read it): `data` is the app's
-///   data slot, `device` what the engine keeps of the device beside it (/sdcard, Settings values), and `checkpoint.json`
-///   who it is of. Never swept; `limit` and `limitPerApp` bound them, and nothing but `delete` removes one.
+///   data slot, `device` what the engine keeps of the device beside it (/sdcard, Settings values and the ANDROID_ID among
+///   them), and `checkpoint.json` who it is of. Never swept; `limit` and `limitPerApp` bound them, and nothing but
+///   `delete` removes one.
 /// - It is copied with its simulator stopped, under the engine's own lock on the slot, into a hidden folder that is then
 ///   renamed: a checkpoint is whole or not there.
 /// - A launch runs on a clone of it, in a throwaway slot (DeviceData.clonePrefix). The checkpoint, the session's slot and
@@ -24,6 +26,9 @@ enum Checkpoints {
         var signers: [String]
         /// The simulator's `--biometrics` value: data kept behind biometrics opens only with it.
         var biometrics: String?
+        /// The serial number its app was told (none in one saved before this was kept): launches report it too, as an app
+        /// or its server can know the device by it. The engine keeps the rest of what tells devices apart in `device`.
+        var serial: String?
     }
     struct Problem: Error { let message: String; init(_ m: String) { message = m } }
 
@@ -113,7 +118,19 @@ enum Checkpoints {
         if DevHooks.har(of: sim)?.mode == "record" { throw Problem("this simulator records its traffic, which restarting it would begin anew: devtools har_stop first") }
         try room(for: name, at.package, overwrite: overwrite)
         return (Record(name: name, package: at.package, date: Date(), apk: sim.apk.lastPathComponent, signers: signers,
-                       biometrics: DevHooks.value("--biometrics", in: sim.options)), at.slot)
+                       biometrics: DevHooks.value("--biometrics", in: sim.options), serial: serial(of: sim.options, slot: at.slot)), at.slot)
+    }
+
+    /// The serial number the engine gives an app: its last `--serial` (a checkpoint's launch has one, see `restore`), else
+    /// one derived from the data slot it holds, which a copy in another slot would change. As the engine's
+    /// DeviceIdentity.defaultSerial; mcp-check.py compares what the app is told, so an engine that changes it is noticed.
+    static func serial(of options: [String], slot: String) -> String {
+        if let i = options.lastIndex(of: "--serial"), i + 1 < options.count, !options[i + 1].isEmpty { return options[i + 1] }
+        let h = Array(SHA256.hash(data: Data("apksim-serial:\(slot)".utf8))), digits = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        var out = h[..<16].map { digits[Int($0) % 36] }
+        out[0] = digits[10 + Int(h[16]) % 26]
+        out[1] = digits[Int(h[17]) % 10]
+        return String(out)
     }
 
     private static func room(for name: String, _ package: String, overwrite: Bool) throws {
@@ -129,8 +146,9 @@ enum Checkpoints {
 
     static func names(_ records: [Record]) -> String { records.map(\.name).joined(separator: ", ") }
 
-    /// Copies the slot into the store. Blocking, with the simulator that held the slot already told to quit.
-    static func save(_ plan: (record: Record, slot: String), overwrite: Bool) throws {
+    /// Copies the slot into the store, and answers the settings values it keeps (`settings`). Blocking, with the simulator
+    /// that held the slot already told to quit.
+    static func save(_ plan: (record: Record, slot: String), overwrite: Bool) throws -> [String: String]? {
         let fm = FileManager.default, r = plan.record
         let from = slots.appendingPathComponent(r.package, isDirectory: true).appendingPathComponent(plan.slot, isDirectory: true)
         guard isFolder(from) else { throw Problem("the app's data is not there") }
@@ -166,10 +184,12 @@ enum Checkpoints {
         let json = new.appendingPathComponent("checkpoint.json")
         try JSONEncoder().encode(r).write(to: json)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: json.path)
+        let kept = settings(in: new.appendingPathComponent("device"))
         let final = folder(r.name, r.package)
-        if rename(new.path, final.path) == 0 { return }
+        if rename(new.path, final.path) == 0 { return kept }
         // There is one by that name: the two change places at once, and the old one goes.
         guard renamex_np(new.path, final.path, UInt32(RENAME_SWAP)) == 0 else { throw Problem("the checkpoint could not be put in its place: \(String(cString: strerror(errno)))") }
+        return kept
     }
 
     /// An APFS clone shares the blocks; anywhere else a plain copy does the job. A link is never followed.
@@ -179,10 +199,115 @@ enum Checkpoints {
         }
     }
 
+    // MARK: Settings values
+
+    /// The Settings values a device folder keeps, those that differ from the engine's defaults: `global/KEY`, `secure/KEY`,
+    /// `system/KEY`, with `!` before one that was deleted. nil when they cannot be read. The app can write the file: nothing
+    /// is followed out of the folder, and its size is bounded.
+    static func settings(in device: URL) -> [String: String]? {
+        guard isFolder(device) else { return nil }
+        let fd = open(device.appendingPathComponent("settings.properties").path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return errno == ENOENT ? [:] : nil }
+        let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_size <= 1 << 20, let d = try? h.read(upToCount: 1 << 20) ?? Data() else { return nil }
+        return properties(String(decoding: d, as: UTF8.self)).filter { key, _ in
+            let k = key.hasPrefix("!") ? String(key.dropFirst()) : key
+            return !notKept.contains(k) && matches(k, "\\A(global|secure|system(@[0-9]{1,9})?)/")
+        }
+    }
+
+    /// The engine's own controls, which it applies from no file (SlotDevice.NOT_KEPT).
+    private static let notKept: Set = ["global/animator_duration_scale", "system/font_scale", "global/bluetooth_on"]
+
+    /// java.util.Properties' text format.
+    static func properties(_ text: String) -> [String: String] {
+        let s = Array(text.unicodeScalars)
+        var out: [String: String] = [:], i = 0
+        func ends(_ c: UnicodeScalar) -> Bool { c == "\n" || c == "\r" }
+        func blank(_ c: UnicodeScalar) -> Bool { c == " " || c == "\t" || c == "\u{0C}" }
+        /// The next character of the line, which a backslash at its end continues on the next.
+        func next() -> (c: UnicodeScalar, escaped: Bool)? {
+            while i < s.count, !ends(s[i]) {
+                i += 1
+                guard s[i - 1] == "\\" else { return (s[i - 1], false) }
+                guard i < s.count else { return nil }
+                let c = s[i]
+                i += 1
+                if ends(c) {
+                    if c == "\r", i < s.count, s[i] == "\n" { i += 1 }
+                    while i < s.count, blank(s[i]) { i += 1 }
+                    continue
+                }
+                switch c {
+                case "t": return ("\t", true)
+                case "n": return ("\n", true)
+                case "r": return ("\r", true)
+                case "f": return ("\u{0C}", true)
+                case "u":
+                    let hex = s[i ..< min(i + 4, s.count)].reduce(into: "") { $0.unicodeScalars.append($1) }
+                    i += hex.unicodeScalars.count
+                    return (UInt32(hex, radix: 16).flatMap(UnicodeScalar.init) ?? "\u{FFFD}", true)
+                default: return (c, true)
+                }
+            }
+            return nil
+        }
+        while i < s.count {
+            if blank(s[i]) || ends(s[i]) { i += 1; continue }
+            if s[i] == "#" || s[i] == "!" {
+                while i < s.count, !ends(s[i]) { i += 1 }
+                continue
+            }
+            var key = "", value = "", separated = false, begun = false
+            while let (c, escaped) = next() {
+                if !escaped, c == "=" || c == ":" || blank(c) { separated = !blank(c); break }
+                key.unicodeScalars.append(c)
+            }
+            while let (c, escaped) = next() {
+                if !begun, !escaped {
+                    if blank(c) { continue }
+                    if !separated, c == "=" || c == ":" { separated = true; continue }
+                }
+                begun = true
+                value.unicodeScalars.append(c)
+            }
+            out[key] = value
+        }
+        return out
+    }
+
+    private static let settingsListed = 30
+
+    /// What a checkpoint keeps of them, for an answer: the keys alone, as the app chose the values (and the keys, so only
+    /// plain ones are named). ANDROID_ID, which every app has, is not listed.
+    static func describe(settings: [String: String]?) -> String {
+        guard let settings else { return "which Settings values it keeps could not be read" }
+        let keys = settings.keys.map { $0.hasPrefix("!") ? (key: String($0.dropFirst()), deleted: true) : (key: $0, deleted: false) }
+            .filter { $0.key != "secure/android_id" }.sorted { $0.key < $1.key }
+        guard !keys.isEmpty else { return "it keeps no Settings values: none differs from the defaults" }
+        let named = keys.filter { matches($0.key, "\\A[a-z]+(@[0-9]+)?/[A-Za-z0-9_.:-]{1,80}\\z") }.prefix(settingsListed)
+            .map { $0.key + ($0.deleted ? " (deleted)" : "") }
+        let more = keys.count - named.count
+        return "it keeps \(keys.count) Settings value\(keys.count == 1 ? "" : "s"): " + (named + (more > 0 ? ["\(more) more"] : [])).joined(separator: ", ")
+    }
+
+    /// The settings a launch with `options` sets (`--setting`) to another value than these: the engine applies those last.
+    static func overridden(_ settings: [String: String]?, by options: [String]) -> [String] {
+        guard let settings else { return [] }
+        var seeds: [String: String] = [:]   // the last of a key wins
+        for (o, v) in zip(options, options.dropFirst()) where o == "--setting" {
+            guard let eq = v.firstIndex(of: "="), let colon = v[..<eq].firstIndex(of: ":") else { continue }
+            seeds["\(v[..<colon])/\(v[v.index(after: colon)..<eq])"] = String(v[v.index(after: eq)...])
+        }
+        return seeds.filter { key, value in settings["!" + key] != nil || settings[key].map { $0 != value } == true }.keys.sorted()
+    }
+
     // MARK: Restoring
 
-    /// A throwaway slot with the data of checkpoint `name` of `apk`'s app, held against the sweep until `DeviceData.drop`.
-    static func restore(_ name: String, for apk: URL) throws -> (record: Record, slot: String) {
+    /// A throwaway slot with the data of checkpoint `name` of `apk`'s app, held against the sweep until `DeviceData.drop`,
+    /// and the settings values in it.
+    static func restore(_ name: String, for apk: URL) throws -> (record: Record, slot: String, settings: [String: String]?) {
         guard valid(name) else { throw Problem(nameRule) }
         guard let package = APKIdentity.package(of: apk), validPackage(package) else { throw Problem("the package of \(apk.lastPathComponent) could not be read") }
         lock.lock(); defer { lock.unlock() }
@@ -208,7 +333,26 @@ enum Checkpoints {
             DeviceData.drop(slot)
             throw error
         }
-        return (r, slot)
+        return (r, slot, settings(in: slots.appendingPathComponent(package, isDirectory: true).appendingPathComponent(slot + "-0.device")))
+    }
+
+    /// The serial a launch on each of this run's clones was given (main thread), which is not its options' own.
+    private static var given: [String: String] = [:]
+
+    /// The options of a launch on the clone: the checkpoint's serial and biometrics, unless its `own` name them. The serial
+    /// is put right before the slot, where `withoutSerial` finds it.
+    static func options(_ record: Record, slot: String, own: [String]) -> [String] {
+        let serial = own.contains("--serial") ? nil : record.serial
+        given[slot] = serial
+        return (serial.map { ["--serial", $0] } ?? []) + ["--data-slots", slot]
+            + (own.contains("--biometrics") ? [] : record.biometrics.map { ["--biometrics", $0] } ?? []) + own
+    }
+
+    /// A simulator's options for a launch on other data than its checkpoint's: less the serial that came with that.
+    static func withoutSerial(_ options: [String]) -> [String] {
+        guard let i = options.firstIndex(of: "--data-slots"), i >= 2, i + 1 < options.count, let serial = given[options[i + 1]],
+              options[i - 2] == "--serial", options[i - 1] == serial else { return options }
+        return Array(options[..<(i - 2)] + options[i...])
     }
 
     /// The clone of a launch that did not happen.

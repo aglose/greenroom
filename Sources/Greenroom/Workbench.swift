@@ -1666,7 +1666,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             let targetSlot = SessionsController.slot(of: initialSim) ?? DeviceData.slot(for: initialSim.options)
             let label = initialSim.displayLabel
             let apk = initialSim.apk
-            let baseOpts = initialSim.options
+            let baseOpts = Checkpoints.withoutSerial(initialSim.options)
             Engine.shared.close(initialSim)
             Task { @MainActor [weak self] in
                 guard let self else { done?(false); return }
@@ -2962,7 +2962,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     @discardableResult
     func compare(with apk: URL) -> Simulator? {
         let base = selected
-        let sim = open(apk, remember: true, options: base?.options ?? [])
+        let sim = open(apk, remember: true, options: Checkpoints.withoutSerial(base?.options ?? []))
         if let base, base.isAlive { selected = base; window.subtitle = base.name }
         mirror = true
         setComparing(true)
@@ -3062,7 +3062,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     func openBeside(apk: URL, device: String) -> Simulator? {
         let keep = selected
         var options: [String] = []
-        var rest = ArraySlice(keep?.options ?? [])
+        var rest = ArraySlice(Checkpoints.withoutSerial(keep?.options ?? []))
         while let o = rest.popFirst() {
             if o == "--device" { _ = rest.popFirst(); continue }
             // The new device picks its own data (DeviceData); a session's slot stays with it.
