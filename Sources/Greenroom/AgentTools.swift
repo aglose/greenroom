@@ -37,7 +37,8 @@ final class AgentTools {
     }
 
     /// The person at the Mac paused the agent: actions are refused until it is lifted.
-    var paused = false
+    var paused = false { didSet { if paused, !oldValue { takenLock.lock(); pauses += 1; takenLock.unlock() } } }
+    private var pauses = 0
 
     private var ids: [ObjectIdentifier: String] = [:]
     private var nextID = 1
@@ -50,6 +51,8 @@ final class AgentTools {
     private var taken: [String: Date] = [:]
     /// The sessions whose agent was refused meanwhile: it is told when the device is handed back.
     private var refused = Set<String>()
+    /// How often each session's device was taken: a sequence asks whether it was since it began.
+    private var takes: [String: Int] = [:]
     private var notices: [String: [String]] = [:]
     private let takenLock = NSLock()
 
@@ -57,7 +60,7 @@ final class AgentTools {
 
     func takeOver(_ worktree: String) {
         takenLock.lock()
-        if taken[worktree] == nil { taken[worktree] = Date() }
+        if taken[worktree] == nil { taken[worktree] = Date(); takes[worktree, default: 0] += 1 }
         takenLock.unlock()
     }
 
@@ -84,8 +87,15 @@ final class AgentTools {
         return notices.removeValue(forKey: worktree)?.joined(separator: "\n")
     }
 
+    /// How often the person paused agents or took this session's device: a sequence that sees it change stops,
+    /// even when they resumed or handed back meanwhile, as the screen may not be what its next step was meant for.
+    func interruptions(_ worktree: String?) -> Int {
+        takenLock.lock(); defer { takenLock.unlock() }
+        return pauses + (worktree.flatMap { takes[$0] } ?? 0)
+    }
+
     /// The session a call acts on: the one whose simulator it names (or would reach), else the caller's own.
-    private func target(_ name: String, _ args: [String: Any], _ connection: Connection) -> String? {
+    func target(_ name: String, _ args: [String: Any], _ connection: Connection) -> String? {
         if args["sim"] is String || AgentTools.driving.contains(name) || name == "close",
            let s = try? sim(args), let owner = sessionOf(s) { return owner.worktree.path }
         return connection.session?.worktree.path
@@ -95,11 +105,13 @@ final class AgentTools {
     /// agent that has both servers does not pick it to test an app. Some clients cut this at 4,096 characters.
     static let instructions = instructions(debug: Variant.isDebug)
     static let debugNotice = "This is Greenroom Debug, the development build of Greenroom itself. Use it only when asked to test the debug build; for testing an Android app use the greenroom server. "
-    static func instructions(debug: Bool) -> String { (debug ? debugNotice : "") + releaseInstructions }
+    static func instructions(debug: Bool, script: URL? = CommandLink.lastingScript) -> String {
+        (debug ? debugNotice : "") + releaseInstructions + (script.map { " In scripts, the same tools are the command \"\($0.path)\" (its help says how): run it from your worktree." } ?? "")
+    }
     static let releaseInstructions = "Drives Android apps in Greenroom on this Mac; the person there sees the same simulators. "
         + "launch an APK, then tap/type/key/swipe: each action answers with the nodes that changed (+ added, - removed, "
         + "~ changed; refs like e3 stay the same while a node is on screen), so call screen or screenshot only when you "
-        + "need all of it. check verifies texts in one call. In a worktree: spec says what you set out to do, check with "
+        + "need all of it. check verifies texts in one call; sequence runs steps that must follow each other at once. In a worktree: spec says what you set out to do, check with "
         + "criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block "
         + "that begins \"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
         + "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed "
@@ -164,7 +176,7 @@ final class AgentTools {
 
     /// The tools that act on a simulator and so are recorded (launch is noted when it has made one).
     static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
-                                       "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect"]
+                                       "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "sequence"]
 
     /// Tools that wait for builds and walks: they run on their own queue so the others still answer meanwhile.
     static let slow: Set<String> = ["build", "changes", "replay", "tests", "snapshots", "review"]
@@ -263,6 +275,7 @@ final class AgentTools {
             + "(secret values as ••••) and what changed on screen. Use it to sign in instead of typing credentials.",
          schema(["name": ["type": "string", "description": "the script's file name, from scripts"],
                  "timeout_s": ["type": "integer", "description": "10-300 s (default 120); the script is stopped after it"]], required: ["name"])),
+        sequenceTool,
         ("logs", "The app's log lines since the last call (android.util.Log and the engine's own).",
          schema(["filter": ["type": "string", "description": "keep lines containing this"], "lines": int])),
     ]
@@ -278,19 +291,12 @@ final class AgentTools {
     func call(_ name: String, _ args: [String: Any], connection: Connection = Connection()) throws -> [[String: Any]] {
         Reports.shared.count(.agentTool)
         guard AgentTools.tools.contains(where: { $0.name == name }) else { throw Failure(message: "unknown tool \(name)") }
-        if paused || AgentCheckHooks.pausedByCheck, !AgentTools.readsOnly(name, args), !AgentTools.talk.contains(name) {
-            throw Failure(message: "The person at the Mac has paused the agent in Greenroom. Ask them to resume it.")
-        }
-        // The person took one session's device over (Take Over, in its loop strip): that session's agent waits, the others go on.
-        if !AgentTools.readsOnly(name, args), !AgentTools.talk.contains(name), let path = target(name, args, connection), takenSince(path) != nil {
-            takenLock.lock(); refused.insert(path); takenLock.unlock()
-            throw Failure(message: "The person at the Mac took over this session's device in Greenroom, so your actions on it wait. Reading still works "
-                + "(screen, check, screenshot, logs). They hand it back there: the answer of your next call after that says so, and session says who has the device.")
-        }
+        try refuseIfHeld(name, args, connection)
         // build and changes wait for minutes and run beside the other tools (AgentServer): they touch no simulator and no recording.
         let slow = AgentTools.slow.contains(name)
         // A paused agent is not recorded, reading included: recording follows what the agent does, and it is not allowed to act.
-        let recorded = !slow && !(paused || AgentCheckHooks.pausedByCheck)
+        // A sequence records each of its steps itself (AgentSequence).
+        let recorded = !slow && name != "sequence" && !(paused || AgentCheckHooks.pausedByCheck)
         currentSim = nil
         defer { currentSim = nil }
         // An agent driving a session's simulator is recorded (AgentRecording): the first action starts it.
@@ -299,36 +305,7 @@ final class AgentTools {
             beginRecording(s)
         }
         do {
-            var content: [[String: Any]]
-            switch name {
-            case "session": content = text(try sessionTool(connection))
-            case "build": content = text(try buildTool(args, connection))
-            case "link_apk": content = text(try linkAPKTool(args, connection))
-            case "changes": content = text(try changesTool(args, connection))
-            case "history": content = text(try historyTool(args, connection))
-            case "launch": content = text(try launch(args, connection))
-            case "launch_settings": content = text(try launchSettingsTool(args, connection))
-            case "simulators": content = text(simulators())
-            case "close": content = text(try close(args))
-            case "tap": content = text(try tap(args))
-            case "type": content = text(try type(args))
-            case "key": content = text(try key(args))
-            case "swipe": content = text(try swipe(args))
-            case "back": content = text(try act(try sim(args), "back", head: "back"))
-            case "open_url": content = text(try openURL(args))
-            case "set": content = text(try set(args))
-            case "screen": content = text(try screen(args))
-            case "check": content = text(try check(args))
-            case "wait_for": content = text(try waitFor(args))
-            case "screenshot": content = args["screen"] != nil ? (args["commit"] != nil ? try historyPicture(args, connection) : try changePicture(args, connection)) : try screenshot(args)
-            case "logs": content = text(try logs(args))
-            case "scripts": content = text(scriptsList())
-            case "run_script": content = text(try runScript(args))
-            case "compare": content = try compare(args)
-            default:
-                guard let extra = try reviewCall(name, args, connection) ?? debugCall(name, args, connection) ?? appCall(name, args, connection) else { throw Failure(message: "unknown tool \(name)") }
-                content = extra
-            }
+            var content = try perform(name, args, connection)
             let first = (content.first?["text"] as? String)?.split(separator: "\n").first.map(String.init) ?? "picture"
             if name == "check", let more = noteCheck(first, args, connection) { content = text((content.first?["text"] as? String ?? first) + "\n" + more) }
             // What the person said since the agent last heard from them rides on the answer (review and feedback hand it over themselves).
@@ -339,8 +316,57 @@ final class AgentTools {
             return content
         } catch let f as Failure {
             if recorded { noteRecording(name, args, failed: true) }
-            report(name, f.message, failed: true, connection)
+            // (A sequence's failure is its whole answer; its steps are in the list by themselves.)
+            report(name, name == "sequence" ? f.message.split(separator: "\n").first.map(String.init) ?? "" : f.message, failed: true, connection)
             throw f
+        }
+    }
+
+    /// Refuses an action while the person has paused agents, or has taken the device of the session it acts on.
+    func refuseIfHeld(_ name: String, _ args: [String: Any], _ connection: Connection) throws {
+        guard !AgentTools.readsOnly(name, args), !AgentTools.talk.contains(name) else { return }
+        if paused || AgentCheckHooks.pausedByCheck {
+            throw Failure(message: "The person at the Mac has paused the agent in Greenroom. Ask them to resume it.")
+        }
+        // The person took one session's device over (Take Over, in its loop strip): that session's agent waits, the others go on.
+        if let path = target(name, args, connection), takenSince(path) != nil {
+            takenLock.lock(); refused.insert(path); takenLock.unlock()
+            throw Failure(message: "The person at the Mac took over this session's device in Greenroom, so your actions on it wait. Reading still works "
+                + "(screen, check, screenshot, logs). They hand it back there: the answer of your next call after that says so, and session says who has the device.")
+        }
+    }
+
+    /// The tool itself: what `call` does around it (refusing, recording, the person's words) is not here.
+    func perform(_ name: String, _ args: [String: Any], _ connection: Connection) throws -> [[String: Any]] {
+        switch name {
+        case "session": return text(try sessionTool(connection))
+        case "build": return text(try buildTool(args, connection))
+        case "link_apk": return text(try linkAPKTool(args, connection))
+        case "changes": return text(try changesTool(args, connection))
+        case "history": return text(try historyTool(args, connection))
+        case "launch": return text(try launch(args, connection))
+        case "launch_settings": return text(try launchSettingsTool(args, connection))
+        case "simulators": return text(simulators())
+        case "close": return text(try close(args))
+        case "tap": return text(try tap(args))
+        case "type": return text(try type(args))
+        case "key": return text(try key(args))
+        case "swipe": return text(try swipe(args))
+        case "back": return text(try act(try sim(args), "back", head: "back"))
+        case "open_url": return text(try openURL(args))
+        case "set": return text(try set(args))
+        case "screen": return text(try screen(args))
+        case "check": return text(try check(args))
+        case "wait_for": return text(try waitFor(args))
+        case "screenshot": return args["screen"] != nil ? (args["commit"] != nil ? try historyPicture(args, connection) : try changePicture(args, connection)) : try screenshot(args)
+        case "logs": return text(try logs(args))
+        case "scripts": return text(scriptsList())
+        case "run_script": return text(try runScript(args).answer)
+        case "sequence": return try sequence(args, connection)
+        case "compare": return try compare(args)
+        default:
+            guard let extra = try reviewCall(name, args, connection) ?? debugCall(name, args, connection) ?? appCall(name, args, connection) else { throw Failure(message: "unknown tool \(name)") }
+            return extra
         }
     }
 
@@ -362,9 +388,9 @@ final class AgentTools {
         return out.joined(separator: "\n")
     }
 
-    private func runScript(_ args: [String: Any]) throws -> String {
+    /// The script a call names, when the owner allows agents to run it as it is now.
+    func allowedScript(_ args: [String: Any]) throws -> Scripts.Script {
         guard let name = args["name"] as? String, !name.isEmpty else { throw Failure(message: "run_script needs name: call scripts") }
-        let s = try sim(args)
         guard let script = Scripts.list(in: Scripts.folder).first(where: { $0.name == name }) else {
             throw Failure(message: "no script \(name): call scripts")
         }
@@ -373,6 +399,13 @@ final class AgentTools {
         case .no: throw Failure(message: "\(name) is not allowed for agents. Ask the owner to allow it in Greenroom > Settings > Scripts, or to run it themselves.")
         case .changed: throw Failure(message: "\(name) has changed since the owner allowed it. Ask them to allow it again in Greenroom > Settings > Scripts.")
         }
+        return script
+    }
+
+    /// `ok`: it ended by itself with exit status 0.
+    func runScript(_ args: [String: Any], lines: Int = 40) throws -> (answer: String, ok: Bool) {
+        let s = try sim(args)
+        let script = try allowedScript(args), name = script.name
         let timeout = TimeInterval(min(300, max(10, args["timeout_s"] as? Int ?? 120)))
         let made: ScriptRun? = DispatchQueue.main.sync {
             ScriptRun(script: script, sim: s, worktree: self.workbench?.worktree(of: s))
@@ -381,16 +414,16 @@ final class AgentTools {
         let before = activity(s)
         let o = run.runSync(timeout: timeout)
         if let f = o.failure { throw Failure(message: f) }
-        let tail = o.output.suffix(40)
+        let tail = o.output.suffix(lines)
         var head = "ran \(name)"
         if o.timedOut { head += ": stopped after \(Int(timeout)) s" }
         else if let c = o.code { head += c == 0 ? ": exit 0" : ": FAILED, exit \(c)" }
         let screen = answer(s, head: head, before: before)
         let output = tail.isEmpty ? "(no output)" : (o.output.count > tail.count ? "[…]\n" : "") + tail.joined(separator: "\n")
-        return screen + "\n--- output\n" + output
+        return (screen + "\n--- output\n" + output, o.code == 0 && !o.timedOut)
     }
 
-    private func report(_ tool: String, _ summary: String, failed: Bool, _ connection: Connection) {
+    func report(_ tool: String, _ summary: String, failed: Bool, _ connection: Connection) {
         DispatchQueue.main.async { self.onActivity?(tool, summary, failed, connection.session) }
     }
 
@@ -465,13 +498,16 @@ final class AgentTools {
         first += " | \(now)"
         if let before, before != now { first += " (was \(before))" }
         var lines = change.lines()
-        if let asked = DispatchQueue.main.sync(execute: { sim.permissionRequest }) {
-            // The engine is headless: the app waits on a system prompt that is not on screen, and nothing else says so.
-            lines.insert("the app is waiting on a permission prompt for \(asked.joined(separator: ", ")): answer with set permission allow (or deny)", at: 0)
-        }
+        if let asked = permissionLine(sim) { lines.insert(asked, at: 0) }
         // Only the nodes are compared: a change of colours, pictures or layout alone (dark mode, say) is not text, and
         // "no change" alone read as "it did not work" in a real agent session.
         return ([first] + (lines.isEmpty ? ["no change in the screen's text (colours and pictures are not compared: screenshot shows them)"] : lines)).joined(separator: "\n")
+    }
+
+    /// The engine is headless: the app waits on a system prompt that is not on screen, and nothing else says so.
+    func permissionLine(_ sim: Simulator) -> String? {
+        guard let asked = DispatchQueue.main.sync(execute: { sim.permissionRequest }) else { return nil }
+        return "the app is waiting on a permission prompt for \(asked.joined(separator: ", ")): answer with set permission allow (or deny)"
     }
 
     func act(_ sim: Simulator, _ commandLine: String, head: String) throws -> String {
@@ -679,11 +715,16 @@ final class AgentTools {
         return answer(s, head: "typed \(shown)", before: before)
     }
 
-    private func key(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+    static func keyName(_ args: [String: Any]) throws -> String {
         guard let k = args["key"] as? String, k.range(of: "^[A-Za-z0-9_]{1,24}$", options: .regularExpression) != nil else {
             throw Failure(message: "key is a name such as ENTER, DEL, TAB or DPAD_DOWN")
         }
+        return k
+    }
+
+    private func key(_ args: [String: Any]) throws -> String {
+        let s = try sim(args)
+        let k = try AgentTools.keyName(args)
         let count = min(max(args["count"] as? Int ?? 1, 1), 50)
         let mods = (args["modifiers"] as? [String] ?? []).filter { ["ctrl", "shift", "alt", "meta"].contains($0) }
         return try act(s, (["key", k.uppercased(), String(count)] + mods).joined(separator: " "), head: "key \(k.uppercased())")
@@ -726,16 +767,20 @@ final class AgentTools {
         return try act(s, "drag \(x1) \(y1) \(x2) \(y2) \(ms)", head: head)
     }
 
-    private func openURL(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+    static func link(_ args: [String: Any]) throws -> String {
         guard let url = args["url"] as? String, !url.contains(where: \.isWhitespace), url.contains(":") else {
             throw Failure(message: "url is a link such as myapp://screen")
         }
+        return url
+    }
+
+    private func openURL(_ args: [String: Any]) throws -> String {
+        let s = try sim(args)
+        let url = try AgentTools.link(args)
         return try act(s, "open \(url)", head: "opened \(url)")
     }
 
-    private func set(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+    static func settingAndValue(_ args: [String: Any]) throws -> (setting: String, value: String) {
         guard let setting = args["setting"] as? String, let pattern = AgentTools.settings[setting] else {
             throw Failure(message: "setting is one of \(AgentTools.settings.keys.sorted().joined(separator: ", "))")
         }
@@ -746,6 +791,12 @@ final class AgentTools {
         guard value.range(of: pattern, options: .regularExpression) != nil, setting != "location" || AgentTools.validLocation(value) else {
             throw Failure(message: pattern == "^$" ? "\(setting) takes no value" : "\(setting): \(ScreenNode.quote(value)) is not a value it takes")
         }
+        return (setting, value)
+    }
+
+    private func set(_ args: [String: Any]) throws -> String {
+        let s = try sim(args)
+        let (setting, value) = try AgentTools.settingAndValue(args)
         let line = value.isEmpty ? setting : "\(setting) \(value)"
         let before = activity(s)
         _ = try command(s, AgentTools.engineCommand(setting, value), timeout: 60)
@@ -786,7 +837,8 @@ final class AgentTools {
         return "FAIL | \(activity(s)) | " + parts.joined(separator: "; ")
     }
 
-    private func waitFor(_ args: [String: Any]) throws -> String {
+    /// `interrupted` is asked as it waits: what it answers ends the wait (a sequence the person stops).
+    func waitFor(_ args: [String: Any], interrupted: (() -> Failure?)? = nil) throws -> String {
         let s = try sim(args)
         guard let t = args["text"] as? String, !t.isEmpty else { throw Failure(message: "text is required") }
         let gone = args["gone"] as? Bool == true
@@ -799,6 +851,7 @@ final class AgentTools {
                 let ms = Int(Date().timeIntervalSince(start) * 1000)
                 return answer(s, head: "\(ScreenNode.quote(t)) \(gone ? "gone" : "on screen") after \(ms) ms", before: before)
             }
+            if let stop = interrupted?() { throw stop }
             if Date().timeIntervalSince(start) > timeout {
                 throw Failure(message: "\(ScreenNode.quote(t)) was \(gone ? "still" : "not") on screen after \(Int(timeout * 1000)) ms | \(activity(s))")
             }

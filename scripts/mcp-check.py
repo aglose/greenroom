@@ -330,7 +330,7 @@ def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):
     # A wrong command line exits 2 and reaches nothing.
     for args, word in [(("nope",), "there is no nope"), (("tap", "--nope", "x"), "tap has no --nope"), (("wait_for",), "wait_for needs text"),
                        (("tap", "--x-pos",), "tap has no --x-pos"), (("perf", "--sample-ms", "soon"), "whole number"),
-                       (("session", "extra"), "one argument too many"), (("session", "-C", root + "/nowhere"), "is not a folder"),
+                       (("sequence", "tap Add"), "is a JSON object"), (("session", "extra"), "one argument too many"), (("session", "-C", root + "/nowhere"), "is not a folder"),
                        (("help", "nope"), "there is no tool nope")]:
         code, out, err, _ = cli(*args)
         expect(f"greenroom {' '.join(args)[:30]} exits 2 and says what is wrong", code == 2 and word in err and out == "", f"{code} {out!r} {err!r}")
@@ -434,6 +434,14 @@ def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):
     codex("SessionEnd")
     cli("hook", "SessionEnd", "--harness", "claude-code", "--session", "sess-42", "--cwd", trees["b"], cwd=other)
     expect("a session that ended is no longer shown", becomes("") == "", said())
+    code, out, err, _ = cli("sequence", "--sim", sim, '{"tool": "tap", "text": "Add"}', '{"tool": "check", "visible": ["FAB clicks"]}')
+    expect("greenroom sequence takes its steps as JSON objects", code == 0 and "all 2 steps ran" in out, f"{code} {out} {err}")
+    code, out, err, _ = cli("sequence", "--json", json.dumps({"sim": sim, "steps": [{"tool": "check", "visible": ["No such text here"]}, {"tool": "back"}]}))
+    expect("... a check's FAIL in it exits 1 with the answer on stdout", code == 1 and out.startswith("FAIL | ") and "not run: 2 back" in out, f"{code} {out} {err}")
+    code, out, err, _ = cli("sequence", "--sim", sim, '{"tool": "tap", "text": "No such node"}')
+    expect("... a step that fails exits 1, on stderr", code == 1 and out == "" and "stopped at step 1 of 1" in err, f"{code} {out} {err}")
+    code, out, err, _ = cli("help", "sequence")
+    expect("... and its help says what a step is", code == 0 and out.startswith("usage: greenroom sequence STEPS... [options]") and "list of JSON objects" in out, out[:400])
     # open, and the links: they navigate, and that is all.
     def stage():
         t, _ = a.call("app")
@@ -659,6 +667,45 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     expect("the agent acts again, and its answer says the device was handed back", not err and "FAB clicks" in t and t.rstrip().endswith("--- from Greenroom\nThe person handed the device back: you can act on it again."), t[-300:])
     t, err = a.call("screen", sim=sim)
     expect("... once", not err and "handed the device back" not in t and session_line("device: ") == "", t[-200:])
+    # A sequence goes through all of this step by step: its checks tick, what the person said comes once, every step
+    # is in the recording and the list of calls, and the person can stop it between two steps.
+    expect("the person writes while nobody asks", person(comment="One more thing") == "ok", "")
+    a.call("spec", title="Count in one go", criteria=["The counter shows the taps", "Nothing else is asked"])
+    recorded = lambda: {f: open(f, errors="replace").read() for f in glob.glob(state_dir + "/evidence/*/video/steps.jsonl")}
+    was = recorded()
+    t, err = a.call("sequence", sim=sim, steps=[{"tool": "tap", "text": "Add"}, {"tool": "check", "visible": ["FAB clicks"], "criterion": 1},
+                                                {"tool": "check", "absent": ["Sign in to continue"], "criterion": "2"}])
+    expect("a sequence's checks tick the criteria they name", not err and "criterion 1 passed: The counter shows the taps" in t and "criterion 2 passed: Nothing else is asked" in t, t)
+    expect("... what the person said comes once, at the end", t.count("--- from the person") == 1 and t.rstrip().endswith("- One more thing"), t[-300:])
+    new = [json.loads(l) for f, body in recorded().items() for l in body[len(was.get(f, "")):].split("\n") if l]
+    expect("... every step is recorded as a call of its own, in its shape only",
+           [n["tool"] for n in new] == ["tap", "check", "check"] and "Add" not in json.dumps(new), json.dumps(new))
+    act, _ = a.call("agent_activity", limit=6)
+    expect("... and each is in the person's list of calls, then the sequence", re.search(r"tap \| (.*\n)+.* check \| PASS.*\n(.*\n)*.* sequence \| s\d+ sequence: all 3 steps ran", act) is not None, act)
+    def stopped_by(begin, end):
+        got = {}
+        th = threading.Thread(target=lambda: got.update(zip("te", a2.call("sequence", sim=sim, steps=[
+            {"tool": "tap", "text": "Add"}, {"tool": "wait_for", "text": "Never on this screen", "timeout_ms": 60000}, {"tool": "tap", "text": "Add"}]))))
+        began = time.time()
+        th.start()
+        time.sleep(4)
+        begin()
+        th.join(30)
+        took = time.time() - began
+        end()
+        return got.get("t", ""), got.get("e", False), took
+    t, err, took = stopped_by(lambda: open(state_dir + "/agent-paused-check", "w").write("1"), lambda: os.remove(state_dir + "/agent-paused-check"))
+    expect("pausing stops a sequence while it runs", err and "stopped at step 2 of 3 (wait_for): The person at the Mac has paused" in t and "not run: 3 tap" in t and took < 20, f"{took:.1f} s {t}")
+    t, err, took = stopped_by(lambda: person(take=True), lambda: person(take=False))
+    expect("taking the device over stops it too", err and "took over this session's device" in t and "not run: 3 tap" in t and took < 20, f"{took:.1f} s {t}")
+    t, err = a.call("screen", sim=sim)
+    expect("... and its agent hears when it is handed back", not err and t.rstrip().endswith("The person handed the device back: you can act on it again."), t[-300:])
+    open(state_dir + "/agent-paused-check", "w").write("1")
+    try:
+        t, err = a.call("sequence", sim=sim, steps=[{"tool": "check", "visible": ["FAB clicks"]}])
+        expect("paused: a sequence is an action, whatever its steps", err and "paused the agent" in t and "PASS" not in t, t)
+    finally:
+        os.remove(state_dir + "/agent-paused-check")
     # A lane a simulator: an agent waiting on its device does not hold up another's; two calls on one device still take turns.
     slow = {}
     def waits(shim, key, which):
@@ -681,6 +728,15 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     behind = time.time() - started
     th.join(30)
     expect("two calls on one simulator take turns", not err and behind > 3, f"{behind:.1f} s behind a wait of {slow.get('a', 0):.1f} s")
+    # A sequence has its simulator's lane for as long as it runs: another agent's tap waits, it does not fall between two steps.
+    got = {}
+    th = threading.Thread(target=lambda: got.update(t=a2.call("sequence", sim=sim, steps=[{"tool": "tap", "text": "Add"}] * 4)[0]))
+    th.start()
+    time.sleep(0.5)
+    b.call("tap", sim=sim, text="Trips")
+    th.join(60)
+    expect("another agent's call waits for a whole sequence", "all 4 steps ran" in got.get("t", ""), got.get("t", ""))
+    a.call("tap", sim=sim, text="Home")
 
 
 def more_tools(a, away, trees, state_dir, apk, expect):
@@ -1180,11 +1236,17 @@ try:
     words, title = r["result"].get("instructions", ""), r["result"].get("serverInfo", {}).get("title")
     release_words = ("Drives Android apps in Greenroom on this Mac; the person there sees the same simulators. launch an APK, then tap/type/key/swipe: "
                      "each action answers with the nodes that changed (+ added, - removed, ~ changed; refs like e3 stay the same while a node is on screen), "
-                     "so call screen or screenshot only when you need all of it. check verifies texts in one call. In a worktree: spec says what you set out to do, "
+                     "so call screen or screenshot only when you need all of it. check verifies texts in one call; sequence runs steps that must follow each other at once. In a worktree: spec says what you set out to do, "
                      "check with criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block that begins "
                      "\"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
                      "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed (scripts lists them): "
                      "it types their stored credentials, which you never see.")
+    # In an app, where its own greenroom command is: nothing has to be on the PATH for a script.
+    contents = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
+    script = re.search(r' In scripts, the same tools are the command "(/[^"]*)" \(its help says how\): run it from your worktree\.$', words)
+    if os.path.isfile(contents + "/Resources/bin/greenroom"):
+        expect("the instructions say where the app's greenroom command is", script is not None and os.path.realpath(script.group(1)) == contents + "/Resources/bin/greenroom", words[-300:])
+    words = words[:script.start()] if script else words
     try:
         import plistlib
         variant = plistlib.load(open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(exe))), "Info.plist"), "rb")).get("GreenroomVariant", "release")
@@ -1229,6 +1291,45 @@ try:
     expect("check passes on what is there", t.startswith("PASS"), t)
     t, err, _ = call("check", visible=["Not on this screen"])
     expect("check fails on what is not, and says what", t.startswith("FAIL") and "Not on this screen" in t, t)
+    # A sequence: several steps, one answer.
+    t, err, _ = call("sequence", steps=[{"tool": "tap", "text": "Home"}, {"tool": "wait_for", "text": "FAB clicks", "timeout_ms": 5000},
+                                        {"tool": "tap", "text": "Add"}, {"tool": "check", "visible": ["FAB clicks: 3"]}])
+    expect("a sequence runs its steps and answers a line for each", not err and t.startswith("s1 sequence: all 4 steps ran | ") and '\n1 tap: s1 tapped "Home"' in t
+           and "\n2 wait_for: " in t and "\n4 check: PASS" in t, t)
+    expect("... and what changed on screen over all of them", re.search(r'--- what changed on screen since the last answer\n(.*\n)*\+ e\d+ "FAB clicks: 3"', t) is not None, t)
+    ref = next((l.split()[1] for l in t.split("\n") if l.startswith("+ ") and "FAB clicks" in l), "")
+    t, err, _ = call("sequence", steps=[{"tool": "tap", "text": "Add"}, {"tool": "check", "visible": ["Not on this screen"]}, {"tool": "tap", "text": "Add"}])
+    expect("a check's FAIL stops it, and says what did not run", not err and t.startswith("FAIL | s1 sequence stopped at step 2 of 3 (check)") and "\n1 tap: " in t
+           and "2 check: FAIL" in t and "\nnot run: 3 tap" in t and f'~ {ref} "FAB clicks: 3" -> "FAB clicks: 4"' in t, t)
+    t, err, _ = call("sequence", steps=[{"tool": "tap", "text": "No such node"}, {"tool": "tap", "text": "Add"}])
+    expect("a step that fails stops it, as an error", err and "stopped at step 1 of 2 (tap): no node with text" in t and "\nnot run: 2 tap" in t, t)
+    add = re.search(r'(e\d+) "Add"', call("screen")[0])
+    add = add.group(1) if add else "e1"
+    t, err, _ = call("sequence", steps=[{"tool": "tap", "ref": ref}, {"tool": "tap", "ref": add}, {"tool": "tap", "ref": ref}])
+    expect("a reference that has passed to other text stops it", err and "stopped at step 3 of 3 (tap)" in t and f'{ref} was "FAB clicks: 4" when the sequence began and is "FAB clicks: 5" now' in t, t)
+    t, err, _ = call("sequence", steps=[{"tool": "back"}, {"tool": "tap", "ref": "e9999"}])
+    expect("a reference nobody was given is refused before any step", err and t.startswith("nothing was run. Step 2 of 2: e9999 is not on screen"), t)
+    t, err, _ = call("sequence", steps=[{"tool": "wait_for", "text": "Never here", "timeout_ms": 60000}, {"tool": "tap", "text": "Add"}], timeout_s=10)
+    expect("a sequence ends at its own time", err and "stopped at step 1 of 2 (wait_for)" in t and "the sequence's 10 s were up" in t, t)
+    for what, steps, word in [
+            ("a tool that is no step", [{"tool": "tap", "text": "Add"}, {"tool": "launch", "apk": apk}], "Step 2 of 2: tool is one of"),
+            ("a shell command", [{"tool": "tap", "text": "Add"}, {"tool": "shell", "command": "true"}], "tool is one of"),
+            ("a sequence in a sequence", [{"tool": "sequence", "steps": []}], "tool is one of"),
+            ("a simulator of its own", [{"tool": "tap", "text": "Add", "sim": "s1"}], "a step takes no sim"),
+            ("an argument the tool does not have", [{"tool": "tap", "text": "Add"}, {"tool": "tap", "label": "Add"}], 'tap has no "label"'),
+            ("an argument of another type", [{"tool": "tap", "x": "1", "y": 2}], "tap's x is a value of type integer"),
+            ("a missing argument", [{"tool": "type"}], "type needs text"),
+            ("nothing to tap", [{"tool": "tap", "x": 4}], "tap needs ref, text, or x and y"),
+            ("a key that is not a key name", [{"tool": "key", "key": "ENTER; quit"}], "key is a name"),
+            ("a setting's wrong value", [{"tool": "set", "setting": "rotate", "value": "over"}], "is not a value it takes"),
+            ("a judgement of what was not looked at", [{"tool": "check", "criterion": "1", "passed": True}], "passed"),
+            ("a script that is not there", [{"tool": "run_script", "name": "nope.sh"}], "no script nope.sh"),
+            ("no steps", [], "sequence needs steps"), ("too many steps", [{"tool": "back"}] * 21, "at most 20 steps")]:
+        t, err, _ = call("sequence", steps=steps)
+        expect(f"a sequence with {what} is refused", err and word in t and not t.startswith("s1"), t)
+    t, err, _ = call("check", visible=["FAB clicks: 5"])
+    expect("... and none of its steps ran", t.startswith("PASS"), t)
+    call("tap", text="Trips")
     t, err, _ = call("tap", ref="e9999")
     expect("a reference that is not on screen is an error", err and "not on screen" in t, t)
     t, err, _ = call("key", key="ENTER; quit")
@@ -1250,16 +1351,19 @@ try:
     expect("a second launch, of the sample app by name, runs beside the first", not err and second == "s2" and '"FAB clicks: 0"' in t, t)
     call("tap", sim="s2", text="Add")
     call("tap", sim="s2", text="Add")
-    # s1 was tapped twice at the start of the session: both now show "FAB clicks: 2".
+    call("sequence", sim="s2", steps=[{"tool": "tap", "text": "Add"}] * 3)
+    # s1 was tapped five times: both now show "FAB clicks: 5".
     t, err, _ = call("compare")
     expect("compare finds two copies in the same state the same", not err and "SAME" in t.split("\n")[0] and "identical pixels" in t, t)
     call("tap", sim="s2", text="Add")
     t, err, images = call("compare", map=True)
-    expect("compare lists what differs and how many pixels", not err and "DIFFERENT" in t and '- "FAB clicks: 2"' in t
-           and '+ "FAB clicks: 3"' in t and "of pixels differ" in t, t)
+    expect("compare lists what differs and how many pixels", not err and "DIFFERENT" in t and '- "FAB clicks: 5"' in t
+           and '+ "FAB clicks: 6"' in t and "of pixels differ" in t, t)
     expect("compare's map is a picture", len(images) == 1 and len(images[0]["data"]) > 2000, str(len(images)))
     t, err, _ = call("tap", text="Add")
     expect("with two simulators, an action must say which", err and "say which" in t, t)
+    t, err, _ = call("sequence", steps=[{"tool": "tap", "text": "Add"}])
+    expect("... a sequence too", err and "say which" in t, t)
     call("close", sim="s2")
     t, err, _ = call("close")
     expect("close stops the simulator", not err and "closed" in t, t)

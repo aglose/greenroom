@@ -69,6 +69,9 @@ and merges: no tool does either.
   `+ e12 "Saved" click` (new), `- e5 "Loading"` (gone). Read that instead of calling `screen` again. Only text is
   compared: when an action changes colours or pictures alone, the answer says the text did not change.
 - **`wait_for`** waits for a text to appear or go. Never sleep.
+- **`sequence`** runs up to 20 steps (`tap`, `type`, `key`, `swipe`, `back`, `open_url`, `set`, `wait_for`, `check`,
+  `run_script`) one right after the other and answers once. Use it when steps cannot wait for you in between, as with
+  a code that expires. It stops at the first that fails and says what did not run.
 - **`logs`** gives the app's log lines since the last call: look there after a crash.
 - With several simulators running, each tool takes `sim` (`s1`, `s2`...).
 
@@ -96,11 +99,12 @@ When something looks wrong, look before you guess:
 
 ## From a shell
 
-The same tools are the `greenroom` command, when it is on the PATH (`command -v greenroom`): `greenroom session`,
+The same tools are the `greenroom` command. When it is not on the PATH (`command -v greenroom`), the server's
+instructions say where the app's own copy is: run it by that path. For example `greenroom session`,
 `greenroom build`, `greenroom launch app.apk`, `greenroom tap --text Add`, `greenroom check --visible Saved`.
 `greenroom tools` lists them and `greenroom help TOOL` gives one tool's arguments. Run it from the worktree, or pass
 `-C DIR`. An answer is printed as the tool gives it; a picture is saved and its path printed (`--out FILE` says
-where). The exit status is 0, 1 when the tool failed or a `check` answered `FAIL`, 2 for a wrong argument and 3 when
+where). The exit status is 0, 1 when the tool failed or a `check` (or `sequence`) answered `FAIL`, 2 for a wrong argument and 3 when
 Greenroom could not be reached. Prefer the tools themselves when you have them: the command is for scripts and for
 a harness without them.
 
