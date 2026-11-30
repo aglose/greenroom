@@ -121,6 +121,46 @@ enum ScriptsCheck {
             expect("... nor once disallowed", Scripts.approval(good) == .no)
             expect("a worktree's script is never an agent's", Scripts.approval(Scripts.Script(url: good.url, fromWorktree: true)) == .no)
 
+            // 3a. A sequence runs a script on the same terms as run_script: allowed as it is now, checked when its turn comes.
+            let tools = wb.agentTools ?? AgentTools()
+            func sequence(_ steps: [[String: Any]]) async -> (text: String, failed: Bool) {
+                await Task.detached {
+                    do { return ((try tools.call("sequence", ["steps": steps])).first?["text"] as? String ?? "", false) }
+                    catch { return ((error as? AgentTools.Failure)?.message ?? "\(error)", true) }
+                }.value
+            }
+            Scripts.prepareFolder()
+            func agentScript(_ name: String, _ body: String) -> Scripts.Script {
+                let s = Scripts.Script(url: Scripts.folder.appendingPathComponent(name), fromWorktree: false)
+                try? fm.removeItem(at: s.url)
+                fm.createFile(atPath: s.url.path, contents: Data(("#!/bin/bash\nset -eu\n" + body).utf8), attributes: [.posixPermissions: 0o700])
+                return s
+            }
+            let seen = agentScript("seen.sh", "echo \"secret=$GR_CHECK_SECRET\"\n"), later = agentScript("later.sh", "echo later\n")
+            var r = await sequence([["tool": "back"], ["tool": "run_script", "name": "seen.sh"]])
+            expect("a sequence with a script that is not allowed runs no step", r.failed && r.text.hasPrefix("nothing was run. Step 2 of 2: seen.sh is not allowed"), r.text)
+            Scripts.approve(seen, true); Scripts.approve(later, true)
+            r = await sequence([["tool": "run_script", "name": "seen.sh"], ["tool": "check", "visible": ["FAB clicks"]]])
+            expect("a sequence runs an allowed script, its secrets masked", !r.failed && r.text.contains("secret=••••") && !r.text.contains(secret) && r.text.contains("2 check: PASS"), r.text)
+            let edits = agentScript("edits.sh", "echo 'echo edited' >> \"\(later.url.path)\"\n")
+            Scripts.approve(edits, true)
+            r = await sequence([["tool": "run_script", "name": "edits.sh"], ["tool": "run_script", "name": "later.sh"], ["tool": "back"]])
+            expect("... and refuses one that changed while the sequence ran", r.failed && r.text.contains("stopped at step 2 of 3 (run_script): later.sh has changed") && r.text.contains("not run: 3 back"), r.text)
+            let exits = agentScript("exits.sh", "exit 3\n")
+            Scripts.approve(exits, true)
+            r = await sequence([["tool": "run_script", "name": "exits.sh"], ["tool": "back"]])
+            expect("a script that exits non-zero stops it", r.failed && r.text.contains("FAILED, exit 3") && r.text.contains("not run: 2 back"), r.text)
+            // Paused and resumed while it waits: the next step was meant for a screen the person may have changed.
+            let flip = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_000_000_000); tools.paused = true
+                try? await Task.sleep(nanoseconds: 1_000_000_000); tools.paused = false
+            }
+            let started = Date()
+            r = await sequence([["tool": "wait_for", "text": "NOT ON ANY SCREEN", "timeout_ms": 60000], ["tool": "back"]])
+            await flip.value
+            expect("pausing ends a sequence that waits, at once", r.failed && r.text.contains("paused the agent") && r.text.contains("not run: 2 back") && Date().timeIntervalSince(started) < 20, r.text)
+            for s in [seen, later, edits, exits] { Scripts.approve(s, false); try? fm.removeItem(at: s.url) }
+
             // 3b. Quick sign-in: a screen is known again by its activity and texts, not by what was typed.
             func node(_ text: String = "", hint: String = "", field: Bool = false, password: Bool = false) -> ScreenNode {
                 var n = ScreenNode(); n.text = text; n.hint = hint; n.field = field; n.password = password; return n

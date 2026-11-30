@@ -14,7 +14,7 @@ import Foundation
 /// `greenroom check Saved --absent Error`. It talks to the running app over the same loopback channel as the MCP
 /// shim, with the same token, and says the folder it was run in, so a call from a worktree is that worktree's.
 ///
-/// Exit status: 0 done, 1 the tool failed (or `check` answered FAIL), 2 the command line is wrong, 3 Greenroom is
+/// Exit status: 0 done, 1 the tool failed (or `check` or `sequence` answered FAIL), 2 the command line is wrong, 3 Greenroom is
 /// not running and could not be started.
 enum CLI {
     static func run(_ args: [String]) -> Never {
@@ -74,7 +74,7 @@ enum CLI {
           greenroom check Saved --absent Error
           greenroom screenshot --out shot.png
 
-        Exit status: 0 done, 1 the tool failed or check answered FAIL, 2 wrong usage, 3 Greenroom could not be reached.
+        Exit status: 0 done, 1 the tool failed or check (or sequence) answered FAIL, 2 wrong usage, 3 Greenroom could not be reached.
         """
     }
 
@@ -130,7 +130,7 @@ enum CLI {
             guard let p = props[key] else { continue }
             var kind = p["type"] as? String ?? "string"
             if let values = p["enum"] as? [String] { kind = values.joined(separator: "|") }
-            else if kind == "array" { kind = "list (repeat the flag)" }
+            else if kind == "array" { kind = (p["items"] as? [String: Any])?["type"] as? String == "object" ? "list of JSON objects (repeat the flag)" : "list (repeat the flag)" }
             else if kind == "boolean" { kind = "flag (\(flag("no_" + key)) for false)" }
             let what = (p["description"] as? String).map { "  \($0)" } ?? ""
             out.append("  \(flag(key))  \(kind)\(required.contains(key) ? ", needed" : "")\(what)")
@@ -153,6 +153,11 @@ enum CLI {
             case "false", "no", "0", "off": return false
             default: usage("\(tool): \(flag(key)) is true or false, not \(raw)")
             }
+        case "object":
+            guard let o = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] else {
+                usage("\(tool): \(flag(key)) is a JSON object, not \(raw)")
+            }
+            return o
         default:
             if paths.contains(key) || (key == "base" && raw.lowercased().hasSuffix(".apk")) { return whole(raw) }
             return raw
@@ -296,7 +301,7 @@ enum CLI {
             case "text":
                 let text = block["text"] as? String ?? ""
                 if failed { err(text) } else { print(text) }
-                if tool == "check", text.hasPrefix("FAIL") { status = 1 }
+                if tool == "check" || tool == "sequence", text.hasPrefix("FAIL") { status = 1 }
             case "image":
                 guard let data = (block["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { continue }
                 pictures += 1

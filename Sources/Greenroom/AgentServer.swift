@@ -414,10 +414,11 @@ enum AgentShim {
     }
 
     /// How long the app is given to answer a message: five minutes, or longer for a call that says it waits
-    /// longer (`review` waits up to half an hour), with a minute to spare.
+    /// longer (`review` waits up to half an hour), with a minute to spare, and ten for a sequence.
     static func timeout(for message: [String: Any]?) -> TimeInterval {
-        guard let params = message?["params"] as? [String: Any], let args = params["arguments"] as? [String: Any],
-              let wait = args["timeout_s"] as? Int else { return 300 }
+        guard let params = message?["params"] as? [String: Any], let args = params["arguments"] as? [String: Any] else { return 300 }
+        if params["name"] as? String == "sequence" { return 600 }   // AgentTools.sequenceSeconds says what it may wait for
+        guard let wait = args["timeout_s"] as? Int else { return 300 }
         return max(300, TimeInterval(min(max(wait, 0), 1800) + 60))
     }
 

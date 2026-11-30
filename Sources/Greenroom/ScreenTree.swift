@@ -181,5 +181,17 @@ final class ScreenTree {
                       changed: new.filter { !$0.isNew && ($0.oldLabel != $0.label || $0.oldClick != $0.click) })
     }
 
+    /// What changed from an earlier look to a later one, by reference (both of one tree).
+    static func change(from old: [ScreenNode], to new: [ScreenNode]) -> Change {
+        let before = Dictionary(old.map { ($0.ref, $0) }, uniquingKeysWith: { a, _ in a }), after = Set(new.map(\.ref))
+        var change = Change(added: new.filter { before[$0.ref] == nil }, removed: old.filter { !after.contains($0.ref) })
+        for var n in new {
+            guard let was = before[n.ref], was.label != n.label || was.click != n.click else { continue }
+            n.oldLabel = was.label
+            change.changed.append(n)
+        }
+        return change
+    }
+
     func node(ref: String) -> ScreenNode? { nodes.first { $0.ref == ref } }
 }

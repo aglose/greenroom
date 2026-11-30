@@ -127,13 +127,15 @@ It is a script inside the app (`Greenroom.app/Contents/Resources/bin/greenroom`)
 the Connect screen's "The greenroom command" row links it into a folder on your PATH (`~/.local/bin`, `~/bin`,
 `/usr/local/bin` or `/opt/homebrew/bin`, the first that is on your login shell's PATH and can be written), shows
 the `ln -sf` line before it runs, and removes the link again. A file there that is not Greenroom's link is left
-alone, and when no folder can be written the row shows the `sudo ln -sf` line to run yourself.
+alone, and when no folder can be written the row shows the `sudo ln -sf` line to run yourself. An agent needs no link:
+the server's instructions say where the running app's own command is.
 
 ```
 greenroom session                      any tool, by its name
 greenroom launch app.apk --fresh       the first arguments can go without their flag
 greenroom tap --text Add --sim s2
 greenroom check Saved --absent Error   exit 0 for PASS, 1 for FAIL
+greenroom sequence '{"tool": "tap", "text": "Add"}' '{"tool": "check", "visible": ["Saved"]}'
 greenroom screenshot --out shot.png    a picture is saved and its path printed
 greenroom tools                        the tools, one line each
 greenroom help check                   one tool's arguments
@@ -146,7 +148,7 @@ greenroom hook EVENT                   for a harness's hooks (below)
 A flag is the tool's argument, with `-` for `_` (`--sim s2`, `--timeout-ms=3000`); one that takes a list is repeated; `--json '{…}'`
 gives the arguments as the tool takes them over MCP. A call is tied to the worktree it is run from, as an MCP
 call is tied to its agent's. The answer is printed as the tool gives it, a failure on standard error. The exit
-status is 0, 1 when the tool failed or `check` answered `FAIL`, 2 for a wrong argument, and 3 when Greenroom could
+status is 0, 1 when the tool failed or `check` (or `sequence`) answered `FAIL`, 2 for a wrong argument, and 3 when Greenroom could
 not be reached. A tool call starts Greenroom in the background if it is not open, as `--mcp` does. The pause
 switch holds for the command as for any agent.
 
@@ -196,6 +198,8 @@ The answers are built to be cheap to read:
 - **`check` verifies in one call**: texts that must be visible and texts that must not, answered `PASS` or
   `FAIL | ... | not on screen: "Saved"`.
 - **`wait_for`** waits for a text to appear or go, instead of sleeping.
+- **`sequence`** runs up to 20 steps one right after the other and answers once, for a flow that cannot wait for the
+  model between steps (a sign-in code that expires). Below.
 - **`screenshot`** is for what nodes do not show (pictures, canvases, layout). `annotate` draws each tappable
   node's reference on the picture. It is downscaled to 1000 px by default.
 - **`logs`** gives the app's log lines since the last call.
@@ -209,6 +213,7 @@ The answers are built to be cheap to read:
 | `key`, `back`, `swipe`, `open_url` | keys, Back, a swipe by `direction` or coordinates, a deep link |
 | `set` | appearance, locale, font scale, rotation, network, device, time zone, animation scale, permissions, GPS location (`"LAT LON"` or a moving route `run`/`bike`/`drive`, `none` clears it), `skin NAME` or `off` (this simulator only); home, resume, lock, unlock, recreate, restart, process-death |
 | `screen`, `check`, `wait_for`, `screenshot`, `logs` | reading and verifying |
+| `sequence` | `steps`, run in order on one simulator (below) |
 | `session` | this worktree's session: branch and commit, clean or not, its build (age, source, current or stale), the default recipe, the base, the repository's skin and launch options, whether its simulator runs, the Claude session's title when known |
 | `launch_settings` | the repository's device skin and custom apksim launch options, used by every simulator Greenroom starts for it and by its walks and comparisons (a walk with other options is another map history). Without arguments it answers them and the stored skins; `skin` (a name, or `""`/`off`) and `options` (the whole line) change them. A running simulator takes a new skin at once, new options at its next launch. It also keeps the launch profiles, named options for launches of any APK (`launch`'s `profile`), kept on this Mac and the same from any folder: listed without arguments, `profile` with `options` saves or replaces one, with `remove` removes it, alone answers it. `--fresh` and Greenroom's own options are left out of a profile. A profile changes no repository's settings and no walk |
 | `build` | run a recipe for the session and wait (`recipe`, `timeout_s`: 10 to 200 s, default 200): answers the build's key and age, or the log's last error lines |
@@ -216,6 +221,31 @@ The answers are built to be cheap to read:
 | `changes` | the session's newest build against a base (`base`, `timeout_s`: 10 to 200 s, default 200): `+ Settings > Privacy (new) [s4]`, `~ Trips: 4,812 px differ (0.35%), 1 route added, 2 texts changed [s3]` (the reasons follow the colon: pixels, structure, routes, texts), `> Trips: "Open Home" now leads to Inbox` for a control that was redirected, `- Legacy import (gone) [s9]`, then counts, crashes (new, fixed or still there, when answered from history) and what the walk did not finish. When both builds have a stored map the first line says `changes from history, no walk started:` and a `baseline:` line says where the base came from; `base: snapshot:COMMIT` compares with the stored map of that commit, no build needed. `screenshot` takes `screen` (an id in brackets) and `side` `head`, `base` or `diff` for the pictures, which a comparison from history reads from the store |
 | `history` | the maps stored for the session's repository and profile, newest first: commit, date, screens, and what changed against the one before. With `screen` (a title or id): that screen's lineage, a line per commit that changed it (`visual`, `structure`, routes, texts). `screenshot` with `screen` and `commit` answers the stored picture. It only reads |
 | `compare` | how two simulators' screens differ: `-` only on the base, `+` only on the other, `>` moved, and the share of pixels that differ; `map` adds a picture of where |
+
+### Several steps in one call
+
+```json
+{"steps": [{"tool": "tap", "text": "Send code"},
+           {"tool": "run_script", "name": "type-code.sh"},
+           {"tool": "wait_for", "text": "Welcome", "timeout_ms": 20000},
+           {"tool": "check", "absent": ["Code expired"]}]}
+```
+
+- A step is a tool and its arguments beside it: `tap`, `type`, `key`, `swipe`, `back`, `open_url`, `set`, `wait_for`,
+  `check` or `run_script`, and nothing else. No step runs a command: `run_script` runs a script the owner allowed, as
+  ever. The sequence takes `sim`, its steps do not, and `check`'s own judgement (`passed`) is not a step.
+- Every step is checked before the first one runs, so a wrong name or argument, or a script that is not allowed, is
+  answered with `nothing was run`. A script is checked again when its turn comes.
+- It stops at the first step that fails: a tool's failure, a `wait_for` that times out, a script's exit other than 0
+  (the call fails), or a `check`'s `FAIL` (the answer begins `FAIL |`, as `check`'s does). It also ends when
+  `timeout_s` (10 to 200, default 200) is over for all steps together.
+- It answers a line per step (a script's last 10 output lines, masked), `not run: ...` for those it did not reach,
+  and what changed on screen since the agent's last answer.
+- A `ref` must be on screen when the sequence is called, and the step fails when it has passed to other text since
+  (a field's own text aside): a step that acts on what appears later names it by its text.
+- Pausing agents or taking the device over stops it before its next step, a `wait_for` at once, and it does not go on
+  when the person resumes. While paused it is refused whatever its steps are. Each step is in the recording and in
+  the list of calls as a call of its own, and its simulator's other calls wait until it is done.
 
 ### Debugging: what the panes show
 

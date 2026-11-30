@@ -328,9 +328,12 @@ enum ConnectCheck {
         if case .disconnected = ClaudeConnect.disconnect() {} else { expect(false, "... and can be removed") }
         expect(calls().contains("mcp remove --scope user \(N)") && ClaudeConnect.status() == .notConnected, "removing it runs claude mcp remove --scope user \(N)", calls().joined(separator: " | "))
         ClaudeConnect.repositoryOnlyOverride = false
-        expect(AgentTools.instructions(debug: false) == AgentTools.releaseInstructions && AgentTools.releaseInstructions.hasPrefix("Drives Android apps in Greenroom"),
+        expect(AgentTools.instructions(debug: false, script: nil) == AgentTools.releaseInstructions && AgentTools.releaseInstructions.hasPrefix("Drives Android apps in Greenroom"),
                "the release copy's instructions are as they were")
-        let debugWords = AgentTools.instructions(debug: true)
+        let command = URL(fileURLWithPath: "/Applications/Greenroom Debug.app/Contents/Resources/bin/greenroom")
+        let withCommand = AgentTools.instructions(debug: true, script: command)
+        expect(withCommand.contains("the same tools are the command \"\(command.path)\"") && withCommand.count < 4096, "the instructions say where the app's own command is (\(withCommand.count) characters)", withCommand)
+        let debugWords = AgentTools.instructions(debug: true, script: nil)
         expect(debugWords.hasPrefix("This is Greenroom Debug") && debugWords.hasSuffix(AgentTools.releaseInstructions) && debugWords.count < 4096,
                "the Debug copy's instructions open by saying what it is, then say the same (\(debugWords.count) characters)")
         expect(AgentTools.instructions == AgentTools.instructions(debug: Variant.isDebug), "this copy sends its own variant's instructions")

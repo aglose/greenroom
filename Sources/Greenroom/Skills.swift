@@ -197,6 +197,12 @@ enum CommandLink {
         return s
     }
 
+    /// The same, when it will still be there later: not a copy macOS runs from a temporary place (App Translocation),
+    /// one on a mounted disk image or one in the Trash (as `bin/greenroom` skips them).
+    static var lastingScript: URL? {
+        script.flatMap { s in s.path.contains("/AppTranslocation/") || s.path.hasPrefix("/Volumes/") || s.path.contains("/.Trash/") ? nil : s }
+    }
+
     private static func path() -> [String] {
         let p = ClaudeConnect.pathOverride ?? LoginEnvironment.resolve().env["PATH"] ?? ""
         return p.split(separator: ":").map { URL(fileURLWithPath: String($0)).standardizedFileURL.path }
