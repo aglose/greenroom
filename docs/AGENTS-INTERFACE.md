@@ -126,7 +126,7 @@ error there makes a harness give the server up for the session), and a tool call
 for one and then fails with "Greenroom is restarting, try again in 10 s". The app leaves a note when it quits
 (`agent-quit.json` in its state folder, until the next one listens): for 10 s after that, 60 s when it quit to install
 an update, nothing is started, and nothing is while the app's files are not all in place, so that an update is not met
-by the old copy. A call the app quit under is made again only when its tool just reads; another fails saying that it
+by the old copy. A call the app quit under is made again only when its tool only reads; any other fails saying that it
 may have been done. An agent that began with `initialize` is told (`notifications/tools/list_changed`) when another
 copy than the one that listed its tools answers. Simulators end with the app that ran them: `launch` again.
 

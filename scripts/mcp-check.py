@@ -1693,6 +1693,12 @@ def restarts(expect):
         t, err = until_up(a)
         expect("... but is when no new one has come of it", not err and starts() == 2 and a.p.poll() is None, f"{starts()} {t}")
         quit_app(app_pid())
+        # What a killed copy leaves, its process id by now another program's, and a note from before the clock was set back.
+        left(-3600)
+        json.dump({"port": 1, "token": "x", "pid": os.getpid()}, open(agent, "w"))
+        t, err = until_up(a)
+        expect("an endpoint nothing listens at, or a note from the future, keeps no app from starting", not err and starts() == 3, f"{starts()} {t}")
+        quit_app(app_pid())
         # An app that quits under a call: what it had is not given to the next one, unless it only reads.
         seen = []
         class Server(http.server.BaseHTTPRequestHandler):
@@ -1931,7 +1937,7 @@ try:
                      "Working in another worktree than you were started in: pass its path as worktree to each tool that has it.")
     # In an app, where its own greenroom command is: nothing has to be on the PATH for a script.
     contents = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
-    script = re.search(r' In scripts, the same tools are the command "(/[^"]*)" \(its help says how\): run it from your worktree\.$', words)
+    script = re.search(r' In scripts, the same tools are the command "(/[^"]*)" \(its help says how\): run it from your worktree\. They work there too if this connection is lost\.$', words)
     if os.path.isfile(contents + "/Resources/bin/greenroom"):
         expect("the instructions say where the app's greenroom command is", script is not None and os.path.realpath(script.group(1)) == contents + "/Resources/bin/greenroom", words[-300:])
     words = words[:script.start()] if script else words

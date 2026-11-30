@@ -10,7 +10,8 @@ import Sparkle
 final class Updates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
     static let shared = Updates()
     private static let log = Logger(subsystem: "io.github.aglose.greenroom", category: "updates")
-    /// An update is about to be installed: this copy's quitting is for that (AgentServer.stop).
+    /// An update is ready, and Sparkle installs it when this copy quits, whether the person chose to relaunch, put it
+    /// off or lets updates install by themselves (AgentServer.stop). A later check that fails changes nothing of that.
     private(set) var installing = false
     private(set) var controller: SPUStandardUpdaterController?
 
@@ -62,9 +63,10 @@ final class Updates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
         Self.log.info("installing update \(item.displayVersionString, privacy: .public) (\(item.versionString, privacy: .public))")
     }
 
-    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
-        installing = true
-        return false   // Sparkle goes on as it would
+    func updater(_ updater: SPUUpdater, didExtractUpdate item: SUAppcastItem) { installing = true }
+
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem, state: SPUUserUpdateState) {
+        if choice == .skip { installing = false }
     }
 
     func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
@@ -79,7 +81,6 @@ final class Updates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
         let ns = error as NSError
         // Ignore the routine "already up to date" error code (SUNoUpdateError = 1001).
         if ns.domain == SUSparkleErrorDomain && ns.code == 1001 { return }
-        installing = false
         Self.log.error("update cycle aborted (\(ns.domain, privacy: .public) \(ns.code)): \(ns.localizedDescription, privacy: .public)")
     }
 }

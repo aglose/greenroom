@@ -529,7 +529,8 @@ enum AgentShim {
             return Departure(pid: pid, at: Date(timeIntervalSince1970: at), update: json["update"] as? Bool ?? false)
         }
 
-        private var age: TimeInterval { max(0, Date().timeIntervalSince(at)) }
+        /// A note from the future (the clock was set back) says nothing.
+        private var age: TimeInterval { let t = Date().timeIntervalSince(at); return t < -2 ? .infinity : t }
         /// Whether to leave it be. It can take seconds to quit, and `open` on one that is quitting starts nothing. Then
         /// it may be replaced: the old copy started under an update is the one that stays running, and a copy started
         /// while its files are put in place may not run at all.
@@ -580,10 +581,11 @@ enum AgentShim {
     /// The running app's endpoint, starting the app when there is none, or by `deadline` what to say instead. Not
     /// started under a check: a check starts the copy it tests itself, in its own state folder, and an app started
     /// here would be an ordinary one on the person's real state folder, left running after the check. It waits for the
-    /// check's copy instead, unless it is given a way to start it.
-    static func reach(by deadline: Date) -> Reached {
+    /// check's copy instead, unless it is given a way to start it. `dead`: an endpoint nothing listens at (a copy that
+    /// was killed leaves it, and its process id may be another program's by now).
+    static func reach(by deadline: Date, not dead: Endpoint? = nil) -> Reached {
         while true {
-            if let e = endpoint() { firstStart = nil; return .app(e) }
+            if let e = endpoint(), e.token != dead?.token { firstStart = nil; return .app(e) }
             let left = Departure.read()
             if !Engine.agentCheck || checkStart != nil, left?.holds != true, isWhole { start() }
             if Date() >= deadline { return .none(absence(left)) }
@@ -631,11 +633,11 @@ enum AgentShim {
     /// One message to the running app, which is started if it is not open. Sent again only when the first time cannot
     /// have done anything: the app never had it, refused it, or quit under a message that only reads.
     static func deliver(_ body: Data, _ message: [String: Any]?, cwd: String? = nil, timeout: TimeInterval, patience: TimeInterval = patience) -> Delivered {
-        let deadline = Date().addingTimeInterval(patience)
+        var dead: Endpoint?
         var why = "\(Variant.name) is not running and could not be started"
         for _ in 0..<2 {
             let e: Endpoint
-            switch reach(by: deadline) {
+            switch reach(by: Date().addingTimeInterval(patience), not: dead) {
             case .app(let up): e = up
             case .none(let absence): return .absent(absence)
             }
@@ -650,6 +652,7 @@ enum AgentShim {
             case .answered(let status, _):   // the token of an app that has quit since, for one
                 why = "\(Variant.name) refused the message (HTTP \(status))"
             case .undelivered:
+                dead = e
                 why = "\(Variant.name) could not be reached, try again in 10 s"
             case .timedOut where stillRunning(e):
                 return .failed("\(Variant.name) is running but did not answer within \(Int(timeout)) s")
@@ -664,10 +667,11 @@ enum AgentShim {
         return .failed(why)
     }
 
-    /// Whether doing it twice is the same as doing it once.
+    /// Whether doing it twice is the same as doing it once. (`feedback` hands over what the person said, once.)
     private static func repeats(_ message: [String: Any]?) -> Bool {
         guard message?["method"] as? String == "tools/call" else { return true }
-        return ((message?["params"] as? [String: Any])?["name"] as? String).map(AgentTools.readOnly.contains) ?? false
+        guard let name = (message?["params"] as? [String: Any])?["name"] as? String else { return false }
+        return name != "feedback" && AgentTools.readOnly.contains(name)
     }
 
     static func post(_ body: Data, to e: Endpoint, cwdOverride: String? = nil, timeout: TimeInterval = 300) -> (status: Int, data: Data)? {
@@ -695,7 +699,8 @@ enum AgentShim {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForResource = timeout
         config.connectionProxyDictionary = [:]   // loopback only: never through a proxy
-        URLSession(configuration: config).dataTask(with: request) { data, response, error in
+        let session = URLSession(configuration: config)
+        session.dataTask(with: request) { data, response, error in
             switch (error as? URLError)?.code {
             case .cannotConnectToHost?: out = .undelivered
             case .timedOut?: out = .timedOut
@@ -704,6 +709,7 @@ enum AgentShim {
             done.signal()
         }.resume()
         done.wait()
+        session.finishTasksAndInvalidate()   // a shim lives for days
         return out
     }
 
@@ -748,10 +754,17 @@ enum AgentShim {
             "method": "tools/call",
             "params": ["name": "link_apk", "arguments": toolArgs],
         ]
-        guard let body = try? JSONSerialization.data(withJSONObject: payload),
-              case .answer(let data, _) = deliver(body, payload, cwd: worktreePath, timeout: 300),
-              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            FileHandle.standardError.write(Data("error: could not contact Greenroom to link \(absAPK)\n".utf8))
+        var json: [String: Any]?
+        var why = "could not contact Greenroom"
+        if let body = try? JSONSerialization.data(withJSONObject: payload) {
+            switch deliver(body, payload, cwd: worktreePath, timeout: 300) {
+            case .answer(let data, _): json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            case .accepted: break
+            case .absent(let reason), .failed(let reason): why = reason
+            }
+        }
+        guard let json else {
+            FileHandle.standardError.write(Data("error: could not link \(absAPK): \(why)\n".utf8))
             exit(1)
         }
         if let err = json["error"] as? [String: Any], let msg = err["message"] as? String {
@@ -779,7 +792,7 @@ enum AgentShim {
         var hello: Data?             // this agent's initialize
         var greeted: Int32?          // the app that has had it
         var listed: Int32?           // who gave the agent its tools: an app, or 0 for this shim
-        var absent = Date.distantPast   // when a message last met no app
+        var absent = Date.distantPast   // when a call last waited in vain for an app
         while let line = readLine(strippingNewline: true) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, let body = trimmed.data(using: .utf8) else { continue }
@@ -800,9 +813,9 @@ enum AgentShim {
             let introduces = AgentServer.handshake(method, params) != nil
             if method == "initialize" { hello = body }
             // Calls made together are read one after another: the first has waited for all of them.
-            let patience = Date().timeIntervalSince(absent) < 5 ? 1 : introduces ? 5 : AgentShim.patience
+            let patience = introduces ? 5 : Date().timeIntervalSince(absent) < 5 ? 1 : AgentShim.patience
             let delivered = deliver(body, message, timeout: introduces ? 10 : timeout(for: message), patience: patience)
-            if case .absent = delivered { absent = Date() } else { absent = .distantPast }
+            if case .absent = delivered { if patience == AgentShim.patience { absent = Date() } } else { absent = .distantPast }
             switch delivered {
             case .answer(let data, let pid):
                 say(data)
