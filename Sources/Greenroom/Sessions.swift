@@ -65,6 +65,8 @@ struct Workspace: Codable, Equatable {
     var skin = ""
     /// Further apksim launch options for this repository's simulators, as one shell-style line (LaunchSettings.swift).
     var launchOptions = ""
+    /// The launch profile (LaunchProfiles.swift) this repository's simulators start with, after its own skin and options; "" for none.
+    var launchProfile = ""
     /// Whether the person has been offered the skin and launch options once (the sheet when a repository is added).
     var launchAsked = false
 
@@ -75,7 +77,7 @@ struct Workspace: Codable, Equatable {
     init(root: URL) { self.root = root }
 
     // A file written before a field existed still reads: every key but the root has a default.
-    private enum Keys: String, CodingKey { case root, module, variant, baseRef, recipes, auto, ci, remote, walkWithData, quickWalk, recordAgent, shown, hidden, archived, reopened, shareMaps, shareSignedInMaps, keepMain, unsignedBaseline, prFetchScript, skipLocalAPKScan, disableLocalBuilds, skin, launchOptions, launchAsked }
+    private enum Keys: String, CodingKey { case root, module, variant, baseRef, recipes, auto, ci, remote, walkWithData, quickWalk, recordAgent, shown, hidden, archived, reopened, shareMaps, shareSignedInMaps, keepMain, unsignedBaseline, prFetchScript, skipLocalAPKScan, disableLocalBuilds, skin, launchOptions, launchProfile, launchAsked }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -103,6 +105,7 @@ struct Workspace: Codable, Equatable {
         disableLocalBuilds = (try? c.decodeIfPresent(Bool.self, forKey: .disableLocalBuilds)) ?? disableLocalBuilds
         skin = (try? c.decodeIfPresent(String.self, forKey: .skin)) ?? skin
         launchOptions = (try? c.decodeIfPresent(String.self, forKey: .launchOptions)) ?? launchOptions
+        launchProfile = (try? c.decodeIfPresent(String.self, forKey: .launchProfile)) ?? launchProfile
         // A repository added before this existed has launched already: it is not asked.
         launchAsked = (try? c.decodeIfPresent(Bool.self, forKey: .launchAsked)) ?? true
     }

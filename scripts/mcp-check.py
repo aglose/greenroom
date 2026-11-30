@@ -78,8 +78,17 @@ def sessions_mode():
     for r in (fresh, root + "/noremote"):
         os.makedirs(r + "/app/build/outputs/apk/debug")
         subprocess.run(["cp", apk, r + "/app/build/outputs/apk/debug/app-debug.apk"], check=True)
+    # A repository whose every look at its changes takes seconds, first in the list: the sidebar's scan is slow, as with many worktrees.
+    slow = root + "/slow"
+    git("init", "-q", "-b", "main", slow, cwd=root)
+    open(slow + "/.gitattributes", "w").write("slow.txt filter=slow\n")
+    open(slow + "/slow.txt", "w").write("slow\n")
+    git("config", "filter.slow.clean", "cat", cwd=slow); git("add", ".", cwd=slow); git("commit", "-q", "-m", "first", cwd=slow)
+    git("config", "filter.slow.clean", "sleep 6; cat", cwd=slow)
+    os.utime(slow + "/slow.txt", (1, 1))   # git has to read it again, through the filter
     os.makedirs(state_dir + "/sessions")
-    json.dump([{"root": f"file://{root}/{name}/", "baseRef": was, "keepMain": False} for name, (was, _) in bases.items()], open(state_dir + "/sessions/workspaces.json", "w"))
+    json.dump([{"root": f"file://{slow}/", "baseRef": "main", "keepMain": False}]
+              + [{"root": f"file://{root}/{name}/", "baseRef": was, "keepMain": False} for name, (was, _) in bases.items()], open(state_dir + "/sessions/workspaces.json", "w"))
     def variant(name):
         """The test APK with one more file in it: another build (another key) that runs the same."""
         dst = f"{root}/{name}.apk"
@@ -153,6 +162,11 @@ cp "{built_apk}" "$GREENROOM_OUT"
                 return False
         if not wait(up, 60):
             sys.exit("mcp-check: Greenroom did not start its agent endpoint within 60 s\n" + open(root + "/app.log", errors="replace").read()[-2000:])
+        # Before the first scan is over: the base that is not there is put right, whatever the scan still waits for.
+        began = time.time()
+        t, err = Shim(other).call("workspace", repo="stored")
+        expect("a stored base that is not there is put right while the repositories are still scanned", not err and "base_ref = origin/master\n" in t, f"after {time.time() - began:.1f} s: {t}")
+        git("config", "filter.slow.clean", "cat", cwd=slow)
         a, b, sub, away = Shim(trees["a"]), Shim(trees["b"]), Shim(trees["a"] + "/app/src/deeper"), Shim(other)
         # The repository is added by the app at launch, and its rows are read from git a moment later.
         t, err = "", True
@@ -247,6 +261,7 @@ cp "{built_apk}" "$GREENROOM_OUT"
         review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim)
         adoption(repo3, repo4, state_dir, Shim, expect)
         default_base(fresh, bases, Shim, wait, expect)
+        default_profile(repo, root, state_dir, apk, git, wait, expect, Shim)
     finally:
         for s in shims:
             try:
@@ -392,6 +407,14 @@ def default_base(fresh, bases, Shim, wait, expect):
         shim = Shim(os.path.dirname(fresh) + "/" + name)
         t = wait(lambda: (lambda r: r if f"base_ref = {want}" in r else None)(shim.call("workspace")[0]), 30) or shim.call("workspace")[0]
         expect(f"{name}: a stored base {was} is {want}", f"base_ref = {want}" in t, t)
+    for name, note in (("kept", "the remote's default branch is origin/master"), ("chosen", "there is no such branch or commit here; the default branch is origin/master")):
+        for tool, line in (("workspace", "base_ref = "), ("session", "base: ")):
+            t, err = Shim(os.path.dirname(fresh) + "/" + name).call(tool)
+            expect(f"{name}: {tool} says what is odd about its base", not err and f"\n{line}{bases[name][1]} ({note}" in t and "workspace base_ref changes it)" in t, t)
+    t, err = Shim(os.path.dirname(fresh) + "/stored").call("workspace", setting="base_ref", value="origin/main")
+    expect("stored: an origin/main that is not there cannot be chosen", err and "there is no origin/main here: the default branch is origin/master" in t, t)
+    t, _ = Shim(os.path.dirname(fresh) + "/stored").call("workspace")
+    expect("... and nothing of a base that is the remote's default branch", "base_ref = origin/master\n" in t, t)
     t, err = Shim(os.path.dirname(fresh) + "/noremote").call("session")
     expect("with no remote the local branch is the base", not err and "\nbase: master" in t, t)
     t, err = Shim(os.path.dirname(fresh) + "/noremote").call("changes")
@@ -400,6 +423,95 @@ def default_base(fresh, bases, Shim, wait, expect):
     expect("a repository that is added takes the remote's default branch", not err and "\nbase: origin/master" in t, t)
     t, err = Shim(fresh).call("changes")
     expect("... which changes compares with", "Could not find where" not in t and ("Nothing was started" in t or "against" in t), t)
+
+
+def default_profile(repo, root, state_dir, apk, git, wait, expect, Shim):
+    """A repository's default launch profile: what its sessions' simulators start with, the one that starts by itself when
+    the build it waited for lands included; under a call's own options; off when none is named, and no launch's failure."""
+    wt = root + "/wt-profile"
+    git("worktree", "add", "-q", "-b", "feat-profile", wt)
+    shim = Shim(wt)
+    t, err = shim.call("launch_settings")
+    expect("a repository has no default profile", not err and "\ndefault profile: none" in t, t)
+    for given, why in (("nonesuch", "no launch profile called nonesuch"), (7, "default_profile is a launch profile's name")):
+        t, err = shim.call("launch_settings", default_profile=given, options="--timezone Europe/Berlin")
+        expect(f"default_profile {given!r} is refused", err and why in t, t)
+    t, _ = shim.call("launch_settings")
+    expect("... and nothing is changed by the call", "options: none" in t, t)
+    shim.call("launch_settings", profile="server", options="--locale de-DE --font-scale 1.3")
+    t, err = shim.call("launch_settings", profile="server", default_profile="server")
+    expect("... nor together with profile", err and "give it without profile" in t, t)
+    open(state_dir + "/agent-paused-check", "w").write("1")
+    try:
+        t, err = shim.call("launch_settings", default_profile="server")
+        expect("paused: the default is not changed", err and "paused" in t, t)
+    finally:
+        os.remove(state_dir + "/agent-paused-check")
+    t, err = Shim(root + "/elsewhere").call("launch_settings", default_profile="server")
+    expect("a folder of no repository has no default", err and "not a worktree" in t, t)
+    shim.call("launch_settings", options="--appearance dark --locale fr-FR")
+    t, err = shim.call("launch_settings", default_profile="server")
+    expect("launch_settings names the default profile", not err and "\ndefault profile: server\n" in t and "options: --appearance dark --locale fr-FR" in t
+           and "added to each launch: --appearance dark --locale de-DE --font-scale 1.3" in t, t)
+    t, _ = shim.call("session")
+    expect("... session says it", "options --appearance dark --locale fr-FR, default profile server (launch_settings" in t, t)
+    t, _ = shim.call("workspace")
+    expect("... and workspace", "default launch profile = server" in t, t)
+    stored = json.load(open(state_dir + "/sessions/workspaces.json"))
+    expect("... kept with the repository", [w["root"].rstrip("/").rsplit("/", 1)[-1] for w in stored if w.get("launchProfile") == "server"] == ["repo"], str(stored)[:600])
+    def sim(branch="feat-profile"):
+        sims, _ = shim.call("simulators")
+        return next((l for l in sims.split("\n") if f"(session {branch})" in l), "")
+    # Opened before it has a build: its simulator starts by itself when the build lands.
+    open(root + "/recipe-sleep", "w").write("x")
+    try:
+        shim.call("session_action", action="open")
+        mine = wait(lambda: (lambda l: l if "running" in l else None)(sim()), 60) or sim()
+    finally:
+        os.remove(root + "/recipe-sleep")
+    expect("a session's simulator started by the build it waited for has the repository's options, then the profile's", "--appearance dark" in mine
+           and "--locale de-DE" in mine and "fr-FR" not in mine and "--font-scale 1.3" in mine, mine)
+    t, err = shim.call("launch", fresh=True, font_scale=1.1)
+    sims, _ = shim.call("simulators")
+    mine = next((l for l in sims.split("\n") if l.startswith(t.split(" ")[0] + " ")), "")
+    expect("a call's own options come after the default's, and the answer names it", not err and "| default profile server" in t and "--locale de-DE" in mine
+           and "--font-scale 1.1" in mine and "--font-scale 1.3" not in mine, t[:300] + "\n" + mine)
+    shim.call("close", sim=t.split(" ")[0])
+    shim.call("launch_settings", profile="other", options="--locale it-IT")
+    t, err = shim.call("launch", fresh=True, profile="other")
+    sims, _ = shim.call("simulators")
+    mine = next((l for l in sims.split("\n") if l.startswith(t.split(" ")[0] + " ")), "")
+    expect("... so does a call's own profile", not err and "| default profile server | profile other" in t and "--locale it-IT" in mine and "de-DE" not in mine and "--font-scale 1.3" in mine, t[:300] + "\n" + mine)
+    shim.call("close", sim=t.split(" ")[0])
+    t, err = shim.call("launch", apk=apk)
+    sims, _ = shim.call("simulators")
+    mine = next((l for l in sims.split("\n") if l.startswith(t.split(" ")[0] + " ")), "")
+    expect("another app's APK does not start with it", not err and "default profile" not in t and "de-DE" not in mine, t[:300] + "\n" + mine)
+    shim.call("close", sim=t.split(" ")[0])
+    # A profile somebody wrote --fresh into: the session's data is not emptied by it.
+    saved = json.load(open(state_dir + "/launch-profiles.json"))
+    saved["server"] += ["--fresh"]
+    json.dump(saved, open(state_dir + "/launch-profiles.json", "w"))
+    shim.call("session_action", action="close")
+    t, err = shim.call("launch")
+    mine = sim()
+    expect("a default profile never starts a session's simulator fresh", not err and "default profile server" in t and "--locale de-DE" in mine and "--fresh" not in mine, t[:300] + "\n" + mine)
+    # Removed: the launch goes on without it, and says so.
+    t, err = shim.call("launch_settings", profile="server", remove=True)
+    expect("removing a default profile says whose it was", not err and "it was the default of repo" in t, t)
+    t, _ = shim.call("session")
+    expect("... session says it is gone", "default profile server (server is not saved any more: launches go without it)" in t, t)
+    shim.call("session_action", action="close")
+    t, err = shim.call("launch")
+    mine = sim()
+    expect("... and a launch goes without it, and says so", not err and "started without the repository's default launch profile: server is not saved any more" in t
+           and "--locale fr-FR" in mine and "de-DE" not in mine, t[:400] + "\n" + mine)
+    t, err = shim.call("launch_settings", default_profile="", options="")
+    expect("the default is cleared", not err and "\ndefault profile: none" in t, t)
+    shim.call("session_action", action="close")
+    t, err = shim.call("launch")
+    expect("... and launches are as they were", not err and "default" not in t.split("\n")[0], t[:300])
+    shim.call("launch_settings", profile="other", remove=True)
 
 
 def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):

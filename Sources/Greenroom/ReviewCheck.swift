@@ -441,7 +441,7 @@ enum ReviewCheck {
             expect(env.contains("GREENROOM_CI_DISPATCH=0") && env.contains("GREENROOM_SHA=\(trip3.head)") && !asked().contains { $0.hasPrefix("workflow") },
                    "the recipe is told to start no workflow, and none was started")
             await tick()
-            expect(wb.agentTools?.takeNotice(tripPath) == "CI built \(trip3.head.prefix(7)): Greenroom fetched its APK (build \(fetched?.key ?? "-")), and the session's simulator runs it.", "the agent is told its build is there")
+            expect(wb.agentTools?.takeNotice(tripPath) == "CI built \(trip3.head.prefix(7)): Greenroom fetched its APK (build \(fetched?.key ?? "-")), and no simulator of the session runs it (launch starts the session's).", "the agent is told its build is there, and that nothing runs it")
             // A run that fails: said once, with where to read it.
             guard upstream(total) else { expect(false, "could not push the other worktree"); finish() }
             guard git(["commit", "-q", "--allow-empty", "-m", "round"], in: total.worktree), upstream(total) else { expect(false, "could not commit in the other worktree"); finish() }
