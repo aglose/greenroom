@@ -2452,21 +2452,23 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     @objc private func rowClicked() {
         let row = table.clickedRow
         guard row >= 0, row < rows.count else { return }
-        if case .attentionHeader(.completed, _) = rows[row] { sessions.completedCollapsed.toggle() }
-        if case .simulator(let sim) = rows[row] { select(sim) }
-        if case .session(let session) = rows[row] { sessions.activate(session) }
-        if case .main(let m) = rows[row] { sessions.openMain(m.workspace) }
-        if case .suggestion(let s) = rows[row] { sessions.show(s) }
-        if case .addSession(let ws, _) = rows[row], let view = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
+        // Read once: what a click does can work the rows out again at once, and this index is then another row's.
+        let clicked = rows[row]
+        if case .attentionHeader(.completed, _) = clicked { sessions.completedCollapsed.toggle() }
+        if case .simulator(let sim) = clicked { select(sim) }
+        if case .session(let session) = clicked { sessions.activate(session) }
+        if case .main(let m) = clicked { sessions.openMain(m.workspace) }
+        if case .suggestion(let s) = clicked { sessions.show(s) }
+        if case .addSession(let ws, _) = clicked, let view = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
             sessions.addMenu(for: ws).popUp(positioning: nil, at: NSPoint(x: 8, y: view.bounds.height), in: view)
         }
-        if case .repository(_, let ws, _) = rows[row], let view = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
+        if case .repository(_, let ws, _) = clicked, let view = table.view(atColumn: 0, row: row, makeIfNecessary: false) {
             sessions.addMenu(for: ws).popUp(positioning: nil, at: NSPoint(x: 8, y: view.bounds.height), in: view)
         }
-        if case .claudeOffer(let offer) = rows[row] { sessions.addRepositories([offer.repository]) }
-        if case .claudeTitles = rows[row] { ClaudeSessions.shared.enabled = true; reload() }   // the titles arrive with the read
-        if case .pull(let pull) = rows[row] { sessions.openPull(pull) }
-        if case .recent(let url) = rows[row] { open(url) }
+        if case .claudeOffer(let offer) = clicked { sessions.addRepositories([offer.repository]) }
+        if case .claudeTitles = clicked { ClaudeSessions.shared.enabled = true; reload() }   // the titles arrive with the read
+        if case .pull(let pull) = clicked { sessions.openPull(pull) }
+        if case .recent(let url) = clicked { open(url) }
     }
 
     @objc private func rowDoubleClicked() {
@@ -2511,10 +2513,13 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     @objc private func closeClicked() {
         let row = table.clickedRow
         guard row >= 0, row < rows.count else { return }
-        if case .simulator(let sim) = rows[row] { Engine.shared.close(sim) }
-        if case .session(let session) = rows[row] { sessions.closeSimulator(of: session) }
-        if case .main(let m) = rows[row] { sessions.closeMain(m.workspace) }
-        if case .pull(let pull) = rows[row] { sessions.closePullSimulator(pull) }
+        // Read once: closing a simulator works the rows out again at once (Engine.close > reload), so this index is
+        // then another row's, or past the end when the closed one was last (a crash, reported from 0.15.0).
+        let clicked = rows[row]
+        if case .simulator(let sim) = clicked { Engine.shared.close(sim) }
+        if case .session(let session) = clicked { sessions.closeSimulator(of: session) }
+        if case .main(let m) = clicked { sessions.closeMain(m.workspace) }
+        if case .pull(let pull) = clicked { sessions.closePullSimulator(pull) }
     }
 
     @objc private func openAgentClicked() {
