@@ -565,17 +565,21 @@ and `scripts` says what still waits. The same proposal is not asked again once d
   `back`, `home`, `open`, `nodes` and `activity` and refuses the rest: no request of the app's, no file to write.
   Changed on disk, it does not run for anyone until the person has read it again.
 - Of the app's traffic it reads only what `reads` named and the person ticked: `{address, field}`, one field of the
-  JSON answers from one address (`https://login.example.com/device/code` and `device_code`; no query, a `*` may end the
-  path, dots step into the answer: `data.session.id`). `gr traffic ADDRESS FIELD [SECONDS]` prints the value from the
-  newest such answer to a request the app made after the script started, waiting 20 s by default: a text, a number
-  or true/false of at most 4096 bytes. Greenroom looks it up and hands over that value alone, so no header, nothing
-  the app sent and no other field reaches the script, and nothing from before it ran. The value is masked in the
-  script's output like a secret. This is what a device-code sign-in needs: the code is on screen, the id the server
-  waits for is only in the answer.
+  JSON answers from one address (`https://login.example.com/device/code` and `device_code`; no query, a `*` may stand
+  for the path's last part as in `…/v1/sessions/*`, dots step into the answer: `data.session.id`).
+  `gr traffic ADDRESS FIELD [SECONDS]` prints the value from the newest such answer to a request the app made after
+  the script started, waiting 20 s by default: one line of text, a number or true/false, of at most 4096 bytes.
+  Greenroom looks it up and hands over that value alone: `gr` and the channel give it no header, nothing the app sent,
+  no other field and nothing from before it ran. The value is masked in the script's output like a secret (three
+  characters or more). This is what a device-code sign-in needs: the code is on screen, the id the server waits for
+  is only in the answer.
 - It is not sandboxed: it runs on the Mac as the person, with the network and their files, so it may itself approve
   a device code over the network (`curl`), and may send on what it was given. The window says so, and marks each line
   where the script names a network program or an address (`curl`, `nc`, `/dev/tcp`, `https://…`, `urllib`…). The
-  marks are a reading aid, found in the script's words: lines without one are not thereby safe.
+  marks are a reading aid, found in the script's words: lines without one are not thereby safe. What it is held to
+  is what Greenroom hands it, and the person's reading of it: a program running as the person could look for more
+  on the Mac (the state folder holds each simulator's control token while it runs), and such lines are there to be
+  read before it is approved.
 
 The person's own scripts are as before: every variable and the engine's own control channel, whole requests
 included (`gr network detail ID`). `gr traffic` is for proposed scripts only.

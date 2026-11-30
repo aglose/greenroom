@@ -4,8 +4,8 @@ import Foundation
 /// address. The proposal names it (`reads`), the person ticks it when they approve, and `gr traffic` prints it.
 /// Nothing else of the traffic reaches such a script: not a header, not what the app sent, not another field.
 struct TrafficRead: Codable, Hashable {
-    /// `https://login.example.com/device/code`: a scheme, a host and a path, no query. A `*` at the end of the path
-    /// stands for the rest of it.
+    /// `https://login.example.com/device/code`: a scheme, a host and a path, no query. A `*` in place of the path's
+    /// last part (`…/v1/sessions/*`) stands for the rest of it.
     var address: String
     /// Where the value is in the answer: `device_code`, or `data.session.id` (a number steps into a list).
     var field: String
@@ -21,14 +21,15 @@ struct TrafficRead: Codable, Hashable {
         guard reads.count <= limit, Set(reads).count == reads.count else { throw no("reads are at most \(limit) different fields") }
         for r in reads {
             guard r.address.count <= 300,
-                  r.address.range(of: "^https?://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?/[A-Za-z0-9._~%@+,;=/-]*\\*?$", options: .regularExpression) != nil,
+                  r.address.range(of: "^https?://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?/[A-Za-z0-9._~%@+,;=/-]*\\*?\\z", options: .regularExpression) != nil,
                   parts(r.address.hasSuffix("*") ? String(r.address.dropLast()) : r.address) != nil else {
-                throw no("a read's address is https://host/path with no query (\(ScreenNode.quote(r.address)) is not); a * may end the path")
+                throw no("a read's address is https://host/path with no query (\(ScreenNode.quote(r.address)) is not); a * may stand for the path's last part")
             }
-            guard !r.address.hasSuffix("/*") || r.address.split(separator: "/").count > 3 else {
-                throw no("a read names an address: \(ScreenNode.quote(r.address)) is all of a host")
+            // A * is a whole part of the path, under at least one that is named: never the rest of a word or all of a host.
+            guard !r.address.hasSuffix("*") || (r.address.hasSuffix("/*") && r.address.split(separator: "/").count > 3) else {
+                throw no("a * stands for the last part of a path that is named before it, as in https://host/v1/sessions/* (\(ScreenNode.quote(r.address)) is not)")
             }
-            guard r.field.range(of: "^[A-Za-z0-9_-]{1,64}(\\.[A-Za-z0-9_-]{1,64}){0,7}$", options: .regularExpression) != nil else {
+            guard r.field.range(of: "^[A-Za-z0-9_-]{1,64}(\\.[A-Za-z0-9_-]{1,64}){0,7}\\z", options: .regularExpression) != nil else {
                 throw no("a read's field is a name in the JSON answer, with dots to step in: device_code, data.session.id (\(ScreenNode.quote(r.field)) is not)")
             }
         }
@@ -40,16 +41,19 @@ struct TrafficRead: Codable, Hashable {
         return (scheme, host, c.port ?? (scheme == "https" ? 443 : 80), c.percentEncodedPath.isEmpty ? "/" : c.percentEncodedPath)
     }
 
-    /// Whether a request went to this address. Its query is not looked at.
+    /// Whether a request went to this address. Its query is not looked at. A path that steps back (`..`) is never
+    /// under a `*`: where it ends up is the server's to say.
     func matches(_ url: String) -> Bool {
         let rest = address.hasSuffix("*")
         guard let want = Self.parts(rest ? String(address.dropLast()) : address), let got = Self.parts(url),
               want.scheme == got.scheme, want.host == got.host, want.port == got.port else { return false }
-        return rest ? got.path.hasPrefix(want.path) : got.path == want.path
+        guard rest else { return got.path == want.path }
+        let dots = got.path.lowercased().replacingOccurrences(of: "%2e", with: ".").split(separator: "/", omittingEmptySubsequences: false).contains { $0 == "." || $0 == ".." }
+        return got.path.hasPrefix(want.path) && !dots
     }
 
-    /// The field's value in an answer's body: a text, a number or true/false. Nil when the body is not JSON, has no
-    /// such field, or holds a list, an object or nothing there.
+    /// The field's value in an answer's body: a text of one line, a number or true/false. Nil when the body is not
+    /// JSON, has no such field, or holds a list, an object or nothing there.
     func value(in body: Data) -> String? {
         guard var at = try? JSONSerialization.jsonObject(with: body, options: [.fragmentsAllowed]) else { return nil }
         for key in field.split(separator: ".") {
@@ -61,7 +65,9 @@ struct TrafficRead: Codable, Hashable {
         if let s = at as? String { text = s }
         else if let n = at as? NSNumber { text = CFGetTypeID(n) == CFBooleanGetTypeID() ? (n.boolValue ? "true" : "false") : n.stringValue }
         else { return nil }
-        return text.isEmpty || text.utf8.count > Self.valueLimit ? nil : text
+        // One line: what a script prints is masked line by line, and an id or a code is never more.
+        let lines = text.unicodeScalars.contains { [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }
+        return text.isEmpty || lines || text.utf8.count > Self.valueLimit ? nil : text
     }
 }
 
@@ -104,9 +110,10 @@ final class ScriptTraffic {
         let skip = lock.withLock { without[read] ?? [] }
         let all = requests().filter { $0.start >= since && $0.status != 0 && read.matches($0.url) }
         for e in all.reversed() where !skip.contains(e.id) {
-            guard let body = Self.response(detail(e.id)) else { continue }   // the engine did not say: asked again next time
+            // The engine did not say: asked again next time, and no older answer is taken for this one meanwhile.
+            guard let body = Self.response(detail(e.id)) else { return .waiting("the newest answer from \(address) could not be read yet") }
             if let v = read.value(in: body) {
-                lock.withLock { given.append(v) }
+                lock.withLock { if !given.contains(v) { given.append(v) } }
                 return .value(v)
             }
             lock.withLock { without[read, default: []].insert(e.id) }
@@ -135,12 +142,13 @@ enum ScriptNetworkUse {
     }
 
     private static func regex(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
-    private static let program = regex("(?<![A-Za-z0-9_./-])(curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|rsync|telnet|ftp)(?![A-Za-z0-9_-])")
+    private static let program = regex("(?<![A-Za-z0-9_.-])(curl|wget|nc|ncat|netcat|socat|ssh|scp|sftp|rsync|telnet|ftp)(?![A-Za-z0-9_-])")
     private static let device = regex("/dev/(tcp|udp)/([A-Za-z0-9.-]+)?")
     private static let url = regex("(?i)\\b(?:https?|wss?|ftp)://([A-Za-z0-9.-]+)")
     private static let library = regex("\\b(urllib|http\\.client|httpx|aiohttp|requests\\.(?:get|post|put|patch|delete|request|Session)|socket\\.|Net::HTTP|open-uri|URLSession|XMLHttpRequest|fetch\\(|require\\(['\"](?:node:)?(?:https?|net)['\"]\\))")
-    /// gr's own addresses are the app's (a deep link, a read of its traffic), not the script's.
-    private static let app = regex("(?<![A-Za-z0-9_./-])gr\\s+(?:open|traffic)\\s+(?:\"[^\"]*\"|'[^']*'|\\S+)")
+    /// gr's own addresses are the app's, not the script's: the one it reads the traffic of, and a deep link. A web
+    /// address it has the simulator open is marked like any other: what is in it goes to that server.
+    private static let app = regex("(?<![A-Za-z0-9_./-])gr\\s+(?:traffic\\s+|open\\s+(?![\"']?(?i:https?|wss?|ftp):))(?:\"[^\"]*\"|'[^']*'|\\S+)")
 
     static func find(in body: String) -> Found {
         var found = Found()

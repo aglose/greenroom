@@ -275,7 +275,8 @@ enum ScriptsCheck {
             let codeURL = "https://signin.example.invalid/device/code"
             func read(_ address: String, _ field: String) -> TrafficRead { TrafficRead(address: address, field: field) }
             for (what, bad) in [("a query", [read(codeURL + "?x=1", "a")]), ("a host that is a pattern", [read("https://*.example.invalid/code", "a")]),
-                                ("all of a host", [read("https://signin.example.invalid/*", "a")]), ("no scheme", [read("signin.example.invalid/code", "a")]),
+                                ("all of a host", [read("https://signin.example.invalid/*", "a")]), ("a * for the rest of a word", [read("https://signin.example.invalid/v1/sess*", "a")]),
+                                ("a line's end after it", [read(codeURL + "\n", "a")]), ("a field with a line's end after it", [read(codeURL, "a\n")]), ("no scheme", [read("signin.example.invalid/code", "a")]),
                                 ("a field that is no name", [read(codeURL, "a b")]), ("a field that is a pattern", [read(codeURL, "*")]),
                                 ("the same read twice", [read(codeURL, "a"), read(codeURL, "a")]), ("six reads", (1...6).map { read(codeURL, "f\($0)") })] as [(String, [TrafficRead])] {
                 expect("reads with \(what) are refused", (try? TrafficRead.validate(bad)) == nil)
@@ -286,14 +287,16 @@ enum ScriptsCheck {
                    one.matches(codeURL) && one.matches(codeURL + "?client=7") && one.matches("https://SIGNIN.example.invalid:443/device/code")
                    && !one.matches("http://signin.example.invalid/device/code") && !one.matches("https://signin.example.invalid/device/code/x")
                    && !one.matches("https://signin.example.invalid.evil.test/device/code") && !one.matches("https://signin.example.invalid:8443/device/code"))
-            expect("a * ends a path", rest.matches("https://signin.example.invalid/v1/sessions/42") && !rest.matches("https://signin.example.invalid/v1/tokens/42"))
+            expect("a * is the last part of a path, and no way back out of it", rest.matches("https://signin.example.invalid/v1/sessions/42") && !rest.matches("https://signin.example.invalid/v1/tokens/42")
+                   && !rest.matches("https://signin.example.invalid/v1/sessions/../tokens/42") && !rest.matches("https://signin.example.invalid/v1/sessions/%2E%2e/tokens/42"))
             let answer = Data(#"{"device_code":"dc-123456","interval":5,"done":false,"data":{"list":[{"id":"first"}]},"empty":"","none":null}"#.utf8)
             expect("a field is a text, a number or true/false, stepped into by dots",
                    one.value(in: answer) == "dc-123456" && read(codeURL, "interval").value(in: answer) == "5" && read(codeURL, "done").value(in: answer) == "false"
                    && read(codeURL, "data.list.0.id").value(in: answer) == "first")
             expect("... and never an object, a list, nothing, or what is not JSON",
                    read(codeURL, "data").value(in: answer) == nil && read(codeURL, "data.list").value(in: answer) == nil && read(codeURL, "empty").value(in: answer) == nil
-                   && read(codeURL, "none").value(in: answer) == nil && read(codeURL, "absent").value(in: answer) == nil && one.value(in: Data("<html>".utf8)) == nil)
+                   && read(codeURL, "none").value(in: answer) == nil && read(codeURL, "absent").value(in: answer) == nil && one.value(in: Data("<html>".utf8)) == nil
+                   && one.value(in: Data(#"{"device_code":"two\nlines"}"#.utf8)) == nil)
             // One run's view: only answers to requests made since it began, the newest that has the field.
             let began = Date()
             func event(_ id: Int, _ url: String, at: TimeInterval, status: Int = 200) -> NetEvent {
@@ -301,17 +304,21 @@ enum ScriptsCheck {
             }
             func detail(_ body: String) -> String { #"{"respBody":""# + Data(body.utf8).base64EncodedString() + #""}"# }
             var events = [event(1, codeURL, at: -30), event(2, "https://signin.example.invalid/other", at: 1)]
-            var asked: [Int] = []
+            var asked: [Int] = [], down = false
             let bodies = [1: #"{"device_code":"dc-before"}"#, 2: #"{"device_code":"dc-elsewhere"}"#, 3: #"{"error":"authorization_pending"}"#, 4: #"{"device_code":"dc-fresh"}"#, 5: #"{"error":"slow_down"}"#]
-            let view = ScriptTraffic(reads: [one], since: began, requests: { events }, detail: { asked.append($0); return $0 == 9 ? "error: no answer within 30 s" : detail(bodies[$0] ?? "") })
+            let view = ScriptTraffic(reads: [one], since: began, requests: { events }, detail: { asked.append($0); return down ? "error: no answer within 30 s" : detail(bodies[$0] ?? "") })
             expect("a read the person did not tick is refused", { if case .refused = view.answer(address: codeURL, field: "interval") { return asked.isEmpty }; return false }())
             expect("an answer from before the script started is not read", view.answer(address: codeURL, field: "device_code") == .waiting("no answer from \(codeURL) since this script started") && asked.isEmpty)
             events.append(event(3, codeURL + "?poll=1", at: 2))
             expect("an answer without the field is waited past", view.answer(address: codeURL, field: "device_code") == .waiting("1 answer from \(codeURL) since this script started, none with device_code"))
             _ = view.answer(address: codeURL, field: "device_code")
             expect("... and looked at once", asked == [3], "\(asked)")
-            events += [event(9, codeURL, at: 3), event(4, codeURL, at: 4), event(5, codeURL, at: 5), event(6, codeURL, at: 6, status: 0)]
-            expect("the newest answer that has the field is the one read", view.answer(address: codeURL, field: "device_code") == .value("dc-fresh") && view.values == ["dc-fresh"], "\(asked)")
+            events += [event(4, codeURL, at: 4), event(5, codeURL, at: 5), event(6, codeURL, at: 6, status: 0)]
+            down = true
+            expect("an answer the engine cannot give yet is waited for, not passed over for an older one", view.answer(address: codeURL, field: "device_code") == .waiting("the newest answer from \(codeURL) could not be read yet") && view.values.isEmpty)
+            down = false
+            expect("the newest answer that has the field is the one read", view.answer(address: codeURL, field: "device_code") == .value("dc-fresh") && view.answer(address: codeURL, field: "device_code") == .value("dc-fresh")
+                   && view.values == ["dc-fresh"], "\(asked)")
             expect("the channel answers a read in base64, and waits or refuses in words",
                    ScriptChannel.answer("traffic \(codeURL) device_code", from: view) == "value64 " + Data("dc-fresh".utf8).base64EncodedString()
                    && ScriptChannel.answer("traffic \(codeURL) other", from: view).hasPrefix("error: this script may not read other")
@@ -322,18 +329,21 @@ enum ScriptsCheck {
             expect("an approval and a proposal from before reads are kept, with none", oldGrant?.variables == ["A"] && oldGrant?.reads == [] && oldProposal?.reads == [] && oldProposal?.name == "x.sh")
 
             let uses = ScriptNetworkUse.find(in: head + """
-                gr open "https://app.example.invalid/login"
+                gr open "myapp://login?next=https://app.example.invalid/home"
                 code=$(gr traffic \(codeURL) device_code)
                 echo "netcat is not run here, and ncx is no program"
                 curl -s -d "code=$code" https://Approve.example.invalid/device
                 exec 5<>/dev/tcp/10.1.2.3/80
                 python3 -c 'import urllib.request'
                 # wget https://commented.example.invalid/x
+                H=elsewhere; /usr/bin/nc "$H" 80
+                gr open "https://web.example.invalid/?c=$code"
 
                 """)
-            expect("the lines where a script uses the network itself are found", uses.lines == [5, 6, 7, 8, 9] && uses.names == ["netcat", "curl", "approve.example.invalid", "10.1.2.3", "urllib", "wget", "commented.example.invalid"],
+            expect("the lines where a script uses the network itself are found",
+                   uses.lines == [5, 6, 7, 8, 9, 10, 11] && uses.names == ["netcat", "curl", "approve.example.invalid", "10.1.2.3", "urllib", "wget", "commented.example.invalid", "nc", "web.example.invalid"],
                    "\(uses.lines) \(uses.names)")
-            expect("... and gr's own lines are not among them", ScriptNetworkUse.find(in: head + "gr open \"https://app.example.invalid/x\"\ngr tap-text curl-free\n").isEmpty)
+            expect("... and gr's deep links and reads are not among them", ScriptNetworkUse.find(in: head + "gr open \"myapp://x?u=https://app.example.invalid/x\"\ngr traffic \(codeURL) a\ngr tap-text curl-free\n").isEmpty)
 
             // Against the simulator: the test app asks an address a rule answers (nothing leaves this Mac), and the
             // script reads the one field it was allowed.

@@ -19,7 +19,8 @@ final class ScriptReviewWindow: NSWindowController, NSWindowDelegate {
             try ScriptProposals.validate(name: script.name, body: body, variables: grant.declared, reads: grant.declaredReads)
             let p = ScriptProposal(id: "again." + script.name, name: script.name, body: body, variables: grant.declared, reads: grant.declaredReads,
                                    why: Scripts.digest(Data(body.utf8)) == grant.digest ? "As you approved it." : "It has changed since you approved it.", worktree: nil, date: Date())
-            present(ScriptReviewModel(proposal: p, again: true, ticked: grant.variables, tickedReads: grant.reads))
+            // Changed since: what was ticked of the traffic was ticked for another script.
+            present(ScriptReviewModel(proposal: p, again: true, ticked: grant.variables, tickedReads: Scripts.digest(Data(body.utf8)) == grant.digest ? grant.reads : []))
         } catch {
             let a = NSAlert()
             a.messageText = "\(script.name) cannot be reviewed"
