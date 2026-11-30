@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds build/Greenroom.app: the Swift app, the apksim engine inside it, everything signed with the hardened runtime.
-#   scripts/bundle.sh [--identity NAME|-] [--engine DIR --testapp APK] [--version X.Y.Z] [--variant release|debug] [--check]
+#   scripts/bundle.sh [--identity NAME|-] [--engine DIR --testapp APK] [--version X.Y.Z] [--variant release|debug] [--check|--smoke]
 # --variant    debug: build/Greenroom Debug.app, a copy to install beside the release: its own name, bundle id, orange
 #              icon and window line, its own state folder (Application Support/Greenroom Debug), and no updates
 # --identity   a codesign identity, or "-" to sign ad hoc. By default, this Mac's Apple Development identity if it has
@@ -13,6 +13,9 @@
 #              "-Xswiftc -no-whole-module-optimization": the module's files compile on every core rather than one,
 #              ~20% faster on a 3-core runner; releases keep whole-module optimization.
 # --check      afterwards, run the bundled training app headless through the app and verify the signatures
+# --smoke      only the start of --check: the signatures, and the training app run through the app twice (about a
+#              minute). For the release build: ci.yml has run all of --check on the same commit, and what differs
+#              here is the Developer ID signature the engine has to load its libraries under.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IDENTITY=; ENGINE=; TESTAPP=; VERSION=0.1.0; CHECK=; VARIANT=release
@@ -23,6 +26,7 @@ while [[ $# -gt 0 ]]; do case "$1" in
   --version) VERSION=$2; shift 2 ;;
   --variant) VARIANT=$2; shift 2 ;;
   --check) CHECK=1; shift ;;
+  --smoke) CHECK=smoke; shift ;;
   *) echo "unknown option $1" >&2; exit 2 ;;
 esac; done
 [[ "$VARIANT" == release || "$VARIANT" == debug ]] || { echo "error: --variant is release or debug" >&2; exit 2; }
@@ -136,6 +140,7 @@ if [[ -n "$CHECK" ]]; then
   "$C/MacOS/Greenroom" --smoke "$C/Resources/engine-testapp.apk" | tail -3
   # The workbench's path: the screen streamed to the app as H.264 and decoded, input over the control channel.
   "$C/MacOS/Greenroom" --smoke-stream "$C/Resources/engine-testapp.apk" | tail -3
+  if [[ "$CHECK" == smoke ]]; then echo "smoke: ok (the rest of --check was not run)"; exit 0; fi
   # The agent interface, as an agent uses it.
   CONNECT_DIR=; PLAIN_STATE=; SCRIPTS_DIR=; WAITING_DIR=; ATTENTION_DIR=; REVIEW_DIR=
   trap 'rm -rf "$CONNECT_DIR" "$PLAIN_STATE" "$SCRIPTS_DIR" "$WAITING_DIR" "$ATTENTION_DIR" "$REVIEW_DIR"' EXIT   # the temporary folders go on failure too

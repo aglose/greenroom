@@ -4,6 +4,7 @@
 #   scripts/release.sh merge N [N...]         wait for each PR's checks, squash-merge it (oldest first), print the result
 #   scripts/release.sh version patch|minor|X.Y.Z   print the next version
 #   scripts/release.sh notes VERSION          draft release notes (one bullet per merged PR) on stdout
+#   scripts/release.sh ci [SHA]               whether `build` has passed on a commit's files (origin/main by default), and how that is known
 #   scripts/release.sh tag VERSION            tag origin/main once its CI is green, push the tag, wait for the release run
 #   scripts/release.sh wait VERSION           keep waiting for the release run (tag exits 75 when it outlasts one call)
 #   scripts/release.sh publish VERSION FILE   check the draft's assets, publish it with FILE as notes, check the feed
@@ -89,15 +90,58 @@ wait_run() {
   done
 }
 
+# Whether ci.yml's `build` has passed on the files of commit SHA, without a new run on main. It has when
+#   1. a ci run on main for the commit succeeded; or
+#   2. the commit is the squash of a pull request whose head has the very same tree, and `build` passed on that head
+#      (the squash put nothing on main that the pull request's run did not have); or
+#   3. the commit changes only Markdown and docs/, for which ci.yml skips `build`, and its parent is proven.
+# A run on main that failed proves nothing, whatever the pull request's said.
+# Every merge to main starts a run that cancels the one before it (ci.yml's concurrency), so on a day of merges the
+# newest commit's own run is the only one that would finish, 20 minutes after the last merge. Prints how it is known.
+proven() { # SHA [DEPTH]
+  local sha=$1 depth=${2:-0} short; short=$(git rev-parse --short "$sha")
+  (( depth < 20 )) || return 1
+  local main; main=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$sha" --branch main --event push --limit 1 --json conclusion -q '.[0].conclusion // empty')
+  if [[ $main == success ]]; then echo "$short: ci passed on main"; return 0; fi
+  # A run on main that failed is not argued away by the pull request's: the caller waits on it, and stops there.
+  if [[ $main == failure ]]; then echo "$short: its run on main failed"; return 1; fi
+  local pr head
+  read -r pr head < <(gh api "repos/$REPO/commits/$sha/pulls" -q "[.[] | select(.merge_commit_sha == \"$sha\")][0] | \"\(.number // \"\") \(.head.sha // \"\")\"" 2>/dev/null || echo)
+  if [[ -n ${pr:-} && -n ${head:-} ]]; then
+    local tree; tree=$(gh api "repos/$REPO/git/commits/$head" -q .tree.sha 2>/dev/null || true)
+    if [[ -n $tree && $tree == "$(git rev-parse "$sha^{tree}")" ]]; then
+      local run; run=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$head" --event pull_request --status success --limit 1 --json databaseId -q '.[0].databaseId // empty')
+      if [[ -n $run && $(gh run view "$run" --repo "$REPO" --json jobs -q '[.jobs[] | select(.name == "build")][0].conclusion // empty') == success ]]; then
+        echo "$short: the same files as #$pr's head (${head:0:7}), where build passed"; return 0
+      fi
+    fi
+  fi
+  local parent; parent=$(git rev-parse -q --verify "$sha^") || return 1
+  if ! git diff --no-renames --name-only "$parent" "$sha" | grep -qvE '\.md$|^docs/'; then
+    proven "$parent" $((depth + 1)) || return 1
+    echo "$short: only Markdown and docs/ since $(git rev-parse --short "$parent")"; return 0
+  fi
+  return 1
+}
+
+ci() {
+  git fetch -q origin
+  local sha; sha=$(git rev-parse "${1:-origin/main}^{commit}")
+  proven "$sha" || { echo "$(git rev-parse --short "$sha"): not known to have passed build; tag waits for its run on main"; return 1; }
+}
+
 tag_release() {
   local v=${1:?VERSION}; [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION is X.Y.Z, no leading v"
   git fetch -q origin --tags
   git rev-parse -q --verify "refs/tags/v$v" >/dev/null && die "v$v exists already"
   local sha; sha=$(git rev-parse origin/main)
-  echo "== waiting for CI on main ($(git rev-parse --short "$sha"))"
-  local id; id=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$sha" --limit 1 --json databaseId -q '.[0].databaseId // empty')
-  [[ -n $id ]] || die "no ci run for main's head yet; try again in a minute"
-  gh run watch "$id" --repo "$REPO" --exit-status --interval 30 >/dev/null || die "CI on main failed: gh run view $id --log-failed"
+  echo "== CI for main ($(git rev-parse --short "$sha"))"
+  if ! proven "$sha"; then
+    echo "waiting for its run on main"
+    local id; id=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$sha" --limit 1 --json databaseId -q '.[0].databaseId // empty')
+    [[ -n $id ]] || die "no ci run for main's head yet; try again in a minute"
+    gh run watch "$id" --repo "$REPO" --exit-status --interval 30 >/dev/null || die "CI on main failed: gh run view $id --log-failed"
+  fi
   git tag -a "v$v" "$sha" -m "Greenroom $v"
   git push origin "v$v"
   wait_run "v$v"
@@ -132,6 +176,7 @@ case $cmd in
   merge) merge "$@" ;;
   version) version "$@" ;;
   notes) notes ;;
+  ci) ci "$@" ;;
   tag) tag_release "$@" ;;
   wait) wait_run "v${1#v}" ;;
   publish) publish "${1#v}" "${2:-}" ;;

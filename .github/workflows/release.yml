@@ -1,5 +1,5 @@
-# A v* tag builds Greenroom, signs it with the Developer ID identity, has Apple notarize it and attaches the disk
-# image to a draft release. Publishing the draft (scripts/release.sh publish) runs the `tap` job, which writes
+# A v* tag builds Greenroom, signs it with the Developer ID identity, has Apple notarize the disk image and attaches
+# it to a draft release. Publishing the draft (scripts/release.sh publish) runs the `tap` job, which writes
 # packaging/homebrew/greenroom.rb with the release's version and checksum into the aglose/homebrew-apksim tap. It pushes
 # with the TAP_DEPLOY_KEY secret and is skipped without one. docs/RELEASING.md lists the secrets.
 name: release
@@ -44,33 +44,58 @@ jobs:
           ID=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application/{print $2; exit}')
           [[ -n "$ID" ]] || { echo "::error::no Developer ID Application identity in DEVELOPER_ID_P12"; exit 1; }
           echo "IDENTITY=$ID" >> "$GITHUB_ENV"
+      # --smoke, not --check: ci.yml has run every check on these files (scripts/release.sh tags only a commit it
+      # can show that for). What is new here is the Developer ID signature, so the signatures are verified and the
+      # test app is run through the app as signed. The rest of --check took 11 minutes for nothing new.
       - name: Build and sign
-        run: scripts/bundle.sh --identity "$IDENTITY" --version "${GITHUB_REF_NAME#v}" --check
-      - name: Notarize and build the disk image
+        run: scripts/bundle.sh --identity "$IDENTITY" --version "${GITHUB_REF_NAME#v}" --smoke
+      # Apple takes minutes to notarize the image, and the delta updates take minutes to make. The deltas depend on
+      # the app alone, which notarizing does not touch (only the image is stapled), so both run at once. The appcast
+      # is then written again for the stapled image, whose length and signature differ; the deltas are kept.
+      - name: Disk image, notarization, appcast and delta updates
         env:
           NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
-        run: |
-          [[ -n "$NOTARY_KEY_P8" ]] || { echo "::error::the NOTARY_KEY_P8 secret is not set (docs/RELEASING.md)"; exit 1; }
-          export NOTARY_KEY="$RUNNER_TEMP/notary.p8"
-          echo "$NOTARY_KEY_P8" | base64 --decode > "$NOTARY_KEY"
-          scripts/dmg.sh --identity "$IDENTITY" --notarize
-          rm -f "$NOTARY_KEY"
-      - name: Appcast and delta updates (in-app updates)
-        env:
           GH_TOKEN: ${{ github.token }}
           SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
         run: |
+          [[ -n "$NOTARY_KEY_P8" ]] || { echo "::error::the NOTARY_KEY_P8 secret is not set (docs/RELEASING.md)"; exit 1; }
           [[ -n "$SPARKLE_ED_PRIVATE_KEY" ]] || { echo "::error::the SPARKLE_ED_PRIVATE_KEY secret is not set (docs/RELEASING.md)"; exit 1; }
-          DMGS=(build/Greenroom-*.dmg)
-          echo "$SPARKLE_ED_PRIVATE_KEY" | scripts/appcast.sh \
-            --dmg "${DMGS[0]}" \
-            --download-url-prefix "https://github.com/aglose/greenroom/releases/download/$GITHUB_REF_NAME/" \
-            --fetch-previous 5 \
-            --exclude-tag "$GITHUB_REF_NAME" \
-            --ed-key-file - \
-            --out build/appcast
+          export NOTARY_KEY="$RUNNER_TEMP/notary.p8"
+          SPARKLE_KEY="$RUNNER_TEMP/sparkle.key"
+          trap 'rm -f "$NOTARY_KEY" "$SPARKLE_KEY"' EXIT
+          echo "$NOTARY_KEY_P8" | base64 --decode > "$NOTARY_KEY"
+          (umask 077 && echo "$SPARKLE_ED_PRIVATE_KEY" > "$SPARKLE_KEY")
+
+          scripts/dmg.sh --identity "$IDENTITY"
+          DMGS=(build/Greenroom-*.dmg); DMG=${DMGS[0]}
+          mkdir -p "$RUNNER_TEMP/unstapled"
+          cp -c "$DMG" "$RUNNER_TEMP/unstapled/" 2>/dev/null || cp "$DMG" "$RUNNER_TEMP/unstapled/"
+          appcast() {
+            scripts/appcast.sh \
+              --dmg "$1" \
+              --download-url-prefix "https://github.com/aglose/greenroom/releases/download/$GITHUB_REF_NAME/" \
+              --fetch-previous 5 \
+              --exclude-tag "$GITHUB_REF_NAME" \
+              --ed-key-file "$SPARKLE_KEY" \
+              --feed "$RUNNER_TEMP/feed" \
+              --out build/appcast
+          }
+
+          scripts/dmg.sh --identity "$IDENTITY" --only-notarize > "$RUNNER_TEMP/notarize.log" 2>&1 &
+          notarize=$!
+          echo "::group::Delta updates, while Apple notarizes the image"
+          appcast "$RUNNER_TEMP/unstapled/$(basename "$DMG")" || { kill "$notarize" 2>/dev/null || true; exit 1; }
+          echo "::endgroup::"
+          echo "::group::Notarization"
+          wait "$notarize" && notarized=1 || notarized=
+          cat "$RUNNER_TEMP/notarize.log"
+          echo "::endgroup::"
+          [[ -n "$notarized" ]] || { echo "::error::the disk image was not notarized (see Notarization above)"; exit 1; }
+          echo "::group::Appcast for the stapled image"
+          appcast "$DMG"
+          echo "::endgroup::"
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}

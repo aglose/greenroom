@@ -52,8 +52,11 @@ from step 1 to decide, read only the files a change touches. Commit in the docs 
 ```bash
 scripts/release.sh tag VERSION
 ```
-It waits for CI on main, creates the annotated tag `vVERSION` on `origin/main`, pushes it and watches `release.yml`
-(sign, notarize, DMG, appcast, draft release; about 15-30 min). It exits 75 after ~9 minutes with the run still going:
+It tags only a commit whose files have passed `build`: it says how that is known (a run on main, the pull request's
+own run on the same files, or only docs on top of one) and waits for the commit's run on main only when none of
+those holds (`scripts/release.sh ci` asks without tagging). It then creates the annotated tag `vVERSION` on
+`origin/main`, pushes it and watches `release.yml` (sign, DMG, notarize with the deltas made meanwhile, appcast,
+draft release; about 20 min, more when Mac runners are scarce). It exits 75 after ~9 minutes with the run still going:
 run `scripts/release.sh wait VERSION` (foreground, 10-minute timeout) until it reports success. **Never end the turn
 while the run is in progress**: a background watch would leave the draft unpublished.
 **Stop** if the run fails: the script prints the failing log tail. Fix on a branch via PR if it is code or workflow;

@@ -10,6 +10,11 @@ git tag v0.1.0 && git push origin v0.1.0
 The `release` skill (`.claude/skills/release`) runs the whole thing: merge ready PRs, docs, tag, wait, publish. Its
 mechanical steps live in `scripts/release.sh`.
 
+`scripts/release.sh tag` tags only a commit whose files have passed CI's `build`, and does not wait for a run it
+does not need: a run on main for the commit, a pull request whose head had the very same files when `build` passed
+(a squash merge of an up-to-date branch), or only Markdown and `docs/` on top of such a commit, all count.
+`scripts/release.sh ci` says which it is. Anything else waits for the commit's own run on main, as before.
+
 ## One-time setup
 
 Apple will only notarize an app signed with a **Developer ID Application** certificate (an "Apple Development" one,
@@ -54,14 +59,22 @@ NOTARY_PROFILE=greenroom scripts/dmg.sh --identity "Developer ID Application" --
    symbolication (`scripts/symbolicate.sh`) and strips debug symbols from the shipped binary, puts the apksim release
    named in `engine.lock` inside it (hash-checked), signs every binary, the libraries inside jars included, with the
    hardened runtime and a secure timestamp, then the app; verifies the signatures and runs the bundled test app
-   headless through the app.
-2. `scripts/dmg.sh --notarize`: sends the app to Apple's notary service and staples the ticket to it, builds the
-   disk image with the app and a link to /Applications, signs the image, notarizes and staples it too (so it opens
-   on a Mac that is offline), and writes its SHA-256 beside it.
+   headless through the app (`--smoke`: the rest of `--check` is CI's, which ran it on the same files).
+2. `scripts/dmg.sh`: builds the disk image with the app and a link to /Applications and signs it. With
+   `--notarize` (or `--only-notarize` for an image already built) it sends the image to Apple's notary service,
+   staples the ticket to the image (so it opens on a Mac that is offline), checks that Gatekeeper takes the app
+   inside as notarized, and writes the image's SHA-256 beside it. There is one submission: Apple's ticket for the
+   image covers the app in it. The app itself carries no stapled ticket (stapling it needed a second submission,
+   and a second wait for Apple).
 3. `scripts/appcast.sh`: downloads the last 5 published releases' DMGs and runs Sparkle's `generate_appcast` to
-   produce `appcast.xml` and binary `.delta` updates (typically ~1–2 MB instead of the full ~346 MB DMG). The release
-   job attaches the disk image, its SHA-256, the `.dSYM.zip`, `appcast.xml`, and the `.delta` files to the draft
-   release.
+   produce `appcast.xml` and binary `.delta` updates (typically ~1–2 MB instead of the full ~346 MB DMG), then
+   checks the appcast's length and signature for the image against the file. The release job attaches the disk
+   image, its SHA-256, the `.dSYM.zip`, `appcast.xml`, and the `.delta` files to the draft release.
+
+The release job runs 2 and 3 at once: it builds and signs the image, starts the notarization, and makes the deltas
+from a copy of the image while Apple answers (they depend on the app alone, which notarizing does not change). It
+then runs `appcast.sh` again on the stapled image (`--feed` keeps the deltas), since stapling changes the image's
+length and signature.
 
 ## Homebrew
 
