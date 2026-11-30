@@ -415,6 +415,7 @@ final class SignInOnce: NSObject {
                 let url = Scripts.folder.appendingPathComponent("sign-in-" + SignInRecorder.tag(app).lowercased().replacingOccurrences(of: "_", with: "-") + ".sh")
                 try Data(recorder.script(app: app).utf8).write(to: url, options: .atomic)
                 try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+                Scripts.forgetProposed(url.lastPathComponent)
                 scriptName = url.lastPathComponent
             } catch {
                 workbench.toast.show("The sign-in is kept, but its script could not be saved: \(error.localizedDescription)", problem: true)

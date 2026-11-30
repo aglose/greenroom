@@ -40,6 +40,7 @@ enum AttentionCheck {
             expect(judge(F(waiting: "Claude Code", working: "Claude Code")) == AttentionState(group: .needs, line: "Claude Code is waiting for you", tone: .warn), "a harness waiting on a permission: needs you, before working")
             expect(judge(F(signIn: true)).line == "Needs a sign-in" && judge(F(asked: "remote")).line == "A remote build needs your yes" && judge(F(paused: true)).line == "Agents are paused",
                    "a sign-in, a remote build's yes, a pause: needs you, each in its words")
+            expect(judge(F(script: "sign-in.sh", working: "Codex")) == AttentionState(group: .needs, line: "sign-in.sh needs your approval", tone: .warn), "a proposed script: needs you, though its turn still runs")
             expect(judge(F(turnEnded: true, buildCurrent: true, passed: 5)) == AttentionState(group: .ready, line: "5 of 5 checks passed", tone: .ok), "a turn ended on a current build with checks: ready")
             expect(judge(F(turnEnded: true, buildCurrent: true, passed: 3, failed: 1)) == AttentionState(group: .ready, line: "3 of 4 passed · 1 failed", tone: .bad), "... a failed check is said, and it is still ready")
             expect(judge(F(turnEnded: true, buildCurrent: true)).group == .quiet, "a turn ended with no check: quiet (the owner's decision 5)")
@@ -252,6 +253,16 @@ enum AttentionCheck {
             _ = await wait("needs") { group("settings-dark") == .needs }
             await settle()
             expect(sent.count == count && Notifier.badge == "2", "with notifications off nothing is sent, and the badge still counts")
+
+            // A script its agent proposed: needs the person until they answer.
+            if let s = row("trip-rename") {
+                let before = group("trip-rename")
+                _ = try? ScriptProposals.shared.propose(name: "sign-in-check.sh", body: "#!/bin/bash\necho hi\n", variables: [], why: "to sign in", worktree: s.worktree.path)
+                expect(group("trip-rename") == .needs && sessions.attention(of: s).line == "sign-in-check.sh needs your approval", "a proposed script files its session under Needs you (\(group("trip-rename")?.title ?? "-"))")
+                expect(wb.review.state(for: s).scripts.map(\.name) == ["sign-in-check.sh"], "... and its panel has it to review")
+                if let p = ScriptProposals.shared.pending(worktree: s.worktree.path).first { ScriptProposals.shared.decline(p) }
+                expect(group("trip-rename") == before, "... until the person answers")
+            }
 
             // The grouping by repository, given back.
             sessions.groupByRepository = true

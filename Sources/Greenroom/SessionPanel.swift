@@ -54,6 +54,7 @@ struct SessionPanelView: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 10) {
                             verdict(s)
+                            ForEach(s.scripts) { proposed($0) }
                             if model.merge.number != nil || !model.merge.blocked.isEmpty { pull } else if model.merge.none { noPull }
                             spec(s)
                             tell(s).id("tell")
@@ -150,6 +151,17 @@ struct SessionPanelView: View {
                 }
                 .padding(.top, 2)
             }
+        }
+    }
+
+    private func proposed(_ p: ScriptProposal) -> some View {
+        Card {
+            heading("Script for your approval")
+            Text(p.name).font(.system(size: 12.5, weight: .semibold, design: .monospaced)).foregroundStyle(SettingsTheme.ink)
+            Text(p.why).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize(horizontal: false, vertical: true)
+            Button("Review Script…") { ScriptReviewWindow.show(p) }
+                .buttonStyle(PanelButton(kind: .primary))
+                .help("Read all of it, and choose which of your variables it gets")
         }
     }
 

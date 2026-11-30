@@ -164,7 +164,7 @@ struct SettingsView: View {
         sessionsWarm = max(1, min(6, UserDefaults.standard.object(forKey: "sessionsWarm") as? Int ?? 3))
         variableCount = Variables.shared.names().count
         let scripts = Scripts.list(in: Scripts.folder)
-        hasModifiedScripts = scripts.contains { Scripts.approval($0) == .changed }
+        hasModifiedScripts = scripts.contains { Scripts.approval($0) == .changed } || !ScriptProposals.shared.pending.isEmpty
         ConnectModel.shared.refresh { claudeConnected = !ConnectModel.shared.connectedNames.isEmpty }
     }
 
@@ -272,7 +272,7 @@ struct SettingsView: View {
                 .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.08)))
         case .scripts where hasModifiedScripts:
             Circle().fill(SettingsTheme.warning).frame(width: 7, height: 7)
-                .help("A script changed since you approved it for agents")
+                .help("A script changed since you approved it for agents, or one waits for your approval")
         case .agents where claudeConnected:
             Circle().fill(SettingsTheme.accent).frame(width: 7, height: 7)
                 .help("An agent is connected")
