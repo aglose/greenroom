@@ -153,6 +153,8 @@ if [[ -n "$CHECK" ]]; then
   "$C/MacOS/Greenroom" --connect-check "$CONNECT_DIR" | tail -3
   # The stage's "Can't reach" notice: which addresses it names and why, from made-up network rows.
   "$C/MacOS/Greenroom" --unreachable-check | tail -1
+  # The body a screen is drawn in: fixed landscape displays keep their corners, a turned phone stays a phone.
+  "$C/MacOS/Greenroom" --device-shape-check | tail -1
   # The stage with no device on it: it waits for an agent, and File > Run an APK… is the only drop target.
   WAITING_DIR=$(mktemp -d /tmp/grwaiting.XXXXXX)
   GREENROOM_STATE="$WAITING_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --waiting-check "$WAITING_DIR" | tail -1
