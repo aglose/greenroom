@@ -871,7 +871,7 @@ final class SessionsController {
         }
         let signInOpts = options.contains("--biometrics") ? [] : signInLaunchOptions(forWorkspace: session.workspace, targetSlot: session.slot)
         let own = launchOptions(forWorkspace: session.workspace)
-        guard let wb = workbench, let sim = wb.open(apk, remember: remember, options: ["--data-slots", session.slot] + signInOpts + own + options, fromAgent: fromAgent) else { return nil }
+        guard let wb = workbench, let sim = wb.open(apk, remember: remember, options: ["--data-slots", session.slot] + signInOpts + LaunchSettings.layered(own, options), fromAgent: fromAgent) else { return nil }
         sim.displayLabel = session.simLabel
         wb.refreshCaptions()
         launched[session.slot] = Self.modified(apk)

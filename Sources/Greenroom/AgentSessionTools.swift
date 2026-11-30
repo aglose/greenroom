@@ -114,7 +114,8 @@ extension AgentTools {
     // MARK: launch_settings
 
     func launchSettingsTool(_ args: [String: Any], _ connection: Connection) throws -> String {
-        let (_, ws) = try tied(connection)
+        if let given = args["profile"] { return try launchProfile(given as? String ?? "", args) }   // never the repository's options then
+        guard args["remove"] as? Bool != true else { throw Failure(message: "remove needs profile: the launch profile's name") }
         guard let wb = workbench else { throw Failure(message: Self.noSession) }
         let skinArg = (args["skin"] as? String)?.trimmingCharacters(in: .whitespaces)
         let optionsArg = (args["options"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -124,6 +125,13 @@ extension AgentTools {
             DispatchQueue.main.async { LaunchSettings.loadSkins { listed = $0; done.signal() } }
             return done.wait(timeout: .now() + 20) == .success ? listed : mainSync { LaunchSettings.cachedSkins }
         }()
+        let stored = "stored skins: " + (skins.isEmpty ? "none" : skins.map { s in [s.name, s.device.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ") }.joined(separator: ", "))
+        let ws: Workspace
+        do { ws = try tied(connection).workspace } catch let f as Failure {
+            // No repository here: the skins and profiles are for any launch, and only the repository's own settings need one.
+            guard skinArg == nil, optionsArg == nil else { throw f }
+            return ([stored] + profileLines() + ["repository: none (\(f.message))"]).joined(separator: "\n")
+        }
         var lines: [String] = []
         if skinArg != nil || optionsArg != nil {
             var skin = skinArg ?? ws.skin
@@ -142,8 +150,42 @@ extension AgentTools {
         lines.append("options: \(now.launchOptions.isEmpty ? "none" : now.launchOptions)")
         let effective = mainSync { LaunchSettings.options(for: now) }
         if !effective.isEmpty { lines.append("added to each launch: \(effective.joined(separator: " "))") }
-        lines.append("stored skins: " + (skins.isEmpty ? "none" : skins.map { s in [s.name, s.device.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ") }.joined(separator: ", ")))
-        return lines.joined(separator: "\n")
+        lines.append(stored)
+        return (lines + profileLines()).joined(separator: "\n")
+    }
+
+    /// Saves, removes or answers one launch profile.
+    private func launchProfile(_ given: String, _ args: [String: Any]) throws -> String {
+        let name = given.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard LaunchProfiles.isName(name) else { throw Failure(message: "a profile's name is 1 to 64 of a-z, 0-9 and - (not first)") }
+        guard args["skin"] == nil else { throw Failure(message: "a profile has no skin of its own: put --skin NAME in its options") }
+        let line = args["options"].map { $0 as? String ?? "" }
+        if args["remove"] as? Bool == true {
+            guard line == nil else { throw Failure(message: "give options to save the profile or remove to remove it, not both") }
+            try mapped { try LaunchProfiles.remove(name) }
+            return "removed profile \(name)"
+        }
+        guard let line else { return "profile \(name): \(LaunchSettings.line(try mapped { try LaunchProfiles.words(name) }))" }
+        let (kept, dropped) = LaunchProfiles.sanitized(LaunchSettings.tokens(line))
+        let left = dropped.isEmpty ? nil : "left out (Greenroom sets these itself; launch's fresh is for empty data): \(dropped.joined(separator: ", "))"
+        guard let first = kept.first else { throw Failure(message: ["a profile needs options (remove removes one)", left].compactMap { $0 }.joined(separator: "; ")) }
+        guard first.hasPrefix("-") else { throw Failure(message: "a profile's options are apksim's, as one line (--device tablet --locale de-DE): they cannot start with \(first)") }
+        let replaced = try mapped { try LaunchProfiles.save(name, kept) }
+        return (["saved profile \(name)" + (replaced ? " (replaced the one there was)" : "") + ": launch takes it with profile", "options: \(LaunchSettings.line(kept))"]
+            + (left.map { [$0] } ?? [])).joined(separator: "\n")
+    }
+
+    private func profileLines() -> [String] {
+        do {
+            let known = try LaunchProfiles.all()
+            return known.isEmpty ? ["launch profiles: none"]
+                : ["launch profiles:"] + known.keys.sorted().map { "  \($0): \(LaunchSettings.line(known[$0] ?? []))" }
+        } catch { return ["launch profiles: " + ((error as? LaunchProfiles.Problem)?.message ?? error.localizedDescription)] }
+    }
+
+    /// A problem with the launch profiles, as a tool's failure.
+    func mapped<T>(_ body: () throws -> T) throws -> T {
+        do { return try body() } catch let p as LaunchProfiles.Problem { throw Failure(message: p.message) }
     }
 
     // MARK: build

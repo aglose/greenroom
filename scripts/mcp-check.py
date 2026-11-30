@@ -1006,6 +1006,65 @@ def session_tools(a, b, away, trees, repo2, state_dir, root, recipe, built_apk, 
     t, err = a.call("launch_settings", skin="", options="")
     expect("... and clears them", not err and "skin: none" in t and "options: none" in t, t)
 
+    # Launch profiles: named options for any APK, from any folder.
+    t, err = away.call("launch_settings")
+    expect("launch_settings outside a worktree answers the skins and no profiles", not err and "galaxy-s25" in t and "launch profiles: none" in t and "repository: none" in t, t)
+    t, err = away.call("launch_settings", options="--locale de-DE")
+    expect("... and refuses the repository's options there", err and nowhere in t, t)
+    t, err = away.call("launch", apk=apk, profile="nonesuch")
+    expect("launch refuses a profile there is none of", err and "no launch profile called nonesuch" in t and "none is saved" in t, t)
+    for bad in ("", "Big Screen", "../x", "-x", "a" * 65):
+        t, err = away.call("launch_settings", profile=bad, options="--locale de-DE")
+        expect(f"a profile cannot be called {bad[:12]!r}", err and "a profile's name" in t, t)
+    for line in ("", "--fresh --headless", "phone --locale de-DE"):
+        t, err = away.call("launch_settings", profile="small", options=line)
+        expect(f"a profile cannot be {line!r}", err and "option" in t, t)
+    t, err = away.call("launch_settings", profile="small", options="--device tablet --font-scale 1.3 --setting 'global some name=a b' --fresh --data-slots x")
+    expect("launch_settings saves a profile, leaving out Greenroom's own options and --fresh", not err and "saved profile small:" in t
+           and "options: --device tablet --font-scale 1.3 --setting 'global some name=a b'\n" in t and "--fresh" in t.split("left out")[1] and "--data-slots x" in t, t)
+    t, err = away.call("launch_settings", profile="small", options="--device tablet --font-scale 1.3 --timezone Europe/Berlin")
+    expect("... and says so when it replaces one", not err and "saved profile small (replaced" in t, t)
+    t, err = a.call("launch_settings")
+    expect("the profile is listed in a worktree, whose own settings stay", not err and "  small: --device tablet --font-scale 1.3 --timezone Europe/Berlin" in t and "options: none" in t, t)
+    t, err = a.call("launch_settings", profile="small")
+    expect("... and answered by name", not err and t.startswith("profile small: --device tablet"), t)
+    t, err = away.call("launch", apk=apk, profile="other")
+    expect("an unknown profile's error lists the known ones", err and "the profiles are small" in t, t)
+    t, err = away.call("launch", apk=apk, fresh=True, profile="small", font_scale=1.1)
+    sims, _ = away.call("simulators")
+    mine = next((l for l in sims.split("\n") if t.split(" ")[0] in l.split()), "")
+    expect("launch takes a profile with any APK, and its own arguments win", not err and "| profile small" in t and "--device tablet" in mine
+           and "--timezone Europe/Berlin" in mine and "--font-scale 1.1" in mine and "--font-scale 1.3" not in mine, t + "\n" + sims)
+    away.call("close", sim=t.split(" ")[0])
+    away.call("launch_settings", profile="other", options="--locale de-DE")
+    a.call("launch_settings", options="--locale fr-FR --appearance dark")
+    t, err = a.call("launch", fresh=True, profile="other")
+    sims, _ = a.call("simulators")
+    mine = next((l for l in sims.split("\n") if t.split(" ")[0] in l.split()), "")
+    expect("a worktree's launch has the repository's options, then the profile's over them", not err and "--appearance dark" in mine
+           and "--locale de-DE" in mine and "fr-FR" not in mine, t + "\n" + sims)
+    a.call("close", sim=t.split(" ")[0])
+    a.call("launch_settings", options="")
+    if not sim_of(a, "feat-a")[0]: a.call("launch")
+    t, err = a.call("launch", profile="other")
+    expect("the session's running simulator does not take a profile, and says so", not err and "already running; profile other, device" in t and "| profile" not in t, t)
+    open(state_dir + "/agent-paused-check", "w").write("1")
+    try:
+        answers = {}
+        for what, args in (("list", {}), ("one", {"profile": "other"}), ("save", {"profile": "paused", "options": "--locale de-DE"}), ("remove", {"profile": "other", "remove": True})):
+            answers[what] = away.call("launch_settings", **args)
+        expect("paused: profiles are listed and answered, not saved or removed", not answers["list"][1] and "  other: " in answers["list"][0] and not answers["one"][1]
+               and all(answers[w][1] and "paused" in answers[w][0] for w in ("save", "remove")), str(answers))
+    finally:
+        os.remove(state_dir + "/agent-paused-check")
+    t, err = a.call("launch_settings", remove=True)
+    expect("remove needs a profile", err and "remove needs profile" in t, t)
+    t, err = a.call("launch_settings", profile="small", remove=True)
+    expect("a profile is removed", not err and "removed profile small" in t, t)
+    t, err = a.call("launch_settings", profile="small", remove=True)
+    expect("... once", err and "the profiles are other" in t, t)
+    away.call("launch_settings", profile="other", remove=True)
+
 def history_mode():
     """One worktree of a temporary repository with two commits; the store holds the fixtures' `mixed` base at the first and its
     head at the second (the session's). `changes` base snapshot:FIRST and `history` answer from it; nothing is walked."""

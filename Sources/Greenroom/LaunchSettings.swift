@@ -124,15 +124,31 @@ enum LaunchSettings {
         return words.isEmpty ? nil : words.joined(separator: " ")
     }
 
-    private static func withoutAppearance(_ words: [String]) -> [String] {
+    private static func withoutAppearance(_ words: [String]) -> [String] { without(["--appearance"], words) }
+
+    /// `words` less each of `flags` and its one value.
+    private static func without(_ flags: Set<String>, _ words: [String]) -> [String] {
         var out: [String] = []
         var i = 0
         while i < words.count {
-            if words[i] == "--appearance" { i += 2; continue }
-            if words[i].hasPrefix("--appearance=") { i += 1; continue }
+            if flags.contains(words[i]) { i += 2; continue }
+            if let eq = words[i].firstIndex(of: "="), flags.contains(String(words[i][..<eq])) { i += 1; continue }
             out.append(words[i]); i += 1
         }
         return out
+    }
+
+    /// `base` with `over` after it. The engine takes the last of a repeated option; the ones a launch also names by
+    /// argument (and Greenroom reads back, the device above all) are left out of `base` when `over` has them.
+    static func layered(_ base: [String], _ over: [String]) -> [String] {
+        without(Set(["--device", "--skin", "--appearance", "--locale", "--font-scale"]).intersection(over), base) + over
+    }
+
+    /// Words as one line `tokens` splits into the same words.
+    static func line(_ words: [String]) -> String {
+        words.map { w in
+            w.range(of: "\\A[A-Za-z0-9_@%+=:,./-]+\\z", options: .regularExpression) != nil ? w : "'" + w.replacingOccurrences(of: "'", with: "'\\''") + "'"
+        }.joined(separator: " ")
     }
 
     // MARK: Skins
