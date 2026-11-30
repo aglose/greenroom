@@ -69,6 +69,14 @@ enum DeviceData {
         }
     }
 
+    /// Slots that nothing may remove or start on, though nothing runs on them yet or for a moment (Checkpoints). Also, as
+    /// `package/slot-N`, a folder this app holds the engine's lock on: `inUse` would give that lock up by testing it.
+    private static var held = Set<String>()
+    private static let heldLock = NSLock()
+    static func hold(_ slot: String) { heldLock.lock(); held.insert(slot); heldLock.unlock() }
+    static func drop(_ slot: String) { heldLock.lock(); held.remove(slot); heldLock.unlock() }
+    static func isHeld(_ slot: String) -> Bool { heldLock.lock(); defer { heldLock.unlock() }; return held.contains(slot) }
+
     /// Removes a throwaway slot once no simulator uses it: called when one has ended. Waits a little first, as a
     /// relaunch (same options, same slot) starts its new simulator only after the old one has exited.
     static func release(_ sim: Simulator) {
@@ -76,7 +84,7 @@ enum DeviceData {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
             let engine = Engine.shared
             let used = (engine.simulators + engine.closing).contains { $0.isAlive && DevHooks.value("--data-slots", in: $0.options) == slot }
-            guard !used else { return }
+            guard !used, !isHeld(slot) else { return }
             let root = engine.engineState.appendingPathComponent("cache/data", isDirectory: true)
             DispatchQueue.global(qos: .utility).async { remove(slot, in: root) }
         }
@@ -90,7 +98,7 @@ enum DeviceData {
             for e in (try? fm.contentsOfDirectory(at: pkg, includingPropertiesForKeys: nil)) ?? [] {
                 let name = e.lastPathComponent
                 guard name.hasPrefix(clonePrefix) || name.hasPrefix(freshPrefix), !name.hasSuffix(".device") else { continue }
-                guard !inUse(e) else { continue }
+                guard !inUse(e), !isHeld(String(name.prefix { $0 != "-" })) else { continue }
                 try? fm.removeItem(at: e)
                 try? fm.removeItem(at: pkg.appendingPathComponent(name + ".device"))
             }
@@ -111,6 +119,7 @@ enum DeviceData {
 
     /// Whether a running engine holds the slot folder: each holds a lock on its `.lock` (as the engine's ctl.py tests).
     static func inUse(_ slotFolder: URL) -> Bool {
+        if isHeld(slotFolder.deletingLastPathComponent().lastPathComponent + "/" + slotFolder.lastPathComponent) { return true }
         let fd = open(slotFolder.appendingPathComponent(".lock").path, O_RDWR)
         guard fd >= 0 else { return false }
         defer { close(fd) }

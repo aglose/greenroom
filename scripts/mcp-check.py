@@ -221,6 +221,7 @@ cp "{built_apk}" "$GREENROOM_OUT"
         if "--tools" not in sys.argv:
             session_tools(a, b, away, trees, repo2, state_dir, root, recipe, built_apk, base_apk, key_of, apk, slot, wait, expect, Shim, up)
         more_tools(a, away, trees, state_dir, apk, expect)
+        checkpoints(a, away, trees, state_dir, root, apk, base_apk, slot, wait, expect)
         command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait)
         review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim)
         adoption(repo3, repo4, state_dir, Shim, expect)
@@ -745,7 +746,7 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     sessions, jobs, pull requests and agent activity; and which of them answer while the agent is paused."""
     listed = {t["name"] for t in a.rpc("tools/list")["result"]["tools"]}
     want = {"network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "devtools", "recorder", "replay",
-            "tests", "snapshots", "app", "workspace", "sessions", "session_action", "jobs", "pull_requests", "matrix", "agent_activity", "launch_settings"}
+            "tests", "snapshots", "app", "workspace", "sessions", "session_action", "jobs", "pull_requests", "matrix", "agent_activity", "launch_settings", "checkpoint"}
     expect("tools/list has the tools for the rest of Greenroom", want <= listed, sorted(want - listed))
     t, err = a.call("launch")
     sim = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else None
@@ -905,6 +906,123 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     expect("matrix runs one APK on several combinations and answers their ids", not err and "on 2 simulators" in t and t.count(" running") >= 2, t)
     t, err = a.call("matrix", action="close")
     expect("... and closes them", not err and "closed" in t, t)
+
+def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, expect):
+    """App data saved under a name and launched again: on a copy each time, for that app alone, and never over other data."""
+    store, data = state_dir + "/checkpoints", state_dir + "/engine/cache/data"
+    def folders(sl):
+        return [d for d in glob.glob(f"{data}/*/{sl}-*") if not d.endswith(".device")]
+    def put(folder, name):
+        open(f"{folder}/{name}", "w").write("kept")
+    def has(folder, name):
+        return os.path.exists(f"{folder}/{name}")
+    def sim_in(t):
+        m = re.match(r"(s\d+) ", t)
+        return m.group(1) if m else None
+    def line_of(sim):
+        return next((l for l in a.call("simulators")[0].split("\n") if l.startswith(sim + " ")), "") if sim else ""
+    def folder_of(sim):
+        m = re.search(r"--data-slots (\S+?)[ \]]", line_of(sim))
+        found = folders(m.group(1)) if m else []
+        return found[0] if len(found) == 1 else None
+    expect("checkpoint list: none yet", a.call("checkpoint")[0].startswith("no checkpoints"))
+    t, err = a.call("launch")
+    sim = sim_in(t)
+    own = folders(slot(trees["a"]))
+    expect("the session's simulator runs, on one data folder", not err and sim is not None and len(own) == 1, f"{t} {own}")
+    if sim is None or len(own) != 1:
+        return
+    own = own[0]
+    package = os.path.basename(os.path.dirname(own))
+    put(own, "signed-in-marker")
+    for bad in ("", ".", "../x", "a/b", "a.b", "Signed", "a b", "-a", "a\n", "x" * 33):
+        t, err = a.call("checkpoint", action="save", name=bad, sim=sim)
+        t2, err2 = a.call("launch", data=bad)
+        t3, err3 = a.call("checkpoint", action="delete", name=bad)
+        expect(f"a checkpoint cannot be named {bad!r}", err and err2 and err3 and all("checkpoint's name is" in x for x in (t, t2, t3)), t + "\n" + t2 + "\n" + t3)
+    expect("... and nothing was written, the simulator not restarted", not os.path.exists(store) and line_of(sim) != "")
+    t, err = a.call("checkpoint", action="save", name="signed-in", sim=sim)
+    new = sim_in(t)
+    expect("checkpoint save says it stopped the app, and the simulator's new id", not err and "saved checkpoint signed-in" in t and "stopped" in t and new not in (None, sim), t)
+    kept = f"{store}/{package}/signed-in"
+    expect("... it is in the state folder, whole", has(kept + "/data", "signed-in-marker") and has(kept, "checkpoint.json") and os.listdir(f"{store}/{package}") == ["signed-in"], str(glob.glob(store + "/**", recursive=True))[:400])
+    expect("... readable by the user alone", all(oct(os.stat(p).st_mode & 0o777) == m for p, m in ((store, "0o700"), (f"{store}/{package}", "0o700"), (kept, "0o700"), (kept + "/checkpoint.json", "0o600"))))
+    expect("... and the session's simulator is on its own data again", has(own, "signed-in-marker") and folders(slot(trees["a"])) == [own] and "(session feat-a)" in line_of(new), line_of(new))
+    put(own, "later-marker")
+    t, err = a.call("checkpoint", action="save", name="signed-in", sim=new)
+    expect("a name that is taken is refused, the simulator not stopped", err and "overwrite" in t and line_of(new) != "", t)
+    t, err = a.call("checkpoint", action="save", name="signed-in", sim=new, overwrite=True)
+    sim = sim_in(t)
+    expect("... and replaced with overwrite", not err and has(kept + "/data", "later-marker") and os.listdir(f"{store}/{package}") == ["signed-in"], t)
+    t, err = a.call("checkpoint", action="list")
+    expect("checkpoint list says whose it is", not err and t.startswith(f"signed-in | {package} | ") and "saved" in t, t)
+    # Launched: beside the session's simulator, on a copy.
+    t, err = a.call("launch", data="signed-in")
+    beside = sim_in(t)
+    copy = folder_of(beside)
+    expect("launch with data runs beside the session's simulator", not err and "throwaway copy" in t and "(session feat-a)" in line_of(beside) and line_of(sim) != "" and beside != sim, t + "\n" + line_of(beside))
+    expect("... on a copy of the checkpoint, in a throwaway slot", copy is not None and os.path.basename(copy).startswith("gc") and has(copy, "signed-in-marker"), str(copy))
+    if copy is None:
+        return
+    put(copy, "changed-in-copy")
+    t, err = a.call("devtools", sim=beside, action="debugger_on")
+    again = sim_in(t)
+    expect("... which a restart keeps, the session's still", not err and folder_of(again) == copy and has(copy, "changed-in-copy") and has(copy, "signed-in-marker") and "(session feat-a)" in line_of(again), t + "\n" + line_of(again))
+    expect("... and neither the checkpoint nor the session's data has what it wrote", not has(kept + "/data", "changed-in-copy") and not has(own, "changed-in-copy"))
+    second = f"{root}/second copy [1].apk"   # a name some tools read as a pattern, with a file it would match
+    shutil.copy(apk, second)
+    open(f"{root}/second copy 1.apk", "w").write("not an APK")
+    t, err = away.call("launch", apk=second, data="signed-in")
+    other = sim_in(t)
+    copy2 = folder_of(other)
+    expect("another copy of the APK, from no worktree, starts on it too", not err and copy2 not in (None, copy) and has(copy2, "signed-in-marker") and "(session" not in line_of(other), t + "\n" + line_of(other))
+    t, err = away.call("launch", apk=other_signer, data="signed-in")
+    expect("an APK of the same package with another signature does not get the data", err and "signature" in t, t)
+    for extra in ({"fresh": True}, {"options": "--fresh"}):
+        t, err = a.call("launch", data="signed-in", **extra)
+        expect(f"data with {extra} is refused", err and "do not go together" in t, t)
+    t, err = a.call("launch", data="nonesuch")
+    expect("an unknown name is refused, with the ones there are", err and package in t and "signed-in" in t, t)
+    t, err = a.call("launch", fresh=True)
+    empty = folder_of(sim_in(t))
+    expect("a fresh launch afterwards is empty", not err and empty is not None and not has(empty, "signed-in-marker"), t)
+    a.call("close", sim=sim_in(t))
+    # One whose record cannot be read is not replaced unasked, goes to no APK, and can be deleted.
+    os.makedirs(f"{store}/{package}/broken/data")
+    t, err = a.call("checkpoint", action="save", name="broken", sim=sim)
+    t2, err2 = a.call("launch", data="broken")
+    t3, err3 = a.call("checkpoint", action="delete", name="broken")
+    expect("a checkpoint with no readable record is kept, not launched, and can be deleted", err and "overwrite" in t and err2 and "signature" in t2 and not err3 and not os.path.exists(f"{store}/{package}/broken"), t + "\n" + t2 + "\n" + t3)
+    os.utime(second)
+    t, err = away.call("checkpoint", action="save", name="replaced", sim=other)
+    expect("a simulator whose APK file was replaced since is not saved", err and "has changed since" in t and line_of(other) != "", t)
+    # Saved from a simulator launched fresh: its data is saved, and still there when it has started again.
+    t, err = away.call("launch", apk=apk, fresh=True)
+    fresh = sim_in(t)
+    put(folder_of(fresh), "fresh-marker")
+    t, err = away.call("checkpoint", action="save", name="from-fresh", sim=fresh)
+    again_fresh = sim_in(t)
+    expect("a simulator launched fresh can be saved, and keeps its data", not err and has(f"{store}/{package}/from-fresh/data", "fresh-marker") and has(folder_of(again_fresh) or "/nowhere", "fresh-marker"), t + "\n" + line_of(again_fresh))
+    open(state_dir + "/agent-paused-check", "w").write("1")
+    try:
+        expect("paused: checkpoint list answers", not a.call("checkpoint", action="list")[1])
+        refused = [a.call("checkpoint", action="delete", name="signed-in"), a.call("checkpoint", action="save", name="p", sim=sim), a.call("launch", data="signed-in")]
+        expect("paused: save, delete and a launch are refused", all(err and "paused" in t for t, err in refused), str(refused))
+    finally:
+        os.remove(state_dir + "/agent-paused-check")
+    t, err = a.call("checkpoint", action="delete", name="signed-in", package="com.example.other")
+    expect("delete of another app's checkpoint finds none", err and os.path.isdir(kept), t)
+    t, err = a.call("checkpoint", action="delete", name="signed-in")
+    expect("checkpoint delete removes it, and not the copy that runs", not err and not os.path.exists(kept) and has(copy, "signed-in-marker") and line_of(again) != "", t)
+    t, err = a.call("launch", data="signed-in")
+    expect("... which can then not be launched", err and "from-fresh" in t, t)
+    t, err = a.call("checkpoint", action="delete", name="from-fresh")
+    t2, err2 = a.call("launch", data="from-fresh")
+    expect("the last one deleted, the app has none", not err and err2 and "it has none" in t2 and os.listdir(store) == [], t + "\n" + t2)
+    for s in (again, other, again_fresh):
+        a.call("close", sim=s or "none")
+    expect("a copy goes when its simulator is closed", wait(lambda: not any(p and os.path.exists(p) for p in (copy, copy2)), 40), str(glob.glob(data + "/*/gc*")))
+    expect("... the session's data does not", has(own, "signed-in-marker"))
 
 def mp4_has_video(path):
     """A video track: a `hdlr` box whose handler type is `vide`, inside a file with a `moov`."""

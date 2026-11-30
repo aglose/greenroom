@@ -206,8 +206,9 @@ The answers are built to be cheap to read:
 
 | Tool | |
 | --- | --- |
-| `launch` | start an APK: `apk` (a path, or `sample` for the sample app that comes with Greenroom; left out inside a worktree of a repository added to Greenroom: see below), and optionally `device`, `appearance`, `locale`, `font_scale`, `fresh`, `skin` (a stored device skin), `profile` (a launch profile saved with `launch_settings`) and `options` (further apksim options as one line; Greenroom's own `--headless`, `--window`, `--control`, `--data-slots` are left out). In a worktree the repository's own skin and options come first, then the profile's, then the call's own. The session's simulator that is already running is selected as it is: nothing is applied |
+| `launch` | start an APK: `apk` (a path, or `sample` for the sample app that comes with Greenroom; left out inside a worktree of a repository added to Greenroom: see below), and optionally `device`, `appearance`, `locale`, `font_scale`, `fresh`, `data` (start on a checkpoint's app data: see Checkpoints below), `skin` (a stored device skin), `profile` (a launch profile saved with `launch_settings`) and `options` (further apksim options as one line; Greenroom's own `--headless`, `--window`, `--control`, `--data-slots` are left out). In a worktree the repository's own skin and options come first, then the profile's, then the call's own. The session's simulator that is already running is selected as it is: nothing is applied |
 | `simulators`, `close` | what is running; stop one |
+| `checkpoint` | app data kept under a name, to start later launches from: `save` (`name`, `sim`, `overwrite`), `list`, `delete` (`name`, `package`); see Checkpoints below |
 | `tap` | by `ref`, by `text`, or at `x`,`y` |
 | `type` | `text`, into the field named by `ref` or `tap_text`; `enter` |
 | `key`, `back`, `swipe`, `open_url` | keys, Back, a swipe by `direction` or coordinates, a deep link |
@@ -279,11 +280,35 @@ The answers are built to be cheap to read:
 | `agent_activity` | the Agent popover's log: the newest calls, the client, whether agents are paused and which repositories record them |
 
 Tools that both read and change (`app`, `workspace`, `launch_settings`, `jobs`, `pull_requests`, `network_rule`,
-`recorder`, `devtools`, `snapshots`, `tests`, `clipboard`, `background`) answer while the agent is paused when the call
+`checkpoint`, `recorder`, `devtools`, `snapshots`, `tests`, `clipboard`, `background`) answer while the agent is paused when the call
 only reads (no `setting`, no `skin`, `options` or `remove`, a `list` or `status` action), and refuse otherwise.
 
 With several simulators running, each tool takes `sim` (`s1`, `s2`...). A second `launch` puts its simulator
 beside the first, so the same build can be driven on a phone and a tablet at once.
+
+### Checkpoints: sign in once
+
+`checkpoint` with `action: save` keeps a simulator's app data (its files and databases, the keystore the engine keeps
+there, /sdcard and the settings values) under a name, and `launch` with `data: NAME` starts on it, as often as you
+like and with any build of the same package: sign in once, save, then launch the base and the change both signed in.
+
+- **Saving stops the app.** A copy made while the app writes can be half of something, so Greenroom quits the
+  simulator, copies the data and starts it again on the same data (never emptied, also when it was launched fresh).
+  The answer says so and starts with the simulator's new id; the app is on its first screen again. What an app keeps
+  only in memory is not in a checkpoint, as it is not after a restart.
+- **A launch runs on a throwaway copy** of the checkpoint, dropped when its simulator is closed; `devtools` restarts
+  keep it. The checkpoint, the session's data and the device's are never written. In a worktree it runs beside the
+  session's simulator. `data` with `fresh` is an error. If the saved simulator had `--biometrics`, so has the launch.
+- **One app's.** A checkpoint belongs to a package. A name that package does not have is an error that lists those it
+  has. An APK file that changed since the simulator started from it is not saved (launch it again first), nor is a
+  simulator that records its traffic (`devtools` `har_stop` first). An APK with another signature than the one it was saved from is refused, as a device refuses to install it
+  over the app. Greenroom compares the certificates of the v2 or v3 signature, and does not verify the signature
+  itself; for an APK signed only the old way (v1), or not at all, it cannot tell who signed it: such an APK gets the
+  data of a checkpoint saved from another such one, and of no other.
+- A name is lower-case letters, digits, `-` and `_`. One that is taken is replaced only with `overwrite`. An app has at
+  most 10 checkpoints and Greenroom at most 40; nothing but `delete` removes one.
+- The owner's kept sign-in ("Sign In Once") is never saved from or written to. A session whose data was started from
+  one is signed in, and a checkpoint of that session is too.
 
 To check a change against the build before it: `launch` both APKs, do the same steps on each, and `compare`.
 `s1 vs s2: SAME | same content, identical pixels` means the change did nothing visible on that screen; otherwise
@@ -323,6 +348,8 @@ Older shims send neither header and everything works as before.
   launch: see the README's "App data per device"), beside the session's.
 - `launch` with **`fresh: true`** inside a session never touches the session's data: the build starts beside the
   session's simulator on a separate, empty data slot, and the answer says so.
+- `launch` with **`data: NAME`** does not touch the session's data either: it starts beside the session's simulator, on
+  a copy of that checkpoint.
 - `simulators` lists each simulator with its session's branch: `(session feat-login)`.
 
 The headers are hints from a local program that already holds the token. They select a row and grant nothing: no

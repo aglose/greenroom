@@ -82,6 +82,9 @@ session's simulator), do the same steps on each with `sim`, then **`compare`**: 
 the other, `>` moved, with the share of pixels that differ. `s1 vs s2: SAME` means the change did nothing visible on
 that screen. `set` changes appearance, locale, font scale, rotation and more on either.
 
+When the app needs a sign-in or set-up, do it once: **`checkpoint`** `save` keeps that simulator's app data under a name
+(it restarts the app; the simulator has a new id), and `launch` with `data: NAME` starts either build on a copy of it.
+
 ## Debugging what you see
 
 When something looks wrong, look before you guess:

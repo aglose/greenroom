@@ -194,6 +194,12 @@ push or fetch is said in the row's detail and never stops a walk.
 ran (as a phone would keep it, one copy per device kind), your scripts, and logs. The recent-APKs list is in the
 app's preferences. Deleting that folder removes all of it.
 
+An agent can save the data of an app it runs as a **checkpoint** (`checkpoints/<package>/<name>` there, readable only
+by your user) and start later simulators on a copy of it. A checkpoint is that app's data as it was: if the app was
+signed in, so is the checkpoint. It stays until an agent deletes it or you delete its folder; forgetting a kept sign-in
+does not remove it. It is never made from the kept
+sign-in itself, though a session that was started signed in from one is saved signed in. It goes nowhere.
+
 Variables you add in Settings (sign-ins for your scripts) are in your login Keychain, under
 `<bundle id>.variables`, never in a file of Greenroom's; which scripts agents may run is there too, under
 `<bundle id>.scripts`. Keychain Access shows and deletes them. Their values go only into the environment of the

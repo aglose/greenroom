@@ -1,0 +1,365 @@
+import Compression
+import Foundation
+
+/// App data an agent saved under a name (`checkpoint save`), to start later simulators on (`launch` with `data`): sign
+/// in once, then launch that state again and again, also with another build of the app.
+///
+/// - Kept in `checkpoints/<package>/<name>` of Greenroom's state folder (only the user can read it): `data` is the app's
+///   data slot, `device` what the engine keeps of the device beside it (/sdcard, Settings values), and `checkpoint.json`
+///   who it is of. Never swept; `limit` and `limitPerApp` bound them, and nothing but `delete` removes one.
+/// - It is copied with its simulator stopped, under the engine's own lock on the slot, into a hidden folder that is then
+///   renamed: a checkpoint is whole or not there.
+/// - A launch runs on a clone of it, in a throwaway slot (DeviceData.clonePrefix). The checkpoint, the session's slot and
+///   the device's are never written.
+/// - The owner's kept sign-ins (SignIns: `gsi…`, and `gsn…` while one is made) are never saved from. A session's data that
+///   was started from one is the session's, and is saved as any other.
+enum Checkpoints {
+    struct Record: Codable {
+        var name: String
+        var package: String
+        var date: Date
+        /// The file name of the APK it was saved from.
+        var apk: String
+        /// Who signed that APK (APKIdentity.signers; none when it cannot tell).
+        var signers: [String]
+        /// The simulator's `--biometrics` value: data kept behind biometrics opens only with it.
+        var biometrics: String?
+    }
+    struct Problem: Error { let message: String; init(_ m: String) { message = m } }
+
+    static let limitPerApp = 10, limit = 40
+    static var root: URL { Engine.shared.state.appendingPathComponent("checkpoints", isDirectory: true) }
+    private static var slots: URL { Engine.shared.engineState.appendingPathComponent("cache/data", isDirectory: true) }
+    /// One change of the store (or copy out of it) at a time.
+    private static let lock = NSLock()
+
+    /// A name is a folder's name and nothing else: no dots or slashes, and lower case, as the disk may not tell cases apart.
+    static func valid(_ name: String) -> Bool { matches(name, "\\A[a-z0-9][a-z0-9_-]{0,31}\\z") }
+    static let nameRule = "a checkpoint's name is lower-case letters, digits, - and _, at most 32, and starts with a letter or digit"
+
+    private static func matches(_ s: String, _ pattern: String) -> Bool { s.range(of: pattern, options: .regularExpression) != nil }
+    private static func validPackage(_ s: String) -> Bool { matches(s, "\\A[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)*\\z") && s.count <= 255 }
+    private static func folder(_ name: String, _ package: String) -> URL {
+        root.appendingPathComponent(package, isDirectory: true).appendingPathComponent(name, isDirectory: true)
+    }
+    /// A real folder: not a link to one.
+    private static func isFolder(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType == .typeDirectory
+    }
+
+    // MARK: Listing
+
+    static func list(package: String? = nil) -> [Record] {
+        let fm = FileManager.default
+        let packages = (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
+        return packages.filter { validPackage($0) && (package == nil || $0 == package) }.sorted().flatMap { p in
+            ((try? fm.contentsOfDirectory(atPath: root.appendingPathComponent(p).path)) ?? []).sorted().compactMap { read($0, p) }
+        }
+    }
+
+    private static func read(_ name: String, _ package: String) -> Record? {
+        let at = folder(name, package)
+        guard valid(name), isFolder(at) else { return nil }
+        if let d = try? Data(contentsOf: at.appendingPathComponent("checkpoint.json")), var r = try? JSONDecoder().decode(Record.self, from: d) {
+            (r.name, r.package) = (name, package)   // where it is says what it is
+            return r
+        }
+        // It can be listed and deleted, and is launched with no APK.
+        return Record(name: name, package: package, date: (try? at.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date(), apk: "an unknown APK", signers: ["?"])
+    }
+
+    static func bytes(_ r: Record) -> Int {
+        let e = FileManager.default.enumerator(at: folder(r.name, r.package), includingPropertiesForKeys: [.fileSizeKey])
+        return (e?.allObjects as? [URL] ?? []).reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    }
+
+    // MARK: Saving
+
+    /// The data folder a simulator holds, from the line its engine logs as it takes it (`[apksim] data slot PATH pid N`,
+    /// before any of the app's code runs): the app's package and the slot with its instance (`gdphone-0`). The line comes a
+    /// moment after the control port's, so it is waited for (blocking).
+    static func held(by sim: Simulator) -> (package: String, slot: String)? {
+        let end = Date().addingTimeInterval(20)
+        while true {
+            if let at = logged(by: sim) { return at }
+            guard Date() < end, sim.isProcessRunning else { return nil }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
+
+    private static func logged(by sim: Simulator) -> (package: String, slot: String)? {
+        guard let want = DevHooks.value("--data-slots", in: sim.options), let h = try? FileHandle(forReadingFrom: sim.log) else { return nil }
+        defer { try? h.close() }
+        let text = String(decoding: (try? h.read(upToCount: 4 << 20)) ?? Data(), as: UTF8.self)
+        guard let r = text.range(of: "(?m)^\\[apksim\\] data slot .+ pid \\d+$", options: .regularExpression),
+              let end = text[r].range(of: " pid ", options: .backwards) else { return nil }
+        let path = URL(fileURLWithPath: String(text[r][..<end.lowerBound].dropFirst("[apksim] data slot ".count)))
+        let package = path.deletingLastPathComponent().lastPathComponent, slot = path.lastPathComponent
+        guard validPackage(package), matches(slot, "\\A" + NSRegularExpression.escapedPattern(for: want) + "-[0-9]+\\z") else { return nil }
+        return (package, slot)
+    }
+
+    /// What saving `sim` as `name` would write, checked before its app is stopped.
+    static func plan(_ name: String, of sim: Simulator, overwrite: Bool) throws -> (record: Record, slot: String) {
+        guard valid(name) else { throw Problem(nameRule) }
+        guard let at = held(by: sim) else { throw Problem("which data this simulator runs on is not known: launch the APK again and save that one") }
+        guard !["gsi", "gsn"].contains(where: at.slot.hasPrefix) else { throw Problem("this simulator runs on the owner's kept sign-in, which is never saved as a checkpoint") }
+        guard APKIdentity.package(of: sim.apk) == at.package else { throw Problem("\(sim.apk.lastPathComponent) is not the APK this simulator was started from any more: launch it again and save that one") }
+        guard let file = (try? FileManager.default.attributesOfItem(atPath: sim.apk.path))?[.modificationDate] as? Date,
+              let start = (try? FileManager.default.attributesOfItem(atPath: sim.log.path))?[.creationDate] as? Date, file <= start else {
+            throw Problem("\(sim.apk.lastPathComponent) has changed since this simulator was started from it: launch it again and save that one")
+        }
+        guard let signers = APKIdentity.signers(of: sim.apk) else { throw Problem("the signature of \(sim.apk.lastPathComponent) could not be read") }
+        if DevHooks.har(of: sim)?.mode == "record" { throw Problem("this simulator records its traffic, which restarting it would begin anew: devtools har_stop first") }
+        try room(for: name, at.package, overwrite: overwrite)
+        return (Record(name: name, package: at.package, date: Date(), apk: sim.apk.lastPathComponent, signers: signers,
+                       biometrics: DevHooks.value("--biometrics", in: sim.options)), at.slot)
+    }
+
+    private static func room(for name: String, _ package: String, overwrite: Bool) throws {
+        let all = list(), mine = all.filter { $0.package == package }
+        if mine.contains(where: { $0.name == name }) {
+            if !overwrite { throw Problem("\(package) has a checkpoint \(name) already: save under another name, or with overwrite to replace it") }
+        } else if mine.count >= limitPerApp {
+            throw Problem("\(package) has \(limitPerApp) checkpoints, the most an app may have: delete or overwrite one (\(names(mine)))")
+        } else if all.count >= limit {
+            throw Problem("there are \(limit) checkpoints, the most Greenroom keeps: delete one (checkpoint list)")
+        }
+    }
+
+    static func names(_ records: [Record]) -> String { records.map(\.name).joined(separator: ", ") }
+
+    /// Copies the slot into the store. Blocking, with the simulator that held the slot already told to quit.
+    static func save(_ plan: (record: Record, slot: String), overwrite: Bool) throws {
+        let fm = FileManager.default, r = plan.record
+        let from = slots.appendingPathComponent(r.package, isDirectory: true).appendingPathComponent(plan.slot, isDirectory: true)
+        guard isFolder(from) else { throw Problem("the app's data is not there") }
+        // The JVM can hold the slot for a moment after its launcher has exited (SlotClone.waitUntilFree): the copy is made
+        // holding the engine's lock, so nothing writes meanwhile.
+        DeviceData.hold(r.package + "/" + plan.slot)
+        defer { DeviceData.drop(r.package + "/" + plan.slot) }
+        let fd = open(from.appendingPathComponent(".lock").path, O_RDWR | O_CREAT, 0o644)
+        guard fd >= 0 else { throw Problem("the app's data could not be locked") }
+        defer { close(fd) }
+        let end = Date().addingTimeInterval(20)
+        while lockf(fd, F_TLOCK, 0) != 0 {
+            guard Date() < end else { throw Problem("another simulator is using the app's data") }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        lock.lock(); defer { lock.unlock() }
+        try room(for: r.name, r.package, overwrite: overwrite)
+        let package = root.appendingPathComponent(r.package, isDirectory: true)
+        for d in [root, package] {
+            try fm.createDirectory(at: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: d.path)
+        }
+        // What a save that was cut short left.
+        for left in (try? fm.contentsOfDirectory(atPath: package.path)) ?? [] where left.hasPrefix(".new-") {
+            try? fm.removeItem(at: package.appendingPathComponent(left))
+        }
+        let new = package.appendingPathComponent(".new-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: new, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: new) }   // the half-made one, or the one it replaced
+        try copy(from, new.appendingPathComponent("data"))
+        let device = from.deletingLastPathComponent().appendingPathComponent(plan.slot + ".device", isDirectory: true)
+        if isFolder(device) { try copy(device, new.appendingPathComponent("device")) }
+        let json = new.appendingPathComponent("checkpoint.json")
+        try JSONEncoder().encode(r).write(to: json)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: json.path)
+        let final = folder(r.name, r.package)
+        if rename(new.path, final.path) == 0 { return }
+        // There is one by that name: the two change places at once, and the old one goes.
+        guard renamex_np(new.path, final.path, UInt32(RENAME_SWAP)) == 0 else { throw Problem("the checkpoint could not be put in its place: \(String(cString: strerror(errno)))") }
+    }
+
+    /// An APFS clone shares the blocks; anywhere else a plain copy does the job. A link is never followed.
+    private static func copy(_ from: URL, _ to: URL) throws {
+        if clonefile(from.path, to.path, UInt32(CLONE_NOFOLLOW)) != 0 {
+            do { try FileManager.default.copyItem(at: from, to: to) } catch { throw Problem("the data could not be copied: \(error.localizedDescription)") }
+        }
+    }
+
+    // MARK: Restoring
+
+    /// A throwaway slot with the data of checkpoint `name` of `apk`'s app, held against the sweep until `DeviceData.drop`.
+    static func restore(_ name: String, for apk: URL) throws -> (record: Record, slot: String) {
+        guard valid(name) else { throw Problem(nameRule) }
+        guard let package = APKIdentity.package(of: apk), validPackage(package) else { throw Problem("the package of \(apk.lastPathComponent) could not be read") }
+        lock.lock(); defer { lock.unlock() }
+        guard let r = read(name, package), isFolder(folder(name, package).appendingPathComponent("data")) else {
+            let mine = list(package: package)
+            throw Problem("no checkpoint \(name) of \(package): " + (mine.isEmpty ? "it has none (checkpoint save makes one)" : "it has \(names(mine))"))
+        }
+        guard let signers = APKIdentity.signers(of: apk) else { throw Problem("the signature of \(apk.lastPathComponent) could not be read") }
+        guard signers == r.signers else {
+            throw Problem("checkpoint \(name) is of a \(package) with another signature than \(apk.lastPathComponent): its data is not given to an APK of another signer, as on a device")
+        }
+        let slot = SlotClone.freshName(prefix: DeviceData.clonePrefix)
+        DeviceData.hold(slot)
+        do {
+            let at = slots.appendingPathComponent(package, isDirectory: true)
+            try FileManager.default.createDirectory(at: at, withIntermediateDirectories: true)
+            for (part, suffix) in [("data", "-0"), ("device", "-0.device")] {
+                let from = folder(name, package).appendingPathComponent(part, isDirectory: true)
+                if isFolder(from) { try copy(from, at.appendingPathComponent(slot + suffix)) }
+            }
+        } catch {
+            SlotClone.remove(slot, in: slots)
+            DeviceData.drop(slot)
+            throw error
+        }
+        return (r, slot)
+    }
+
+    /// The clone of a launch that did not happen.
+    static func discard(_ slot: String) {
+        SlotClone.remove(slot, in: slots)
+        DeviceData.drop(slot)
+    }
+
+    // MARK: Deleting
+
+    static func delete(_ name: String, package: String?) throws -> Record {
+        guard valid(name) else { throw Problem(nameRule) }
+        lock.lock(); defer { lock.unlock() }
+        let found = list(package: package).filter { $0.name == name }
+        guard let r = found.first else { throw Problem("no checkpoint \(name)" + (package.map { " of \($0)" } ?? "") + ": call checkpoint list") }
+        guard found.count == 1 else { throw Problem("\(found.count) apps have a checkpoint \(name): say which with package (\(found.map(\.package).joined(separator: ", ")))") }
+        // Out of the list at once, then gone.
+        let gone = root.appendingPathComponent(r.package, isDirectory: true).appendingPathComponent(".new-" + UUID().uuidString, isDirectory: true)
+        guard rename(folder(name, r.package).path, gone.path) == 0 else { throw Problem("checkpoint \(name) could not be deleted: \(String(cString: strerror(errno)))") }
+        try? FileManager.default.removeItem(at: gone)
+        rmdir(root.appendingPathComponent(r.package).path)   // when it was the app's last
+        return r
+    }
+}
+
+/// What an APK says it is: its package and who signed it, from the file itself. Read so one app's saved data goes to that
+/// app alone (Checkpoints). Every offset comes from the file, so every read is checked.
+enum APKIdentity {
+    /// Little-endian reads that answer nil outside the bytes.
+    private struct Bytes {
+        let d: [UInt8]
+        func u16(_ i: Int) -> Int? { i >= 0 && i + 2 <= d.count ? Int(d[i]) | Int(d[i + 1]) << 8 : nil }
+        func u32(_ i: Int) -> Int? { u16(i).flatMap { lo in u16(i + 2).map { lo | $0 << 16 } } }
+        /// The bytes a length before them counts, and where they end.
+        func block(_ i: Int, end: Int) -> Range<Int>? {
+            guard let n = u32(i), i + 4 + n <= end else { return nil }
+            return i + 4 ..< i + 4 + n
+        }
+    }
+
+    /// The file's bytes at an offset, or nil when it does not have them.
+    private final class File {
+        let h: FileHandle, size: Int
+        init?(_ url: URL) {
+            guard let h = try? FileHandle(forReadingFrom: url), let n = try? h.seekToEnd() else { return nil }
+            (self.h, size) = (h, Int(n))
+        }
+        deinit { try? h.close() }
+        func read(_ from: Int, _ n: Int) -> Bytes? {
+            guard n > 0, from >= 0, from + n <= size, (try? h.seek(toOffset: UInt64(from))) != nil, let d = try? h.read(upToCount: n), d.count == n else { return nil }
+            return Bytes(d: [UInt8](d))
+        }
+        /// Where the zip's central directory is, from the record at the file's end.
+        func directory() -> (at: Int, size: Int)? {
+            let tail = min(size, 22 + 65_535)
+            guard let t = read(size - tail, tail),
+                  let end = stride(from: tail - 22, through: 0, by: -1).first(where: { t.u32($0) == 0x0605_4b50 && t.u16($0 + 20) == tail - $0 - 22 }),
+                  let n = t.u32(end + 12), let at = t.u32(end + 16) else { return nil }
+            return (at, n)
+        }
+    }
+
+    /// The package the APK's manifest names (a zip entry of binary XML).
+    static func package(of apk: URL) -> String? {
+        guard let f = File(apk), let (at, n) = f.directory(), n <= 64 << 20, let dir = f.read(at, n) else { return nil }
+        let wanted = Array("AndroidManifest.xml".utf8)
+        var pos = 0
+        while dir.u32(pos) == 0x0201_4b50, let method = dir.u16(pos + 10), let packed = dir.u32(pos + 20), let full = dir.u32(pos + 24),
+              let name = dir.u16(pos + 28), let extra = dir.u16(pos + 30), let comment = dir.u16(pos + 32), let local = dir.u32(pos + 42), pos + 46 + name <= n {
+            if name == wanted.count, dir.d[pos + 46 ..< pos + 46 + name].elementsEqual(wanted) {
+                guard packed <= 8 << 20, full > 0, full <= 16 << 20, let head = f.read(local, 30), let a = head.u16(26), let b = head.u16(28),
+                      let raw = f.read(local + 30 + a + b, packed) else { return nil }
+                if method == 0 { return package(manifest: raw.d) }
+                guard method == 8 else { return nil }
+                var out = [UInt8](repeating: 0, count: full)   // never more than it says it is
+                let got = compression_decode_buffer(&out, full, raw.d, packed, nil, COMPRESSION_ZLIB)
+                return got == full ? package(manifest: out) : nil
+            }
+            pos += 46 + name + extra + comment
+        }
+        return nil
+    }
+
+    static func package(manifest: [UInt8]) -> String? {
+        let b = Bytes(d: manifest)
+        guard b.u16(0) == 0x0003 else { return nil }
+        var pos = 8, pool: Int?
+        func string(_ i: Int) -> String? {
+            guard let pool, let count = b.u32(pool + 8), i >= 0, i < count, let flags = b.u32(pool + 16), let start = b.u32(pool + 20),
+                  let header = b.u16(pool + 2), let offset = b.u32(pool + header + 4 * i) else { return nil }
+            var at = pool + start + offset
+            if flags & 0x100 != 0 {   // UTF-8: its length in characters, then in bytes, each in one byte or two
+                var n = 0
+                for _ in 0..<2 {
+                    guard at + 1 < b.d.count else { return nil }
+                    n = Int(b.d[at])
+                    if n & 0x80 != 0 { n = (n & 0x7f) << 8 | Int(b.d[at + 1]); at += 1 }
+                    at += 1
+                }
+                guard at + n <= b.d.count else { return nil }
+                return String(decoding: b.d[at ..< at + n], as: UTF8.self)
+            }
+            guard var n = b.u16(at) else { return nil }
+            at += 2
+            if n & 0x8000 != 0 { guard let low = b.u16(at) else { return nil }; n = (n & 0x7fff) << 16 | low; at += 2 }
+            guard at + 2 * n <= b.d.count else { return nil }
+            return String(decoding: (0..<n).compactMap { b.u16(at + 2 * $0).map(UInt16.init) }, as: UTF16.self)
+        }
+        while let type = b.u16(pos), let header = b.u16(pos + 2), let size = b.u32(pos + 4), size >= 8, pos + size <= manifest.count {
+            if type == 0x0001, pool == nil { pool = pos }
+            if type == 0x0102 {   // the first element: <manifest package="…">
+                let e = pos + header
+                guard let name = b.u32(e + 4), string(name) == "manifest", let first = b.u16(e + 8), let step = b.u16(e + 10), step >= 20, let count = b.u16(e + 12) else { return nil }
+                for i in 0..<count {
+                    let a = e + first + i * step
+                    guard let ns = b.u32(a), let key = b.u32(a + 4), let raw = b.u32(a + 8), let value = b.u32(a + 16) else { return nil }
+                    if ns == 0xffff_ffff, string(key) == "package" { return string(raw == 0xffff_ffff ? value : raw) }
+                }
+                return nil
+            }
+            pos += size
+        }
+        return nil
+    }
+
+    /// The SHA-256 of each signer's certificate, sorted: from the APK Signing Block (v3.1, else v3, else v2). Empty when
+    /// there is no such block (unsigned, or the old JAR signature alone): then nothing can be told. nil when there is one
+    /// that cannot be read. The signature itself is not verified, and a rotated key is another signer.
+    static func signers(of apk: URL) -> [String]? {
+        // The signing block ends where the zip's central directory starts.
+        guard let f = File(apk), let directory = f.directory()?.at else { return nil }
+        guard directory >= 32, let foot = f.read(directory - 24, 24), foot.d[8...].elementsEqual("APK Sig Block 42".utf8) else { return [] }
+        guard let n = foot.u32(0), foot.u32(4) == 0, n >= 24, n <= 16 << 20, n + 8 <= directory, let block = f.read(directory - n, n - 24) else { return nil }
+        var found: [Int: Range<Int>] = [:], pos = 0
+        while let length = block.u32(pos), block.u32(pos + 4) == 0, length >= 4, pos + 8 + length <= block.d.count, let id = block.u32(pos + 8) {
+            found[id] = pos + 12 ..< pos + 8 + length
+            pos += 8 + length
+        }
+        for id in [0x1b93_ad61, 0xf053_68c0, 0x7109_871a] {
+            guard let value = found[id], let all = block.block(value.lowerBound, end: value.upperBound) else { continue }
+            var certs: [String] = [], at = all.lowerBound
+            while let signer = block.block(at, end: all.upperBound) {
+                at = signer.upperBound
+                guard let signed = block.block(signer.lowerBound, end: signer.upperBound), let digests = block.block(signed.lowerBound, end: signed.upperBound),
+                      let list = block.block(digests.upperBound, end: signed.upperBound), let cert = block.block(list.lowerBound, end: list.upperBound) else { return nil }
+                // A v3 signer covers a range of API levels; the engine runs every app as 36.
+                if id != 0x7109_871a, let low = block.u32(list.upperBound), let high = block.u32(list.upperBound + 4), !(low <= 36 && 36 <= high) { continue }
+                certs.append(MapJSON.sha256(Data(block.d[cert])))
+            }
+            if !certs.isEmpty { return certs.sorted() }
+        }
+        return nil
+    }
+}
