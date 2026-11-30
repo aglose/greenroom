@@ -11,7 +11,12 @@ struct Workspace: Codable, Equatable {
     var module: String?
     var variant: String = "debug"
     /// What a change is compared with by default.
-    var baseRef: String = "origin/main"
+    var baseRef: String = Workspace.usualBase
+    /// The base until a repository's own is known (`Git.defaultBase`).
+    static let usualBase = "origin/main"
+    /// Where the base is looked for, in order: the ref itself, then the local branch a remote's one is named after
+    /// (a repository with no remote yet, or one whose branch was not fetched).
+    var baseRefs: [String] { [baseRef] + (baseRef.hasPrefix("origin/") ? [String(baseRef.dropFirst(7))] : []) }
     /// "local", "ci", "remote": see Builds (W2).
     var recipes: [String: Recipe] = [:]
     /// What happens by itself: see Evidence (W3).

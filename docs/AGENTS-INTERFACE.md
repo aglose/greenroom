@@ -337,6 +337,19 @@ parent process id per connection, so several agents in different worktrees stay 
 one activity feed per session (and one for calls tied to none), each entry saying which session it came from.
 Older shims send neither header and everything works as before.
 
+**Working in another worktree than the one the agent was started in** (one it made itself, such as
+`.claude/worktrees/x`): the shim's folder never changes, so the tools that act for a session take `worktree`, the
+other worktree's path (a relative one is from the agent's own folder): `session`, `build`, `changes`, `history`,
+`launch`, `launch_settings`, `link_apk`, `screenshot`, `check`, `sequence`, `spec`, `review`, `feedback`, `tests`,
+`matrix` and `agent_activity`. It counts for that call alone, because subagents share one shim and a switch by one would move the
+others: what the person said, the notices, the activity feed and a device taken over are then that session's. After
+that, a call that drives the named worktree's simulator (`tap`, `check`, `screenshot`...) is that session's too,
+without naming it again. Only the root of a worktree of the repository the agent was started in is accepted; anything
+else is refused, saying so. A worktree Greenroom does not list yet is brought as a call made from inside it would be, under the same
+rules. `check`, `sequence` and `screenshot` look at the named worktree's own simulator (`sim` names another): texts seen on another
+session's tick nothing. The person's answer to its `review` comes with any later call that names it; a turn's end is
+heard for the folder the agent was started in.
+
 - `launch` **without `apk`** starts the connection's session's simulator from its newest build, with the session's
   data and as a click on its row does; if that simulator is already running it is selected (device and other
   options are not applied to a running one). Without a session it answers `this folder is not a worktree of a
@@ -423,7 +436,7 @@ was not checked, or when they have not approved that commit).
 
 ## Verifying a change
 
-From a worktree of a repository added to Greenroom, with the agent started in that folder:
+From a worktree of a repository added to Greenroom, with the agent started in that folder (or naming it with `worktree`):
 
 1. `session`: the branch, whether the build is `current` or `stale`, and the base. `spec` says what you are about
    to verify, so the person can follow it.
@@ -449,10 +462,11 @@ From a worktree of a repository added to Greenroom, with the agent started in th
   Otherwise it starts a walk of the two builds (hidden simulators, a minute or two for a large app) when that pair has
   not been compared, and answers from the stored one otherwise. `history` never walks. It never starts a build of the base: a base nothing
   built (a branch, a commit or a pull request with no stored build, no CI build and no worktree with a fresh APK)
-  is answered as text saying what would build it, and nothing runs. The base is the repository's base branch unless
+  is answered as text saying what would build it, and nothing runs. The base is the repository's base branch (`base_ref`: the
+  remote's default branch, `origin/HEAD`, when the repository is added; the local branch of that name when the remote's is not there) unless
   `base` says `session:BRANCH`, `pr:NUMBER`, a branch, tag or commit, or the full path of an `.apk` (anything else with a path is refused). It is also an action,
   refused while paused. `session` only reads, and works while paused.
-- All three work only for a connection tied to a session; from any other folder they answer `this folder is not a
+- All three work only for a connection tied to a session, or with `worktree`; from any other folder they answer `this folder is not a
   worktree of a repository added to Greenroom`, and why it was not added.
 
 **CI is watched for a pushed commit.** For a session on a branch whose head is what its upstream has, Greenroom

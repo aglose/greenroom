@@ -1498,7 +1498,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
               let (commit, tree) = await History.resolve(sha, in: workspace.root) else { return nil }
         let store = History.store(stateRoot: sessions.evidence.store.root, workspace: workspace.root)
         var onBase = false
-        for r in [workspace.baseRef, workspace.baseRef.hasPrefix("origin/") ? String(workspace.baseRef.dropFirst(7)) : nil].compactMap({ $0 }) where !onBase {
+        for r in workspace.baseRefs where !onBase {
             onBase = await Git.run(["merge-base", "--is-ancestor", commit, r], in: workspace.root) != nil
         }
         var ctx = MapContext(store: store, commit: commit, tree: tree, engine: Engine.shared.version) { profile in

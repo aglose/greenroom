@@ -40,10 +40,10 @@ extension AgentTools {
                  "apk": ["type": "string", "description": "default: this worktree's newest build, else the only running simulator's APK"],
                  "devices": ["type": "array", "items": ["type": "string", "enum": devices]],
                  "appearances": ["type": "array", "items": ["type": "string", "enum": ["light", "dark"]]],
-                 "locales": strings, "font_scales": ["type": "array", "items": ["type": "number"]]], sim: false)),
+                 "locales": strings, "font_scales": ["type": "array", "items": ["type": "number"]], "worktree": worktree], sim: false)),
         ("agent_activity", "What agents did in Greenroom, as the Agent popover shows it: the newest calls (time, tool, what came of it, "
             + "the session), the client, whether the owner paused agents, and whether each repository records them.",
-         schema(["limit": ["type": "integer", "description": "newest N calls (default 30, at most 200)"], "all": ["type": "boolean", "description": "every session's calls, not only this worktree's"]], sim: false)),
+         schema(["limit": ["type": "integer", "description": "newest N calls (default 30, at most 200)"], "all": ["type": "boolean", "description": "every session's calls, not only this worktree's"], "worktree": worktree], sim: false)),
     ]
 
     /// Whether a call of `name` with `args` only reads: it is then answered while the owner has paused agents.
@@ -525,7 +525,7 @@ extension AgentTools {
         let apk: URL
         if let p = args["apk"] as? String { apk = try apkFile(p) }
         else if let s = connection.session, let b = mainSync({ wb.sessions.builds[s.worktree.path] ?? wb.sessions.session(atWorktree: s.worktree)?.build }) { apk = b.apk }
-        else if let s = try? sim([:]) { apk = s.apk }
+        else if !connection.asked, let s = try? sim([:]) { apk = s.apk }
         else { throw Failure(message: "matrix needs apk: no build of this worktree and no single running simulator to take it from") }
         var m = Matrix()
         if let d = args["devices"] as? [String], !d.isEmpty {

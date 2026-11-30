@@ -276,6 +276,7 @@ final class SessionsController {
             let defaultApp: AndroidAppTarget? = discoveredApps.count > 1
                 ? (matchedApp ?? discoveredApps.first { $0.gradleModule == ":app" } ?? discoveredApps.first)
                 : nil
+            let defaultBase = await Git.defaultBase(of: root)
             if let i = self.workspaces.firstIndex(where: { $0.root.resolvingSymlinksInPath().standardizedFileURL.path == rootPath }) {
                 let wasShown = self.workspaces[i].shown.contains(worktreePath)
                 if !wasShown { self.workspaces[i].shown.insert(worktreePath, at: 0) }
@@ -300,6 +301,7 @@ final class SessionsController {
                 }
             } else {
                 var ws = Workspace(root: root)
+                if let defaultBase { ws.baseRef = defaultBase }
                 ws.shown = [worktreePath]
                 ws.launchAsked = byAgent   // by hand: asked for a skin and launch options before its first simulator starts
                 if byAgent { ws.keepMain = false }
@@ -647,8 +649,9 @@ final class SessionsController {
             url.resolvingSymlinksInPath().path.hasPrefix(trunkResolved) || url.path.hasPrefix(trunkRaw)
         }
         Task { @MainActor in
-            let scanned = await Task.detached(priority: .userInitiated) { () -> (all: [Session], live: Set<String>, complete: Bool) in
+            let scanned = await Task.detached(priority: .userInitiated) { () -> (all: [Session], live: Set<String>, complete: Bool, bases: [String: String]) in
                 var all: [Session] = []
+                var bases: [String: String] = [:]
                 var live = Set<String>()
                 var complete = Git.available
                 for ws in spaces {
@@ -656,6 +659,10 @@ final class SessionsController {
                     let wsModule = ws.module
                     let wsRootPath = ws.root.path
                     let skipLocalScan = ws.skipLocalAPKScan
+                    // A repository added before its default branch was looked for has "origin/main" whatever it has: put
+                    // right when there is no such branch. A base that is there, or any other, is the person's.
+                    if ws.baseRef == Workspace.usualBase, !(await Git.isCommit("refs/remotes/" + ws.baseRef, in: ws.root)),
+                       let base = await Git.defaultBase(of: ws.root), base != ws.baseRef { bases[wsRootPath] = base }
                     let list = await Git.worktrees(of: ws.root)
                     if list.isEmpty {
                         complete = false   // git failed, or the repository moved: do not judge by it
@@ -708,9 +715,13 @@ final class SessionsController {
                         all.append(session)
                     }
                 }
-                return (all, live, complete)
+                return (all, live, complete, bases)
             }.value
             guard epoch == self.refreshEpoch else { return }
+            for i in self.workspaces.indices where self.workspaces[i].baseRef == Workspace.usualBase {
+                if let base = scanned.bases[self.workspaces[i].root.path] { self.workspaces[i].baseRef = base }
+            }
+            if !scanned.bases.isEmpty { self.store.saveWorkspaces(self.workspaces) }
             self.refreshing = false
             self.scanningWorkspaces = []
             self.activeScanGate = nil

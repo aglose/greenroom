@@ -34,6 +34,10 @@ final class AgentTools {
         var session: Session?
         /// With no session: why the folder's repository was not added by this call (AgentAdoption), for the answer.
         var why: String?
+        /// The call named its worktree (its `worktree` argument): `session` is that one's, and with none `why` is the answer.
+        var asked = false
+        /// The worktrees (paths) this connection's calls have named: a call that drives one's simulator is that session's.
+        var worktrees: Set<String> = []
     }
 
     /// The person at the Mac paused the agent: actions are refused until it is lifted.
@@ -115,13 +119,15 @@ final class AgentTools {
         + "criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block "
         + "that begins \"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
         + "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed "
-        + "(scripts lists them): it types their stored credentials, which you never see."
+        + "(scripts lists them): it types their stored credentials, which you never see. "
+        + "Working in another worktree than you were started in: pass its path as worktree to each tool that has it."
 
     // MARK: Schemas
 
     static let str: [String: Any] = ["type": "string"]
     static let int: [String: Any] = ["type": "integer"]
     static let bool: [String: Any] = ["type": "boolean"]
+    static let worktree: [String: Any] = ["type": "string", "description": "act for this other worktree of the repository (its path), not the one you were started in"]
     static let strings: [String: Any] = ["type": "array", "items": ["type": "string"]]
 
     static func schema(_ props: [String: Any] = [:], required: [String] = [], sim: Bool = true) -> [String: Any] {
@@ -178,6 +184,9 @@ final class AgentTools {
     static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
                                        "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "sequence"]
 
+    /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
+    static func drives(_ name: String, _ args: [String: Any]) -> Bool { driving.contains(name) && !(name == "screenshot" && args["screen"] != nil) }
+
     /// Tools that wait for builds and walks: they run on their own queue so the others still answer meanwhile.
     static let slow: Set<String> = ["build", "changes", "replay", "tests", "snapshots", "review"]
 
@@ -198,6 +207,7 @@ final class AgentTools {
             "skin": ["type": "string", "description": "a stored device skin for this launch (launch_settings lists them); in a worktree the repository's own skin is used without it"],
             "profile": ["type": "string", "description": "a saved launch profile's name (launch_settings saves and lists them): its options come after the repository's own and before this call's"],
             "options": ["type": "string", "description": "further apksim launch options for this launch, as one shell-style line (--network-profile 3g --timezone Europe/Berlin); added after the repository's own and the profile's. --headless, --window, --control and --data-slots are Greenroom's and left out"],
+            "worktree": worktree,
         ], sim: false)),
         ("launch_settings", "This worktree's repository's simulator skin and custom apksim launch options, which every simulator Greenroom starts "
             + "for it uses (main, sessions, pull requests, agents), and its walks and comparisons (a walk with other options is another map history). "
@@ -207,7 +217,7 @@ final class AgentTools {
          schema(["skin": ["type": "string", "description": "a stored skin's name, or \"\" (or off) for none"],
                  "options": ["type": "string", "description": "the whole options line, replacing the old one (\"\" for none): --appearance dark --locale de-DE ..."],
                  "profile": ["type": "string", "description": "a launch profile's name (a-z, 0-9, -): options are then the profile's, and the repository's settings stay as they are"],
-                 "remove": ["type": "boolean", "description": "remove the profile"]], sim: false)),
+                 "remove": ["type": "boolean", "description": "remove the profile"], "worktree": worktree], sim: false)),
         ("simulators", "List running simulators and recently opened APKs.", schema(sim: false)),
         ("close", "Stop a simulator.", schema()),
         ("checkpoint", "Save a simulator's app data under a name, to start later launches from it (launch with data): sign in once, save, and "
@@ -244,7 +254,7 @@ final class AgentTools {
          schema(["visible": strings, "absent": strings,
                  "criterion": ["type": "string", "description": "the criterion's number in the spec (1 is the first; several as \"2,3\") or its text"],
                  "passed": ["type": "boolean", "description": "with criterion and no visible or absent: your own judgement"],
-                 "note": ["type": "string", "description": "with passed: what you saw, in a few words"]])),
+                 "note": ["type": "string", "description": "with passed: what you saw, in a few words"], "worktree": worktree])),
         ("wait_for", "Wait until a text is on screen (or, with gone, no longer is). Answers with what changed.",
          schema(["text": str, "gone": bool, "timeout_ms": int], required: ["text"])),
         ("screenshot", "A picture of the screen, for what the nodes do not show. annotate draws each tappable node's ref on it. "
@@ -253,34 +263,34 @@ final class AgentTools {
          schema(["max_size": ["type": "integer", "description": "longest side in pixels (default 1000, 0 for full size)"], "annotate": bool,
                  "screen": ["type": "string", "description": "a screen id from the last changes answer (worktree sessions only), or with commit a screen's title or id"],
                  "side": ["type": "string", "enum": ["head", "base", "diff"]],
-                 "commit": ["type": "string", "description": "with screen: the stored capture of that screen at this commit (from history)"]])),
+                 "commit": ["type": "string", "description": "with screen: the stored capture of that screen at this commit (from history)"], "worktree": worktree])),
         ("compare", "How two simulators' screens differ (two builds, or two devices): - only on the base, + only on the other, > moved; "
             + "and, for screens of one size, the share of pixels that differ. map adds a picture of where.",
          schema(["base": ["type": "string", "description": "simulator id compared against (default: the first running)"],
                  "other": ["type": "string", "description": "simulator id compared (default: the second running)"], "map": bool], sim: false)),
         ("session", "This worktree's session in Greenroom: branch and commit, whether it has uncommitted changes, its build (age, "
             + "source, current or stale), the default recipe, the base changes are compared with, whether its simulator runs. "
-            + "Only for an agent started in a worktree of a repository added to Greenroom.", schema(sim: false)),
+            + "Only for an agent started in a worktree of a repository added to Greenroom (worktree names another of its worktrees).", schema(["worktree": worktree], sim: false)),
         ("build", "Build this worktree with a recipe and wait: answers the new build's key and age, or the log's last error lines. "
             + "The session's simulator then reloads on it with its data kept. The remote recipe needs the person's yes in Greenroom "
             + "(an agent cannot give it); ci never starts a workflow from here.",
          schema(["recipe": ["type": "string", "description": "local, pr-script, ci, remote or a custom recipe's name (default: the workspace's)"],
-                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the build goes on, and calling build again joins it"]], sim: false)),
+                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the build goes on, and calling build again joins it"], "worktree": worktree], sim: false)),
         ("link_apk", "Link a local .apk file on disk to this worktree's session and/or a pull request number (e.g. an APK fetched by a local Artifactory script). "
             + "Files it in Greenroom's store, updates the session/PR row, and reloads any running simulator (or launches it when open is true).",
          schema(["apk": ["type": "string", "description": "path to the local .apk file"],
                  "pr_number": ["type": "integer", "description": "pull request number this APK is for (optional; defaults to this session's PR)"],
-                 "open": ["type": "boolean", "description": "launch the simulator if not already running (default false)"]], required: ["apk"], sim: false)),
+                 "open": ["type": "boolean", "description": "launch the simulator if not already running (default false)"], "worktree": worktree], required: ["apk"], sim: false)),
         ("changes", "How this session's newest build differs from a base, as screens: + new, ~ changed (why: pixels, routes, texts), - gone, "
             + "> a control that now leads elsewhere, then counts, crashes (new, fixed or still there) and what the walk did not finish. "
             + "When both builds have a stored map the answer comes from history and its first line says so: no walk is started. Otherwise it walks both builds. "
             + "Screen ids in [brackets] go to screenshot's screen. An unbuilt base is answered as text saying what would build it; nothing is started.",
          schema(["base": ["type": "string", "description": "default: the workspace's base branch. Or session:BRANCH, pr:NUMBER, a branch/tag/commit, the path of an .apk, or snapshot:COMMIT (the stored map of that commit; no build needed)"],
-                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the walk goes on, and calling changes again joins it"]], sim: false)),
+                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the walk goes on, and calling changes again joins it"], "worktree": worktree], sim: false)),
         ("history", "The screen maps stored for this session's repository and profile, newest first: commit, date, screens, and what changed "
             + "against the one before. With screen (a title or id) that screen's lineage over time: each commit that changed it and why. "
             + "Reads only; nothing is walked. screenshot's screen and commit show a stored picture.",
-         schema(["screen": ["type": "string", "description": "a screen's title or id: its lineage over time"]], sim: false)),
+         schema(["screen": ["type": "string", "description": "a screen's title or id: its lineage over time"], "worktree": worktree], sim: false)),
         ("scripts", "The owner's scripts (sign in, seed data, reach a screen) and whether you may run each, and the names of their "
             + "variables. Values are never shown.", schema(sim: false)),
         ("run_script", "Run a script the owner allowed on a simulator and wait for it: answers its exit status, its last output lines "
@@ -303,6 +313,27 @@ final class AgentTools {
     func call(_ name: String, _ args: [String: Any], connection: Connection = Connection()) throws -> [[String: Any]] {
         Reports.shared.count(.agentTool)
         guard AgentTools.tools.contains(where: { $0.name == name }) else { throw Failure(message: "unknown tool \(name)") }
+        if connection.asked, connection.session == nil {
+            let why = connection.why ?? Self.noSession
+            report(name, why, failed: true, connection)
+            throw Failure(message: why)
+        }
+        var connection = connection, args = args
+        if AgentTools.drives(name, args) {
+            if connection.asked, let mine = connection.session {
+                // The named worktree's own simulator, not whichever one runs.
+                if args["sim"] == nil {
+                    guard let s = simulator(ofSession: mine) else {
+                        let why = "\(mine.branch ?? mine.shortHead) has no simulator running: launch with worktree starts it"
+                        report(name, why, failed: true, connection)
+                        throw Failure(message: why)
+                    }
+                    args["sim"] = id(s)
+                }
+            } else if !connection.worktrees.isEmpty, let s = try? sim(args), let owner = sessionOf(s), connection.worktrees.contains(owner.worktree.path) {
+                connection.session = owner   // the simulator of a worktree this agent named before: that session's call
+            }
+        }
         try refuseIfHeld(name, args, connection)
         // build and changes wait for minutes and run beside the other tools (AgentServer): they touch no simulator and no recording.
         let slow = AgentTools.slow.contains(name)
@@ -312,7 +343,7 @@ final class AgentTools {
         currentSim = nil
         defer { currentSim = nil }
         // An agent driving a session's simulator is recorded (AgentRecording): the first action starts it.
-        if recorded, AgentTools.driving.contains(name), !(name == "screenshot" && args["screen"] != nil), let s = try? sim(args) {
+        if recorded, AgentTools.drives(name, args), let s = try? sim(args) {
             currentSim = s
             beginRecording(s)
         }
@@ -699,6 +730,13 @@ final class AgentTools {
             if let path = sim.agentSession, let s = sessions.sessions.first(where: { $0.worktree.path == path }) { return s }
             return sessions.session(forSimulator: sim)
         }
+    }
+
+    /// The running simulator of a session: its own, else one an agent opened for it.
+    func simulator(ofSession s: Session) -> Simulator? {
+        let own: Simulator? = DispatchQueue.main.sync { workbench?.sessions.simulator(for: s) }
+        if let own, DispatchQueue.main.sync(execute: { own.state == .running }) { return own }
+        return all().first { $0.state == .running && sessionOf($0)?.worktree.path == s.worktree.path }
     }
 
     private func simulators() -> String {

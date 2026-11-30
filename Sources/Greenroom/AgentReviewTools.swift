@@ -12,17 +12,17 @@ extension AgentTools {
          schema(["title": ["type": "string", "description": "a few words: what changes"],
                  "text": ["type": "string", "description": "the task as you understand it, in a few sentences"],
                  "criteria": ["type": "array", "items": ["type": "string"], "description": "what must be true when you are done, one checkable sentence each"],
-                 "link": ["type": "string", "description": "the issue or pull request it comes from, if any"]], sim: false)),
+                 "link": ["type": "string", "description": "the issue or pull request it comes from, if any"], "worktree": worktree], sim: false)),
         ("review", "Say you are done and ask the person to look: Greenroom files the session as ready for review, with the spec, each "
             + "criterion's check and the recording of what you did. Waits for their answer: approved, or changes requested with their "
             + "comments (some pinned to a node of the screen, with a picture). If they have not answered when the wait ends it says so: "
             + "end your turn (their answer reaches you with your next call or your turn's end) or call review again, which joins the same request. "
             + "Only the person approves and merges; nothing here does.",
          schema(["summary": ["type": "string", "description": "what you did and what you checked, in a few sentences"],
-                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-1800 s (default 200)"]], sim: false)),
+                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-1800 s (default 200)"], "worktree": worktree], sim: false)),
         ("feedback", "What the person told you that you have not been given: their answer to your review and their comments, a pinned "
             + "one with its node and a picture. all answers every comment of this session again.",
-         schema(["all": bool], sim: false)),
+         schema(["all": bool, "worktree": worktree], sim: false)),
     ]
 
     /// Tools that neither act on a simulator nor change the app: a paused agent may still say what it is doing
@@ -86,19 +86,26 @@ extension AgentTools {
     // MARK: check, for a criterion
 
     /// `check` answered: it counts for the session whose simulator it looked at, else the caller's (WorkStore), and
-    /// ticks the criteria it named. Answers the lines to add to the tool's answer about those.
+    /// ticks the criteria it named. Answers the lines to add to the tool's answer about those. A call that names its
+    /// worktree ticks that session's: its own word, or texts seen on a simulator of that session.
     func noteCheck(_ line: String, _ args: [String: Any], _ connection: Connection) -> String? {
         let sim = currentSim ?? (try? self.sim(args))
         let named: String? = (args["criterion"] as? String) ?? (args["criterion"] as? Int).map(String.init)
+        let owner = sim.flatMap { self.sessionOf($0) }
+        let word = args["passed"] is Bool && ((args["visible"] as? [String]) ?? []).isEmpty && ((args["absent"] as? [String]) ?? []).isEmpty
         return mainSync {
             guard let sessions = self.workbench?.sessions else { return nil }
-            guard let s = sim.flatMap({ sessions.session(forSimulator: $0) }) ?? connection.session else {
+            guard let s = connection.asked && word ? connection.session : owner ?? connection.session else {
                 return named == nil ? nil : "criterion: this simulator belongs to no session, so nothing was ticked"
             }
             let path = s.worktree.path
             let passed = line.hasPrefix("PASS")
             var said: [String] = [], found: [Int] = []
-            if let named, !named.trimmingCharacters(in: .whitespaces).isEmpty {
+            if connection.asked, !word, let mine = connection.session, owner?.worktree.path != mine.worktree.path {
+                let whose = owner.map { "\($0.branch ?? $0.shortHead)'s" } ?? "no session's"
+                if named != nil { said.append("criterion: this simulator is \(whose), not \(mine.branch ?? mine.shortHead)'s, so nothing was ticked (leave sim out for its own)") }
+                if owner == nil { return said.first }   // seen on no session's app: it counts for none
+            } else if let named, !named.trimmingCharacters(in: .whitespaces).isEmpty {
                 if let spec = WorkStore.shared.work(path).spec {
                     let r = spec.indices(named)
                     found = r.found
@@ -159,7 +166,10 @@ extension AgentTools {
             return out
         }
         return text("still waiting: the person has not answered after \(Int(wait)) s. The session stays ready for review in Greenroom. "
-            + "End your turn: their answer reaches you with your next call or your turn's end; or call review again to keep waiting.")
+            + (connection.asked && connection.cwd.flatMap({ c in mainSync { self.workbench?.sessions.session(containing: c) } })?.worktree.path != path
+               // The turn's end is heard for the folder the agent was started in, not for a worktree it named.
+               ? "Call review again with worktree to keep waiting, or end your turn and call feedback with worktree in your next: their answer also comes with any call that names it."
+               : "End your turn: their answer reaches you with your next call or your turn's end; or call review again to keep waiting."))
     }
 
     /// What the person said, as content blocks: the words, then the pictures of the pinned comments.
