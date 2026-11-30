@@ -114,11 +114,12 @@ extension AgentTools {
     // MARK: launch_settings
 
     func launchSettingsTool(_ args: [String: Any], _ connection: Connection) throws -> String {
-        if let given = args["profile"] { return try launchProfile(given as? String ?? "", args) }   // never the repository's options then
-        guard args["remove"] as? Bool != true else { throw Failure(message: "remove needs profile: the launch profile's name") }
+        if let given = args["profile"], !(given is NSNull) { return try launchProfile(given as? String ?? "", args) }   // never the repository's options then
+        guard args["remove"] == nil || args["remove"] as? Bool == false || args["remove"] is NSNull else { throw Failure(message: "remove needs profile: the launch profile's name") }
         guard let wb = workbench else { throw Failure(message: Self.noSession) }
         let skinArg = (args["skin"] as? String)?.trimmingCharacters(in: .whitespaces)
         let optionsArg = (args["options"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if skinArg != nil || optionsArg != nil { _ = try tied(connection) }   // refused before the skins are listed
         let skins: [LaunchSettings.Skin] = {
             let done = DispatchSemaphore(value: 0)
             var listed: [LaunchSettings.Skin] = []
@@ -158,9 +159,11 @@ extension AgentTools {
     private func launchProfile(_ given: String, _ args: [String: Any]) throws -> String {
         let name = given.trimmingCharacters(in: .whitespacesAndNewlines)
         guard LaunchProfiles.isName(name) else { throw Failure(message: "a profile's name is 1 to 64 of a-z, 0-9 and - (not first)") }
-        guard args["skin"] == nil else { throw Failure(message: "a profile has no skin of its own: put --skin NAME in its options") }
-        let line = args["options"].map { $0 as? String ?? "" }
-        if args["remove"] as? Bool == true {
+        guard args["skin"] == nil || args["skin"] is NSNull else { throw Failure(message: "a profile has no skin of its own: put --skin NAME in its options") }
+        let line = args["options"].flatMap { $0 is NSNull ? nil : $0 as? String ?? "" }
+        let remove = args["remove"].flatMap { $0 is NSNull ? nil : $0 } ?? false
+        guard let remove = remove as? Bool else { throw Failure(message: "remove is true or false") }
+        if remove {
             guard line == nil else { throw Failure(message: "give options to save the profile or remove to remove it, not both") }
             try mapped { try LaunchProfiles.remove(name) }
             return "removed profile \(name)"

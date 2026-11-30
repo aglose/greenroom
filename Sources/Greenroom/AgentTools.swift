@@ -511,8 +511,11 @@ final class AgentTools {
             options += kept
             if !dropped.isEmpty { leftOut = " (left out, Greenroom sets these itself: \(dropped.joined(separator: ", ")))" }
         }
-        if let given = args["profile"], !(given is String) { throw Failure(message: "profile is a launch profile's name (launch_settings lists them)") }
-        let profile = (args["profile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var profile = ""
+        if let given = args["profile"], !(given is NSNull) {
+            profile = (given as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !profile.isEmpty else { throw Failure(message: "profile is a launch profile's name (launch_settings lists them)") }
+        }
         if !profile.isEmpty {   // before the call's own arguments, which win
             options = LaunchSettings.layered(try mapped { LaunchProfiles.sanitized(try LaunchProfiles.words(profile)).kept }, options)
         }

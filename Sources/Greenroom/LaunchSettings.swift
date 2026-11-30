@@ -139,9 +139,11 @@ enum LaunchSettings {
     }
 
     /// `base` with `over` after it. The engine takes the last of a repeated option; the ones a launch also names by
-    /// argument (and Greenroom reads back, the device above all) are left out of `base` when `over` has them.
+    /// argument (and Greenroom reads back, the device above all) are left out of `base` when `over` has them. A skin of `over`'s brings its own device: one that went with `base`'s skin goes too.
     static func layered(_ base: [String], _ over: [String]) -> [String] {
-        without(Set(["--device", "--skin", "--appearance", "--locale", "--font-scale"]).intersection(over), base) + over
+        var gone = Set(["--device", "--skin", "--appearance", "--locale", "--font-scale", "--debug", "--adb"]).intersection(over)
+        if gone.contains("--skin"), base.contains("--skin") { gone.insert("--device") }
+        return without(gone, base) + over
     }
 
     /// Words as one line `tokens` splits into the same words.
