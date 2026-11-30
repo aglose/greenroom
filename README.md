@@ -110,7 +110,9 @@ version of it and adds the workbench.
   CLI each time a script starts, after you approve in 1Password, so credentials never leave your vault for Greenroom's
   Keychain (needs `brew install 1password-cli` with 1Password > Settings > Developer > Integrate with 1Password CLI;
   Test in Settings checks a reference). Build recipes get the other variables too. An agent can run a script you have switched on for agents in
-  Settings, as it was then, and never sees a value.
+  Settings, as it was then, and never sees a value. An agent can also propose a script, which you read in full and
+  approve before it can run; it gets only the variables you tick and, of the app's traffic, only the response fields
+  you tick (it is not sandboxed: the review marks where it uses the network).
 - **Sign in once**: when a walk stops at a sign-in (its row reads "needs sign-in" and says why), "Sign In Once…" in
   the session row's menu or the Screen Map's sign-in menu opens the app on a device you can see. Sign in as you would
   on a phone and press "Use This Sign-In": that device's data is kept as the repository's sign-in, and every walk
@@ -181,7 +183,8 @@ version of it and adds the workbench.
   minutes. File > Save Recording writes a `.apkrec` bundle; Save Recording and Open Timeline shows it in the
   engine's trace viewer, as does opening a `.apkrec` file. Bundles replay with `apksim replay`.
 - **Agents** drive the same simulators over the Model Context Protocol: the screen as compact text with stable
-  references, every action answered with what changed, checks and waits in one call
+  references, every action answered with what changed, checks and waits in one call, several steps in one
+  (`sequence`), app data saved as checkpoints to start later launches on, and named launch settings
   ([docs/AGENTS-INTERFACE.md](docs/AGENTS-INTERFACE.md)). The toolbar's Agent button (⌥⌘A) shows the chosen session's
   panel, or every agent's calls, and can pause them all. For Claude Code there is a plugin, with the tools, the status hooks and a skill that verifies a change with them:
   `/plugin marketplace add aglose/greenroom`, then `/plugin install greenroom@greenroom`.
