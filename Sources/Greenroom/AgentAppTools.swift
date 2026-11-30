@@ -53,7 +53,7 @@ extension AgentTools {
         switch name {
         case "app", "workspace": return args["setting"] == nil && args["value"] == nil && args["skin"] == nil && args["options"] == nil
         case "launch_settings": return args["skin"] == nil && args["options"] == nil && args["remove"] as? Bool != true
-        case "jobs", "pull_requests", "network_rule": return action == nil || action == "list"
+        case "jobs", "pull_requests", "network_rule", "checkpoint": return action == nil || action == "list"
         case "recorder", "devtools": return action == nil || action == "status" || action == "list" || action == "har_list"
         case "snapshots": return action == nil || action == "status"
         case "tests": return args["test_apk"] == nil && args["stop"] == nil

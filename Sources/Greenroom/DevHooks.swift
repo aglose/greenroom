@@ -74,7 +74,8 @@ final class DevHooks {
     /// its data: so the new one finds the same data, and takes the old one's place on the stage and its selection.
     /// Relaunches run one at a time, so several simulators never swap data slots. `--fresh` is left out: it emptied the
     /// data once, when the simulator first started, and a restart on the same slot must find what the app has done since.
-    func relaunch(_ old: Simulator, apk: URL? = nil, options: [String], then: ((Simulator?) -> Void)? = nil) {
+    /// `whileStopped` runs between the two, off the main thread.
+    func relaunch(_ old: Simulator, apk: URL? = nil, options: [String], then: ((Simulator?) -> Void)? = nil, whileStopped: (() -> Void)? = nil) {
         let options = options.filter { $0 != "--fresh" }
         enqueue { [weak self] done in
             guard let self, let wb = self.workbench else { done(); then?(nil); return }
@@ -83,6 +84,7 @@ final class DevHooks {
             old.quit()
             DispatchQueue.global(qos: .userInitiated).async {
                 old.waitUntilExit()
+                whileStopped?()
                 DispatchQueue.main.async {
                     defer { done() }
                     guard let new = wb.open(apk ?? old.apk, remember: false, options: options) else { then?(nil); return }

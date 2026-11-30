@@ -90,7 +90,7 @@ extension AgentTools {
         return secretHeaders.contains(n) || n.contains("token") || n.contains("secret") || n.contains("password") || n.contains("api-key") || n.contains("apikey")
     }
 
-    private static func bytes(_ n: Int) -> String {
+    static func bytes(_ n: Int) -> String {
         n < 1024 ? "\(n) B" : n < 1_048_576 ? String(format: "%.1f KB", Double(n) / 1024) : String(format: "%.1f MB", Double(n) / 1_048_576)
     }
 
@@ -353,10 +353,16 @@ extension AgentTools {
     // MARK: Developer hooks
 
     /// Relaunches `sim` with `options` (DevHooks: same APK, same data, same place) and waits for the new simulator.
-    private func relaunch(_ sim: Simulator, options: [String]) throws -> Simulator {
+    func relaunch(_ sim: Simulator, options: [String], whileStopped: (() -> Void)? = nil) throws -> Simulator {
         let done = DispatchSemaphore(value: 0)
         var new: Simulator?
-        DispatchQueue.main.async { DevHooks.shared.relaunch(sim, options: options) { new = $0; done.signal() } }
+        DispatchQueue.main.async {
+            DevHooks.shared.relaunch(sim, options: options, then: {
+                $0?.agentSession = sim.agentSession   // still the session's, when it runs beside the session's own
+                new = $0
+                done.signal()
+            }, whileStopped: whileStopped)
+        }
         guard done.wait(timeout: .now() + 120) == .success, let new else { throw Failure(message: "the simulator did not start again: call simulators") }
         let deadline = Date().addingTimeInterval(60)
         while DispatchQueue.main.sync(execute: { new.state }) == .starting, Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }

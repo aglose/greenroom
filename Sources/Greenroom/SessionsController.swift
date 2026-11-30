@@ -795,6 +795,7 @@ final class SessionsController {
             noteUsed(session.worktree.path)
             return true
         }
+        if DeviceData.isHeld(session.slot) { return true }   // its data is being saved (Checkpoints): its simulator starts again by itself
         guard let apk = newestAPK(for: session) else {
             // Nothing to run yet: build/fetch it with the workspace's recipe, and open when it lands.
             let path = session.worktree.path

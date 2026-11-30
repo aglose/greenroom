@@ -96,7 +96,7 @@ final class AgentTools {
 
     /// The session a call acts on: the one whose simulator it names (or would reach), else the caller's own.
     func target(_ name: String, _ args: [String: Any], _ connection: Connection) -> String? {
-        if args["sim"] is String || AgentTools.driving.contains(name) || name == "close",
+        if args["sim"] is String || AgentTools.driving.contains(name) || name == "close" || AgentTools.savesCheckpoint(name, args),
            let s = try? sim(args), let owner = sessionOf(s) { return owner.worktree.path }
         return connection.session?.worktree.path
     }
@@ -194,6 +194,7 @@ final class AgentTools {
             "appearance": ["type": "string", "enum": ["light", "dark"]],
             "locale": str, "font_scale": ["type": "number"],
             "fresh": ["type": "boolean", "description": "start with empty app data. In a worktree it runs beside the session's simulator on a separate data slot: the session's own data is never emptied"],
+            "data": ["type": "string", "description": "start on the app data saved as this checkpoint (checkpoint list), for any build of the same package and signer. It runs on a throwaway copy, in a worktree beside the session's simulator: the checkpoint and the app's other data are not changed. Not with fresh"],
             "skin": ["type": "string", "description": "a stored device skin for this launch (launch_settings lists them); in a worktree the repository's own skin is used without it"],
             "profile": ["type": "string", "description": "a saved launch profile's name (launch_settings saves and lists them): its options come after the repository's own and before this call's"],
             "options": ["type": "string", "description": "further apksim launch options for this launch, as one shell-style line (--network-profile 3g --timezone Europe/Berlin); added after the repository's own and the profile's. --headless, --window, --control and --data-slots are Greenroom's and left out"],
@@ -209,6 +210,13 @@ final class AgentTools {
                  "remove": ["type": "boolean", "description": "remove the profile"]], sim: false)),
         ("simulators", "List running simulators and recently opened APKs.", schema(sim: false)),
         ("close", "Stop a simulator.", schema()),
+        ("checkpoint", "Save a simulator's app data under a name, to start later launches from it (launch with data): sign in once, save, and "
+            + "launch that state again, also with another build of the app. action save (name, sim; it stops the app, copies its data and starts it "
+            + "again: the screen is then the app's first one and the simulator has a new id), list (default), delete (name). Kept on this Mac until deleted.",
+         schema(["action": ["type": "string", "enum": ["save", "list", "delete"]],
+                 "name": ["type": "string", "description": "lower-case letters, digits, - and _ (signed-in)"],
+                 "overwrite": ["type": "boolean", "description": "save: replace the app's checkpoint of this name"],
+                 "package": ["type": "string", "description": "list, delete: only this app's"]])),
         ("tap", "Tap a node by ref (e3), by its text, or at x,y. Answers with what changed.", schema(["ref": str, "text": str, "x": int, "y": int])),
         ("type", "Type text; ref or tap_text taps a field first; enter presses Enter after.", schema(
             ["text": str, "ref": str, "tap_text": str, "enter": bool], required: ["text"])),
@@ -352,6 +360,7 @@ final class AgentTools {
         case "launch_settings": return text(try launchSettingsTool(args, connection))
         case "simulators": return text(simulators())
         case "close": return text(try close(args))
+        case "checkpoint": return text(try checkpoint(args))
         case "tap": return text(try tap(args))
         case "type": return text(try type(args))
         case "key": return text(try key(args))
@@ -538,6 +547,7 @@ final class AgentTools {
         if let f = args["font_scale"] as? Double, f >= 0.5, f <= 3 { options += ["--font-scale", String(f)] }
         let fresh = args["fresh"] as? Bool == true
         if fresh { options.append("--fresh") }
+        let data = args["data"] as? String
         if let skin = (args["skin"] as? String)?.trimmingCharacters(in: .whitespaces), !skin.isEmpty {
             guard skin.range(of: "^[a-z0-9-]{1,64}$", options: .regularExpression) != nil else { throw Failure(message: "skin is a stored skin's name (launch_settings lists them)") }
             options += ["--skin", skin]
@@ -556,8 +566,13 @@ final class AgentTools {
             options = LaunchSettings.layered(try mapped { LaunchProfiles.sanitized(try LaunchProfiles.words(profile)).kept }, options)
         }
 
+        if data != nil, fresh || options.contains("--fresh") { throw Failure(message: "data and fresh do not go together: one starts on saved data, the other on none") }
+
         // The session this connection is tied to, as it is now (its build may be newer than when it was tied).
         let session: Session? = connection.session.flatMap { s in DispatchQueue.main.sync { self.workbench?.sessions.session(atWorktree: s.worktree) } }
+        // Its data is being saved (checkpoint): its simulator is about to start again, and is then found as any other.
+        let saved = Date().addingTimeInterval(60)
+        while let slot = session?.slot, DeviceData.isHeld(slot), Date() < saved { Thread.sleep(forTimeInterval: 0.1) }
         let name: String
         let opened: Simulator?
         var note = ""
@@ -570,6 +585,22 @@ final class AgentTools {
             return DispatchQueue.main.sync {
                 let own = session.flatMap { s in self.workbench?.sessions.launchOptions(forWorkspace: s.workspace) } ?? []
                 return self.workbench?.open(apk, remember: true, options: ["--data-slots", slot] + LaunchSettings.layered(own, options), fromAgent: true)
+            }
+        }
+        /// The same on a throwaway copy of checkpoint `data`. Its restarts find the copy as the app left it.
+        var copy: (package: String, slot: String)?
+        func restored(_ apk: URL) throws -> Simulator? {
+            let made: (record: Checkpoints.Record, slot: String)
+            do { made = try Checkpoints.restore(data ?? "", for: apk) } catch let p as Checkpoints.Problem { throw Failure(message: p.message) }
+            note = " (data of checkpoint \(made.record.name), saved \(age(made.record.date)), on a throwaway copy\(session != nil && mark ? " beside the session's simulator" : ""): the checkpoint and the app's other data are not changed)"
+            copy = (made.record.package, made.slot + "-0")
+            return DispatchQueue.main.sync {
+                let own = mark ? session.flatMap { s in self.workbench?.sessions.launchOptions(forWorkspace: s.workspace) } ?? [] : []
+                var all = LaunchSettings.layered(own.filter { $0 != "--fresh" }, options)
+                if let b = made.record.biometrics, !all.contains("--biometrics") { all = ["--biometrics", b] + all }
+                let sim = self.workbench?.open(apk, remember: true, options: ["--data-slots", made.slot] + all, fromAgent: true)
+                if sim == nil { Checkpoints.discard(made.slot) } else { DeviceData.drop(made.slot) }
+                return sim
             }
         }
         /// The session's slot is held until an old simulator on it has exited.
@@ -596,7 +627,10 @@ final class AgentTools {
                 let mine = [s.outputs?.apk, s.build?.apk, self.workbench?.sessions.newestAPK(for: s)].compactMap { $0?.resolvingSymlinksInPath().path }
                 return mine.contains(url.resolvingSymlinksInPath().path)
             } } ?? false
-            if let session, own, fresh {
+            if data != nil {
+                mark = own
+                opened = try restored(url)
+            } else if own, fresh {
                 opened = throwaway(url)
             } else if let session, own {
                 DispatchQueue.main.sync {
@@ -616,7 +650,7 @@ final class AgentTools {
             let found: (alive: Simulator?, apk: URL?) = DispatchQueue.main.sync {
                 (self.workbench?.sessions.simulator(for: session), self.workbench?.sessions.newestAPK(for: session))
             }
-            if let alive = found.alive, !fresh {
+            if let alive = found.alive, !fresh, data == nil {
                 DispatchQueue.main.sync { _ = self.workbench?.sessions.activate(session) }
                 opened = alive
                 name = "the session's running simulator"
@@ -625,7 +659,7 @@ final class AgentTools {
             } else {
                 guard let apk = found.apk else { throw Failure(message: "no build yet for \(label)") }
                 name = apk.lastPathComponent
-                if fresh { opened = throwaway(apk) }
+                if data != nil { opened = try restored(apk) } else if fresh { opened = throwaway(apk) }
                 else {
                     waitForSlot(session)
                     opened = DispatchQueue.main.sync { self.workbench?.sessions.startForAgent(session, from: apk, options: options) }
@@ -644,6 +678,10 @@ final class AgentTools {
             Thread.sleep(forTimeInterval: 0.1)
         }
         guard DispatchQueue.main.sync(execute: { sim.state }) == .running else { throw Failure(message: "\(name) did not start within 150 s") }
+        if let copy, Checkpoints.held(by: sim).map({ $0 == copy }) != true {
+            DispatchQueue.main.sync { Engine.shared.close(sim) }
+            throw Failure(message: "\(name) did not start on the data of checkpoint \(data ?? ""), so it was closed: try again")
+        }
         let settled = sim.sendSync("settle 20000 300", timeout: 30)
         sim.tree.update(nodes(sim))
         sim.logOffset = 0
@@ -688,6 +726,72 @@ final class AgentTools {
         let name = id(s)
         DispatchQueue.main.sync { Engine.shared.close(s) }
         return "\(name) closed"
+    }
+
+    /// Whether a call saves a checkpoint: it acts on a simulator, the tool's other actions on none.
+    static func savesCheckpoint(_ name: String, _ args: [String: Any]) -> Bool { name == "checkpoint" && args["action"] as? String == "save" }
+
+    private func checkpoint(_ args: [String: Any]) throws -> String {
+        let package = args["package"] as? String
+        func named() throws -> String {
+            guard let n = args["name"] as? String else { throw Failure(message: "checkpoint \(args["action"] as? String ?? "") needs name") }
+            return n
+        }
+        do {
+            switch args["action"] as? String ?? "list" {
+            case "list":
+                let all = Checkpoints.list(package: package)
+                if all.isEmpty { return "no checkpoints" + (package.map { " of \($0)" } ?? "") + " (checkpoint save makes one of a simulator's app data)" }
+                return all.map { "\($0.name) | \($0.package) | \(Self.bytes(Checkpoints.bytes($0))) | saved \(age($0.date)) from \($0.apk)" + ($0.biometrics.map { " | biometrics \($0)" } ?? "") }.joined(separator: "\n")
+            case "delete":
+                let r = try Checkpoints.delete(try named(), package: package)
+                return "deleted checkpoint \(r.name) of \(r.package) (simulators started on it go on, on their own copies)"
+            case "save":
+                let name = try named(), s = try sim(args), overwrite = args["overwrite"] as? Bool == true
+                let options = DispatchQueue.main.sync { s.options }
+                let plan = try Checkpoints.plan(name, of: s, overwrite: overwrite)
+                // The app writes while it runs: its data is copied between its end and its next start, on the same slot (kept
+                // from the cleanup of throwaway slots meanwhile).
+                let slot = DevHooks.value("--data-slots", in: options) ?? ""
+                DeviceData.hold(slot)
+                let once = NSLock(), copied = DispatchSemaphore(value: 0)
+                var begun = false, gaveUp = false
+                var problem: String? = "the simulator did not stop"
+                var new: Simulator?, late: String?
+                do {
+                    new = try relaunch(s, options: options) {
+                        once.lock()
+                        let go = !gaveUp
+                        begun = go
+                        once.unlock()
+                        if go {
+                            do { try Checkpoints.save(plan, overwrite: overwrite); problem = nil } catch { problem = (error as? Checkpoints.Problem)?.message ?? error.localizedDescription }
+                        }
+                        copied.signal()
+                    }
+                } catch let f as Failure { late = f.message }
+                once.lock()
+                gaveUp = true   // a restart that is still waiting its turn copies nothing any more
+                let copying = begun
+                once.unlock()
+                if copying, copied.wait(timeout: .now() + 60) != .success {
+                    DispatchQueue.global(qos: .utility).async { copied.wait(); DeviceData.drop(slot) }
+                    throw Failure(message: "checkpoint \(name) is still being copied, and the simulator starts again after it: call checkpoint list and simulators")
+                }
+                DeviceData.drop(slot)
+                let at = new.flatMap { Checkpoints.held(by: $0) }
+                let same = at.map { $0 == (plan.record.package, plan.slot) } ?? false
+                let now = new.map { "\(id(s)) was started again as \(id($0))" + (same ? ", on the same data" : ", on OTHER data of its slot\(at.map { " (\($0.slot), not \(plan.slot))" } ?? ""): another simulator took its place") } ?? late ?? ""
+                if let problem { throw Failure(message: "checkpoint \(name) is not saved: \(problem). \(now)") }
+                let saved = "saved checkpoint \(name) of \(plan.record.package): launch with data \(name) starts on a copy of it"
+                guard let new else { return "\(saved). \(now)" }
+                _ = new.sendSync("settle 20000 300", timeout: 30)
+                new.tree.update(nodes(new))
+                return "\(id(new)) \(saved). To copy its data whole the app was stopped: \(now) | \(activity(new))"
+            default:
+                throw Failure(message: "action is save, list or delete")
+            }
+        } catch let p as Checkpoints.Problem { throw Failure(message: p.message) }
     }
 
     private func tap(_ args: [String: Any]) throws -> String {

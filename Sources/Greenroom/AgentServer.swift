@@ -38,7 +38,7 @@ final class AgentServer {
         guard message["method"] as? String == "tools/call", let params = message["params"] as? [String: Any], let name = params["name"] as? String else { return mine }
         let args = params["arguments"] as? [String: Any] ?? [:]
         if let sim = args["sim"] as? String, !sim.isEmpty { return "sim:" + sim }
-        if AgentTools.driving.contains(name) || name == "close", let s = try? tools.sim(args) { return "sim:" + tools.id(s) }
+        if AgentTools.driving.contains(name) || name == "close" || AgentTools.savesCheckpoint(name, args), let s = try? tools.sim(args) { return "sim:" + tools.id(s) }
         // A launch waits for its app to start: beside other agents' launches, but one at a time for one target.
         if name == "launch" { return "launch:" + ((args["apk"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? hint.cwd?.path ?? "-") }
         return mine
