@@ -494,6 +494,13 @@ in its target's, and an agent's other calls run in that agent's: an agent waitin
 not hold up another agent's device. Two calls on one simulator still take turns, in the order they arrived.
 `build`, `changes`, `review`, `tests`, `snapshots` and `replay` wait beside everything, as before.
 
+**A slow call says where its time went.** A call that waited more than 2 s before its tool began (for its turn, for
+git, for the app's main thread, or for its repository to be added), or took more than 30 s in all, leaves one line
+in this Mac's system log: the tool's name and those times, and nothing of what the call was given or answered.
+`log show --last 1h --predicate 'subsystem == "io.github.aglose.greenroom" AND category == "agent"'` reads them.
+Git itself takes turns: a pass over every worktree of a large repository runs a few at a time, behind any call an
+agent or the person waits for.
+
 ## The agent's session is recorded
 
 While an agent drives a session's simulator, Greenroom records its screen: the first action starts

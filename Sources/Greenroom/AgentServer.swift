@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Network
 
 /// The agent interface: the Model Context Protocol, served by the running app so an agent and the person at the Mac
@@ -179,11 +180,22 @@ final class AgentServer {
         let hint = AgentServer.hint(headers)
         let isSlow = message["method"] as? String == "tools/call"
             && AgentTools.slow.contains(((message["params"] as? [String: Any])?["name"] as? String) ?? "")
+        let asked = Date()
         let run = { [weak self] in
             guard let self else { return }
+            var spent = Spent()
+            spent.turn = Date().timeIntervalSince(asked)
+            let isCall = message["method"] as? String == "tools/call"
             let args = (message["params"] as? [String: Any])?["arguments"] as? [String: Any] ?? [:]
-            let who = message["method"] as? String == "tools/call" ? self.connect(hint, worktree: AgentServer.named(args, hint)) : self.note(hint)
-            if let answer = self.dispatch(message, connection: who) { self.respond(connection, 200, json: answer) }
+            let who = isCall ? self.connect(hint, worktree: AgentServer.named(args, hint), &spent) : self.note(hint)
+            let found = Date()
+            let answer = self.dispatch(message, connection: who)
+            spent.tool = Date().timeIntervalSince(found)
+            if isCall, let name = (message["params"] as? [String: Any])?["name"] as? String,
+               AgentTools.tools.contains(where: { $0.name == name }), let line = spent.line(name) {   // a tool's own name only: never text a caller made up
+                AgentServer.log.notice("\(line, privacy: .public)")
+            }
+            if let answer { self.respond(connection, 200, json: answer) }
             else { self.respond(connection, 202, "") }   // a notification: nothing to answer
         }
         if isSlow { slow.async(execute: run); return }
@@ -235,25 +247,53 @@ final class AgentServer {
         return c
     }
 
+    /// Where a tool call's time went, in seconds: waiting for its turn in its lane, then finding its session (git,
+    /// the main thread, adding its repository), then the tool itself. A call that was slow before its tool began,
+    /// or slow in all, says so in this Mac's system log: the tool's name and these numbers, nothing of what it was
+    /// given or answered. That is how a slow call is told apart afterwards (issue 112), since nothing can be
+    /// attached to the release app to look. Read with
+    /// `log show --last 1h --predicate 'subsystem == "io.github.aglose.greenroom" AND category == "agent"'`.
+    private static let log = Logger(subsystem: "io.github.aglose.greenroom", category: "agent")
+    struct Spent {
+        var turn = 0.0, git = 0.0, main = 0.0, adopt = 0.0, tool = 0.0
+        /// Before its tool began, a call is only waiting: over this is worth a line.
+        static let slowBefore = 2.0
+        /// `launch`, `build`, `review` and others wait by design: only a long call is worth a line for its tool's time.
+        static let slowInAll = 30.0
+
+        func line(_ name: String) -> String? {
+            let before = turn + git + main + adopt
+            guard before >= Spent.slowBefore || before + tool >= Spent.slowInAll else { return nil }
+            func s(_ t: Double) -> String { String(format: "%.1f s", t) }
+            return "agent call \(name) took \(s(before + tool)): \(s(turn)) waiting for its turn, \(s(git)) in git and "
+                + "\(s(main)) for the main thread finding its session, \(s(adopt)) adding its repository, \(s(tool)) in the tool"
+        }
+    }
+
     /// The connection of a request, tied to the session of its folder, or for this call alone to the worktree it
     /// names. (Not from then on: subagents share a shim, and one's switch would move the others.) On the tool queue,
     /// never the main thread.
-    private func connect(_ hint: (cwd: URL?, parent: Int32?), worktree: URL?) -> AgentTools.Connection {
+    private func connect(_ hint: (cwd: URL?, parent: Int32?), worktree: URL?, _ spent: inout Spent) -> AgentTools.Connection {
         var c = note(hint)
         c.session = nil
         let key = AgentServer.key(hint)
         if let worktree {
             c.asked = true
-            (c.session, c.why) = tie(worktree, cwd: hint.cwd)
+            (c.session, c.why) = tie(worktree, cwd: hint.cwd, &spent)
             guard let s = c.session else { return c }
             c.worktrees.insert(s.worktree.path)
             // What is kept is still the folder's own session: only that this agent works in that worktree too is added.
             knownLock.lock(); known[key]?.worktrees.insert(s.worktree.path); knownLock.unlock()
             return c
         }
-        if let cwd = hint.cwd, let top = tools.blocking({ await Git.toplevel(of: cwd) }) {
-            c.session = DispatchQueue.main.sync { tools.workbench?.sessions.session(atWorktree: top) }
-            if c.session == nil { (c.session, c.why) = adopt(top) }
+        if let cwd = hint.cwd {
+            let began = Date()
+            let top = tools.blocking { await Git.toplevel(of: cwd) }
+            spent.git = Date().timeIntervalSince(began)
+            if let top {
+                c.session = onMain(&spent) { tools.workbench?.sessions.session(atWorktree: top) }
+                if c.session == nil { (c.session, c.why) = adopt(top, &spent) }
+            }
         }
         knownLock.lock()
         if let now = known[key] { c.worktrees = now.worktrees }   // one named meanwhile, by another of its calls
@@ -262,9 +302,19 @@ final class AgentServer {
         return c
     }
 
+    /// Asks the main thread, and counts the wait.
+    private func onMain<T>(_ spent: inout Spent, _ body: () -> T) -> T {
+        let asked = Date()
+        defer { spent.main += Date().timeIntervalSince(asked) }
+        return DispatchQueue.main.sync(execute: body)
+    }
+
     /// The session of the worktree a call names, or why it has none: it must be a worktree of the repository the
     /// agent was started in. One Greenroom does not list yet is brought as a call made from inside it would be.
-    private func tie(_ folder: URL, cwd: URL?) -> (Session?, String?) {
+    private func tie(_ folder: URL, cwd: URL?, _ spent: inout Spent) -> (Session?, String?) {
+        // All of it is git but what the main thread and adding the repository took.
+        let began = Date(), others = spent.main + spent.adopt
+        defer { spent.git += Date().timeIntervalSince(began) - (spent.main + spent.adopt - others) }
         guard let cwd, let home = tools.blocking({ await Git.mainCheckout(of: cwd)?.resolvingSymlinksInPath() }) else {
             return (nil, "worktree names another worktree of the repository the agent was started in, and it was not started in one")
         }
@@ -274,15 +324,15 @@ final class AgentServer {
         }
         let repository = tools.blocking { await Git.commonDir(containing: cwd) }
         guard let top = tools.blocking({ await Git.toplevel(of: folder) }), repository != nil, tools.blocking({ await Git.commonDir(containing: folder) }) == repository,
-              !DispatchQueue.main.sync(execute: { tools.workbench?.sessions.mainBuilds.isTrunk(top) ?? false }) else {
+              !onMain(&spent, { tools.workbench?.sessions.mainBuilds.isTrunk(top) ?? false }) else {
             return (nil, "worktree: \(folder.path) is not a worktree of \(home.lastPathComponent), the repository the agent was started in (git worktree list has them)")
         }
         // Not the worktree a folder inside happens to be in: what is left of a removed worktree under the main checkout is not the main checkout.
         guard AgentServer.sameFolder(folder, top) else {
             return (nil, "worktree: \(folder.path) is a folder inside the worktree \(top.path): pass the worktree's own path")
         }
-        if let s = DispatchQueue.main.sync(execute: { tools.workbench?.sessions.session(atWorktree: top) }) { return (s, nil) }
-        let (session, why) = adopt(top)
+        if let s = onMain(&spent, { tools.workbench?.sessions.session(atWorktree: top) }) { return (s, nil) }
+        let (session, why) = adopt(top, &spent)
         return (session, session == nil ? "worktree: \(folder.path) is not a worktree of a repository added to Greenroom" + (why.map { " (\($0))" } ?? "") : nil)
     }
 
@@ -297,7 +347,9 @@ final class AgentServer {
     /// worktree holds an Android app, the person did not remove that repository, and agents are not paused. A new
     /// worktree of a repository already added is only shown. Answers the session, or why there is none. On the tool
     /// queue, never the main thread.
-    private func adopt(_ top: URL) -> (Session?, String?) {
+    private func adopt(_ top: URL, _ spent: inout Spent) -> (Session?, String?) {
+        let began = Date()
+        defer { spent.adopt += Date().timeIntervalSince(began) }
         guard AgentAdoption.enabled, let sessions = DispatchQueue.main.sync(execute: { tools.workbench?.sessions }) else { return (nil, nil) }
         let done = DispatchSemaphore(value: 0)
         var found: URL?

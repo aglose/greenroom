@@ -1,8 +1,9 @@
 import CoreServices
 import Foundation
 
-/// Git through `/usr/bin/git`, always off the main thread: a worktree's list, its branch, head, whether it has
-/// changes and how far ahead of its upstream it is, and a merge base. Nothing here writes to a repository.
+/// Git through `/usr/bin/git`, always off the main thread and off the shared thread pools: a worktree's list, its
+/// branch, head, whether it has changes and how far ahead of its upstream it is, and a merge base. Nothing here
+/// writes to a repository.
 enum Git {
     struct Worktree: Equatable {
         var path: URL
@@ -43,14 +44,34 @@ enum Git {
     /// Switches off what a repository's own configuration could use to run a program: its fsmonitor hook and its hooks.
     private static let safe = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 
+    /// Who waits for a call. A pass over every worktree (the sidebar's refresh) is `.scan`: it is asked for by
+    /// nobody in particular and comes in hundreds, so it takes turns behind everything else (`GitTurns`).
+    enum Lane { case caller, scan }
+
+    /// How many git processes run at once, and how many of them a scan may be. Calls beyond that wait their turn.
+    static let width = max(4, ProcessInfo.processInfo.activeProcessorCount)
+    static let scanWidth = max(2, width / 2)
+    static let turns = GitTurns(width: width, scanWidth: scanWidth)
+    /// The timeouts' own queue. On a global queue a timeout waits for a free thread of the shared pool, which is
+    /// what a pile of slow calls uses up: under such a pile a 1 s timeout was seen to fire after 60 s.
+    private static let timeouts = DispatchQueue(label: "greenroom-git-timeouts", qos: .userInitiated)
+
     /// Runs git in `dir` and gives its standard output, or nil when it failed or took longer than `timeout`.
-    static func run(_ args: [String], in dir: URL, timeout: TimeInterval = 20) async -> String? {
+    static func run(_ args: [String], in dir: URL, lane: Lane = .caller, timeout: TimeInterval = 20) async -> String? {
         guard available else { return nil }
-        return await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .userInitiated).async {
+        return await exec(git, safe + args, in: dir, lane: lane, timeout: timeout)
+    }
+
+    /// Runs a program as `run` runs git: when its turn comes, on a thread of its own, stopped after `timeout`
+    /// (counted from its start). Never on the shared thread pools: a call blocks its thread until the program ends,
+    /// and a few hundred of them at once (86 worktrees, five calls each) left no thread for anything else that
+    /// uses the pool, an agent's call included (issue 112).
+    static func exec(_ program: URL, _ args: [String], in dir: URL, lane: Lane = .caller, timeout: TimeInterval = 20) async -> String? {
+        await withCheckedContinuation { cont in
+            turns.run(lane) {
                 let p = Process()
-                p.executableURL = git
-                p.arguments = safe + args
+                p.executableURL = program
+                p.arguments = args
                 p.currentDirectoryURL = dir
                 var env = ProcessInfo.processInfo.environment
                 env["GIT_OPTIONAL_LOCKS"] = "0"      // reading status must not take the index lock a commit needs
@@ -63,7 +84,7 @@ enum Git {
                 p.standardInput = FileHandle.nullDevice
                 guard (try? p.run()) != nil else { cont.resume(returning: nil); return }
                 let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: killer)
+                timeouts.asyncAfter(deadline: .now() + timeout, execute: killer)
                 let data = out.fileHandleForReading.readDataToEndOfFile()
                 p.waitUntilExit()
                 killer.cancel()
@@ -121,20 +142,20 @@ enum Git {
 
     /// `git worktree list --porcelain`: the main checkout first, then the linked worktrees. Bare entries and
     /// worktrees whose folder is gone are left out.
-    static func worktrees(of repo: URL) async -> [Worktree] {
-        guard let out = await run(["worktree", "list", "--porcelain"], in: repo) else { return [] }
+    static func worktrees(of repo: URL, lane: Lane = .caller) async -> [Worktree] {
+        guard let out = await run(["worktree", "list", "--porcelain"], in: repo, lane: lane) else { return [] }
         return parseWorktrees(out)
             .filter { !$0.isBare && !$0.isPrunable && FileManager.default.fileExists(atPath: $0.path.path) }
             .map { var w = $0; w.path = w.path.resolvingSymlinksInPath(); return w }
     }
 
     /// A worktree's branch, head, changes, commits ahead of its upstream, and the date of its newest source change.
-    static func state(of worktree: URL) async -> State? {
-        async let headOut = run(["rev-parse", "HEAD"], in: worktree)
-        async let branchOut = run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: worktree)
-        async let aheadOut = run(["rev-list", "--count", "@{upstream}..HEAD"], in: worktree)   // fails with no upstream: 0
-        async let dateOut = run(["log", "-1", "--format=%ct"], in: worktree)
-        async let statusOut = run(["status", "--porcelain=v1", "-z"], in: worktree, timeout: 8)
+    static func state(of worktree: URL, lane: Lane = .caller) async -> State? {
+        async let headOut = run(["rev-parse", "HEAD"], in: worktree, lane: lane)
+        async let branchOut = run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: worktree, lane: lane)
+        async let aheadOut = run(["rev-list", "--count", "@{upstream}..HEAD"], in: worktree, lane: lane)   // fails with no upstream: 0
+        async let dateOut = run(["log", "-1", "--format=%ct"], in: worktree, lane: lane)
+        async let statusOut = run(["status", "--porcelain=v1", "-z"], in: worktree, lane: lane, timeout: 8)
         let head = (await headOut?.trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
         let branch = await branchOut?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Freshly initialized repositories have an unborn HEAD (branch exists, no commits yet).
@@ -180,6 +201,68 @@ enum Git {
         guard !a.hasPrefix("-"), !b.hasPrefix("-"), let out = await run(["merge-base", "--", a, b], in: dir) else { return nil }
         let sha = out.trimmingCharacters(in: .whitespacesAndNewlines)
         return sha.isEmpty ? nil : sha
+    }
+}
+
+/// Whose turn it is to run git (`Git.exec`). At most `width` calls run at once, each on a thread of its own, and at
+/// most `scanWidth` of them belong to a scan. A waiting caller starts before a waiting scan, so a call a person or
+/// an agent waits for is never behind a pass over every worktree.
+final class GitTurns: @unchecked Sendable {
+    let width: Int
+    let scanWidth: Int
+    private let lock = NSLock()
+    private var running = 0
+    private var scanning = 0
+    private var callers: [() -> Void] = []
+    private var scans: [() -> Void] = []
+    private var most = (all: 0, scans: 0)
+    /// The most that ran at once, in all and of scans (the check reads them).
+    var peak: (all: Int, scans: Int) { lock.lock(); defer { lock.unlock() }; return most }
+
+    init(width: Int, scanWidth: Int) {
+        self.width = max(1, width)
+        self.scanWidth = min(max(1, scanWidth), self.width)
+    }
+
+    /// Runs `job` when its turn comes. `job` blocks until its work is done: that is what holds the turn.
+    func run(_ lane: Git.Lane, _ job: @escaping () -> Void) {
+        lock.lock()
+        if lane == .scan { scans.append(job) } else { callers.append(job) }
+        let next = admit()
+        lock.unlock()
+        next.forEach(start)
+    }
+
+    /// The jobs that may start now, counted as running. With the lock held.
+    private func admit() -> [(Git.Lane, () -> Void)] {
+        var out: [(Git.Lane, () -> Void)] = []
+        while running < width {
+            if !callers.isEmpty {
+                out.append((.caller, callers.removeFirst()))
+            } else if !scans.isEmpty, scanning < scanWidth {
+                out.append((.scan, scans.removeFirst()))
+                scanning += 1
+            } else {
+                break
+            }
+            running += 1
+        }
+        most = (max(most.all, running), max(most.scans, scanning))
+        return out
+    }
+
+    private func start(_ lane: Git.Lane, _ job: @escaping () -> Void) {
+        let thread = Thread { [self] in
+            job()
+            lock.lock()
+            running -= 1
+            if lane == .scan { scanning -= 1 }
+            let next = admit()
+            lock.unlock()
+            next.forEach(start)
+        }
+        thread.name = lane == .scan ? "greenroom-git-scan" : "greenroom-git"
+        thread.start()
     }
 }
 
