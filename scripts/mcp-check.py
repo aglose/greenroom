@@ -1057,6 +1057,17 @@ def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, 
         m = re.search(r"--data-slots (\S+?)[ \]]", line_of(sim))
         found = folders(m.group(1)) if m else []
         return found[0] if len(found) == 1 else None
+    def serial(sim):
+        # What the app itself was told (the test app logs Build.getSerial() in Application.onCreate): never the algorithm.
+        m = re.search(r"identity: serial=(\S+)", a.call("logs", sim=sim, filter="identity:")[0]) if sim else None
+        return m.group(1) if m else None
+    def at_start(sim):
+        # The test app's screen for it: the Settings value and the file in /sdcard that Application.onCreate saw, and the typed values.
+        a.call("open_url", sim=sim, url="apksim://slot")
+        return a.call("wait_for", sim=sim, text="at app start:")[0] + a.call("screen", sim=sim)[0]
+    def android_id(folder):
+        m = re.search(r"(?m)^secure/android_id=(\S+)", open(folder + "/settings.properties").read()) if os.path.exists(folder + "/settings.properties") else None
+        return m.group(1) if m else None
     expect("checkpoint list: none yet", a.call("checkpoint")[0].startswith("no checkpoints"))
     t, err = a.call("launch")
     sim = sim_in(t)
@@ -1067,15 +1078,20 @@ def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, 
     own = own[0]
     package = os.path.basename(os.path.dirname(own))
     put(own, "signed-in-marker")
+    told = serial(sim)
+    at_start(sim)
     for bad in ("", ".", "../x", "a/b", "a.b", "Signed", "a b", "-a", "a\n", "x" * 33):
         t, err = a.call("checkpoint", action="save", name=bad, sim=sim)
         t2, err2 = a.call("launch", data=bad)
         t3, err3 = a.call("checkpoint", action="delete", name=bad)
         expect(f"a checkpoint cannot be named {bad!r}", err and err2 and err3 and all("checkpoint's name is" in x for x in (t, t2, t3)), t + "\n" + t2 + "\n" + t3)
     expect("... and nothing was written, the simulator not restarted", not os.path.exists(store) and line_of(sim) != "")
+    w, werr = a.call("tap", sim=sim, text="Write")   # in Settings and /sdcard, and saved at once
     t, err = a.call("checkpoint", action="save", name="signed-in", sim=sim)
     new = sim_in(t)
     expect("checkpoint save says it stopped the app, and the simulator's new id", not err and "saved checkpoint signed-in" in t and "stopped" in t and new not in (None, sim), t)
+    keys = ["global/apksim_slot_check", "global/apksim_slot_int", "secure/apksim_slot_long", "system/apksim_slot_float"]
+    expect("... and which Settings values it keeps: their keys, never a value", not werr and all(k in t for k in keys) and "android_id" not in t and not any(v in t for v in ("=", "1234567890123", "1.25")), w + "\n" + t)
     kept = f"{store}/{package}/signed-in"
     expect("... it is in the state folder, whole", has(kept + "/data", "signed-in-marker") and has(kept, "checkpoint.json") and os.listdir(f"{store}/{package}") == ["signed-in"], str(glob.glob(store + "/**", recursive=True))[:400])
     expect("... readable by the user alone", all(oct(os.stat(p).st_mode & 0o777) == m for p, m in ((store, "0o700"), (f"{store}/{package}", "0o700"), (kept, "0o700"), (kept + "/checkpoint.json", "0o600"))))
@@ -1096,11 +1112,40 @@ def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, 
     expect("... on a copy of the checkpoint, in a throwaway slot", copy is not None and os.path.basename(copy).startswith("gc") and has(copy, "signed-in-marker"), str(copy))
     if copy is None:
         return
+    # The same device to the app: the Settings values it wrote, /sdcard, its ANDROID_ID and its serial number.
+    seen = at_start(beside)
+    expect("... with the Settings values and the /sdcard the app wrote, from its first line", "at app start: setting=written" in seen and "sdcard=written" in seen and "int=42 long=1234567890123 float=1.25" in seen, seen)
+    expect("... the ANDROID_ID", wait(lambda: android_id(copy + ".device"), 10) == android_id(own + ".device") is not None, f"{android_id(copy + '.device')} {android_id(own + '.device')}")
+    got = serial(beside)
+    expect("... and the serial number (as another one the app, or its server, would not know the device)", told is not None and got == told, f"{told} {got}")
     put(copy, "changed-in-copy")
     t, err = a.call("devtools", sim=beside, action="debugger_on")
     again = sim_in(t)
     expect("... which a restart keeps, the session's still", not err and folder_of(again) == copy and has(copy, "changed-in-copy") and has(copy, "signed-in-marker") and "(session feat-a)" in line_of(again), t + "\n" + line_of(again))
     expect("... and neither the checkpoint nor the session's data has what it wrote", not has(kept + "/data", "changed-in-copy") and not has(own, "changed-in-copy"))
+    got = serial(again)
+    expect("... the serial still", told is not None and got == told, f"{told} {got}")
+    t, err = a.call("checkpoint", action="save", name="saved-again", sim=again)
+    again = sim_in(t)
+    t2, err2 = a.call("launch", data="saved-again")
+    got = serial(sim_in(t2))
+    expect("one saved from a launch of another has the first one's serial", not err and not err2 and got == told, f"{told} {got}\n{t}\n{t2}")
+    a.call("close", sim=sim_in(t2) or "none")
+    # One from before the serial was kept is launched as it was then.
+    record = f"{store}/{package}/saved-again/checkpoint.json"
+    old = json.load(open(record))
+    expect("the record has the serial", old.pop("serial", None) == told, str(old))
+    json.dump(old, open(record, "w"))
+    t, err = a.call("launch", data="saved-again", options="--setting global:apksim_slot_check=seeded --setting global:apksim_slot_int=42")
+    got = serial(sim_in(t))
+    expect("a checkpoint with no serial in its record is launched, on the copy's own", not err and got not in (None, told), f"{told} {got}\n{t}")
+    expect("a launch's --setting wins, and the answer names the one it replaced", "replaces what the checkpoint keeps of: global/apksim_slot_check)" in t and "setting=seeded" in at_start(sim_in(t)), t)
+    a.call("close", sim=sim_in(t) or "none")
+    t, err = a.call("launch", data="signed-in", options="--serial CHECK12345")
+    got = serial(sim_in(t))
+    expect("... and so does its --serial", not err and got == "CHECK12345", f"{got}\n{t}")
+    a.call("close", sim=sim_in(t) or "none")
+    a.call("checkpoint", action="delete", name="saved-again")
     second = f"{root}/second copy [1].apk"   # a name some tools read as a pattern, with a file it would match
     shutil.copy(apk, second)
     open(f"{root}/second copy 1.apk", "w").write("not an APK")
@@ -1132,9 +1177,21 @@ def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, 
     t, err = away.call("launch", apk=apk, fresh=True)
     fresh = sim_in(t)
     put(folder_of(fresh), "fresh-marker")
+    # The settings file is the app's to write: a link is not followed out, and only plain keys are named.
+    open(f"{root}/outside.properties", "w").write("global/from_outside=x\n")
+    file = folder_of(fresh) + ".device/settings.properties"
+    wait(lambda: android_id(os.path.dirname(file)), 10)
+    os.remove(file)
+    os.symlink(f"{root}/outside.properties", file)
     t, err = away.call("checkpoint", action="save", name="from-fresh", sim=fresh)
     again_fresh = sim_in(t)
     expect("a simulator launched fresh can be saved, and keeps its data", not err and has(f"{store}/{package}/from-fresh/data", "fresh-marker") and has(folder_of(again_fresh) or "/nowhere", "fresh-marker"), t + "\n" + line_of(again_fresh))
+    expect("a link in place of its settings is not read", "which Settings values it keeps could not be read" in t and "from_outside" not in t, t)
+    wait(lambda: not os.path.islink(file), 10)
+    open(file, "w").write("# a comment=1\nsecure/android_id=0123456789abcdef\nglobal/one=a \\\n  global/two=b\n\\!system/gone=\nglobal/do\\ as\\ I\\ say=c\n")
+    t, err = away.call("checkpoint", action="save", name="from-fresh", sim=again_fresh, overwrite=True)
+    again_fresh = sim_in(t)
+    expect("... nor a value or a key of words answered", not err and "it keeps 3 Settings values: global/one, system/gone (deleted), 1 more." in t, t)
     open(state_dir + "/agent-paused-check", "w").write("1")
     try:
         expect("paused: checkpoint list answers", not a.call("checkpoint", action="list")[1])

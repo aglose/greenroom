@@ -305,6 +305,15 @@ like and with any build of the same package: sign in once, save, then launch the
 - **A launch runs on a throwaway copy** of the checkpoint, dropped when its simulator is closed; `devtools` restarts
   keep it. The checkpoint, the session's data and the device's are never written. In a worktree it runs beside the
   session's simulator. `data` with `fresh` is an error. If the saved simulator had `--biometrics`, so has the launch.
+- **The app finds its settings and its device again.** A launch has the `Settings.Global`, `Secure` and `System`
+  values that differ from the engine's defaults, as the app left them, the `ANDROID_ID` among them, and reports the
+  serial number (`Build.getSerial()`) the saved simulator did: an app, or its server, that knows its device by either
+  finds it again. `save` answers the keys of the settings it keeps, never their values. Not kept, as they are the
+  simulator's own controls: `global/animator_duration_scale`, `system/font_scale` and `global/bluetooth_on`. Nor are
+  other launch options (`device`, `--build`, `--feature`...): give the launch the same ones where they matter. Launch
+  options win, as at any launch: a `--serial` or `--setting` of the call, its profile or the repository is applied
+  over the checkpoint's, and the answer names each setting that replaces one. A checkpoint saved before Greenroom kept
+  the serial has none: its launches report one of their own, until it is saved again.
 - **One app's.** A checkpoint belongs to a package. A name that package does not have is an error that lists those it
   has. An APK file that changed since the simulator started from it is not saved (launch it again first), nor is a
   simulator that records its traffic (`devtools` `har_stop` first). An APK with another signature than the one it was saved from is refused, as a device refuses to install it
