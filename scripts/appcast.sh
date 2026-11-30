@@ -7,6 +7,10 @@
 #   --dmg PATH                  newly built Greenroom-VERSION.dmg (required)
 #   --download-url-prefix URL   base URL where the DMG and .delta files will be hosted (required)
 #   --out DIR                   output directory for appcast.xml and *.delta (default: build/appcast)
+#   --feed DIR                  keep the working feed (the DMGs, the deltas, Sparkle's cache of unpacked apps) in DIR
+#                               for a second run. release.yml runs this once on the image before Apple has notarized
+#                               it, which makes the deltas (minutes), and again on the stapled image: the deltas
+#                               depend on the app alone and are kept, the image's own signature and length are new.
 #   --previous-dir DIR          local directory of previous Greenroom-*.dmg files to diff against
 #   --fetch-previous N          download the last N published GitHub releases' DMGs to diff against (default: 0)
 #   --repo OWNER/NAME           GitHub repo for --fetch-previous (default: aglose/greenroom)
@@ -19,7 +23,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SPARKLE="$ROOT/.build/artifacts/sparkle/Sparkle/bin"
 
-DMG=; PREFIX=; OUT="$ROOT/build/appcast"
+DMG=; PREFIX=; OUT="$ROOT/build/appcast"; KEEP=
 PREVIOUS_DIR=; FETCH_PREVIOUS=0; REPO="aglose/greenroom"; EXCLUDE_TAG=
 MAX_DELTAS=5; ED_KEY_FILE=; ACCOUNT=
 
@@ -27,6 +31,7 @@ while [[ $# -gt 0 ]]; do case "$1" in
   --dmg) DMG=$2; shift 2 ;;
   --download-url-prefix) PREFIX=$2; shift 2 ;;
   --out) OUT=$2; shift 2 ;;
+  --feed) KEEP=$2; shift 2 ;;
   --previous-dir) PREVIOUS_DIR=$2; shift 2 ;;
   --fetch-previous) FETCH_PREVIOUS=$2; shift 2 ;;
   --repo) REPO=$2; shift 2 ;;
@@ -45,8 +50,9 @@ esac; done
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/greenroom-appcast.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
-FEED="$WORK/feed"
+FEED="${KEEP:-$WORK/feed}"
 mkdir -p "$FEED"
+rm -f "$FEED/appcast.xml"   # an earlier run's: written afresh, for the image as it is now
 
 # Capture piped key before any subcommand (such as gh) can touch stdin.
 KEY_ARGS=()
@@ -68,6 +74,7 @@ copy_dmg() { # SRC DST
 }
 
 DMG_NAME=$(basename "$DMG")
+rm -f "$FEED/$DMG_NAME"
 copy_dmg "$DMG" "$FEED/$DMG_NAME"
 
 shopt -s nullglob
@@ -111,10 +118,25 @@ fi
 grep -q 'sparkle:edSignature=' "$FEED/appcast.xml" || { echo "error: appcast.xml is missing sparkle:edSignature" >&2; exit 1; }
 grep -Fq "$DMG_NAME" "$FEED/appcast.xml" || { echo "error: appcast.xml does not contain $DMG_NAME (is a previous release newer?)" >&2; exit 1; }
 
-# Verify every delta referenced in appcast.xml exists in $FEED.
+# What the appcast says of a file is true of the file as it is here: its length, and for the image its signature by
+# this key. (A second run on the stapled image must not keep the first one's.)
+enclosure() { { grep -oE "<enclosure[^>]*/$1\"[^>]*>" "$FEED/appcast.xml" || true; } | head -1; }
+length_holds() { # NAME
+  local len; len=$(enclosure "$1" | sed -n 's/.* length="\([0-9]*\)".*/\1/p')
+  [[ "$len" == "$(stat -f%z "$FEED/$1")" ]] || { echo "error: appcast.xml says $1 is ${len:-?} bytes, it is $(stat -f%z "$FEED/$1")" >&2; exit 1; }
+}
+length_holds "$DMG_NAME"
+# generate_appcast leaves the image unsigned when the key is not the app's SUPublicEDKey: no installed copy would take it.
+SIG=$(enclosure "$DMG_NAME" | sed -n 's/.*sparkle:edSignature="\([^"]*\)".*/\1/p')
+[[ -n "$SIG" ]] || { echo "error: appcast.xml has no signature for $DMG_NAME (is the key the app's SUPublicEDKey?)" >&2; exit 1; }
+"$SPARKLE/sign_update" --verify "${KEY_ARGS[@]}" "$FEED/$DMG_NAME" "$SIG" </dev/null \
+  || { echo "error: the signature appcast.xml gives for $DMG_NAME is not that file's" >&2; exit 1; }
+
+# Every delta referenced in appcast.xml exists in $FEED, with the length the appcast gives.
 while IFS= read -r delta_name; do
   [[ -z "$delta_name" ]] && continue
   [[ -f "$FEED/$delta_name" ]] || { echo "error: appcast.xml references missing delta $delta_name" >&2; exit 1; }
+  length_holds "$delta_name"
 done < <(grep -oE '[^/"'\'']+\.delta' "$FEED/appcast.xml" | sort -u || true)
 
 mkdir -p "$OUT"
@@ -124,12 +146,13 @@ cp "$FEED/appcast.xml" "$OUT/appcast.xml"
 full_bytes=$(stat -f%z "$DMG")
 printf 'full:  %s (%.1f MB)\n' "$DMG_NAME" "$(awk -v b="$full_bytes" 'BEGIN { print b / 1048576 }')"
 for delta in "$FEED"/*.delta; do
+  grep -Fq "/$(basename "$delta")\"" "$FEED/appcast.xml" || continue   # one the appcast does not offer
   cp "$delta" "$OUT/$(basename "$delta")"
   delta_bytes=$(stat -f%z "$delta")
   pct=$(awk -v f="$full_bytes" -v d="$delta_bytes" 'BEGIN { printf "%.1f", (1 - d / f) * 100 }')
   printf 'delta: %s (%.2f MB, -%s%%)\n' "$(basename "$delta")" "$(awk -v b="$delta_bytes" 'BEGIN { print b / 1048576 }')" "$pct"
 done
 
-if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+if [[ -n "${GITHUB_ACTIONS:-}" && -z "$KEEP" ]]; then
   rm -rf "$HOME/Library/Caches/Sparkle_generate_appcast"
 fi
