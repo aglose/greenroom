@@ -72,8 +72,10 @@ final class DevHooks {
 
     /// Starts `apk` (default: the simulator's own) with `options` in place of `old`, once `old` has quit and let go of
     /// its data: so the new one finds the same data, and takes the old one's place on the stage and its selection.
-    /// Relaunches run one at a time, so several simulators never swap data slots.
+    /// Relaunches run one at a time, so several simulators never swap data slots. `--fresh` is left out: it emptied the
+    /// data once, when the simulator first started, and a restart on the same slot must find what the app has done since.
     func relaunch(_ old: Simulator, apk: URL? = nil, options: [String], then: ((Simulator?) -> Void)? = nil) {
+        let options = options.filter { $0 != "--fresh" }
         enqueue { [weak self] done in
             guard let self, let wb = self.workbench else { done(); then?(nil); return }
             let wasChosen = wb.selected === old
