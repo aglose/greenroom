@@ -213,6 +213,7 @@ enum ScriptsCheck {
                 expect("no secret is ticked to begin with", model.ticked.isEmpty && model.variables.map(\.note) == ["secret", "secret"], model.variables.map(\.note).joined(separator: "|"))
                 let shown = NSHostingView(rootView: ScriptReviewView(model: model))
                 let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 620), styleMask: [.titled], backing: .buffered, defer: false)
+                shown.sizingOptions = []
                 win.contentView = shown
                 shown.layoutSubtreeIfNeeded()
                 try? await Task.sleep(nanoseconds: 500_000_000)

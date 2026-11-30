@@ -182,11 +182,14 @@ private struct ScriptBody: NSViewRepresentable {
         if let v = scroll.documentView as? NSTextView {
             v.isEditable = false
             v.isRichText = false
-            v.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-            v.textColor = Design.ink
             v.backgroundColor = NSColor(white: 0, alpha: 0.32)
             v.textContainerInset = NSSize(width: 8, height: 8)
-            v.string = text
+            // A line's wrapped rest is set in, so it is never taken for a line of its own (nor the other way round).
+            let wrap = NSMutableParagraphStyle()
+            wrap.headIndent = 36
+            wrap.paragraphSpacing = 2
+            v.textStorage?.setAttributedString(NSAttributedString(string: text, attributes: [
+                .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular), .foregroundColor: Design.ink, .paragraphStyle: wrap]))
             v.setAccessibilityLabel("The script")
         }
         scroll.hasVerticalScroller = true
