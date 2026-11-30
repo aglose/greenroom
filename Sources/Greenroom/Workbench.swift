@@ -269,6 +269,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         overrideBar.isHidden = true
 
         buildAgentHud()
+        // On a narrow stage a notice's words give way, and nothing else.
+        let overrideBarFits = overrideBar.leadingAnchor.constraint(greaterThanOrEqualTo: grid.leadingAnchor, constant: 14)
+        overrideBarFits.priority = .defaultLow + 1
         NSLayoutConstraint.activate([
             gridTop,
             loopStrip.topAnchor.constraint(equalTo: stack.topAnchor, constant: Design.barHeight + 8),
@@ -296,6 +299,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             connectStage.trailingAnchor.constraint(equalTo: grid.trailingAnchor),
             overrideBar.trailingAnchor.constraint(equalTo: grid.trailingAnchor, constant: -14),
             overrideBar.topAnchor.constraint(equalTo: grid.topAnchor, constant: 12),
+            overrideBarFits,
             agentHud.leadingAnchor.constraint(equalTo: grid.leadingAnchor, constant: 14),
             agentHud.topAnchor.constraint(equalTo: grid.topAnchor, constant: 12),
             agentHud.trailingAnchor.constraint(lessThanOrEqualTo: grid.trailingAnchor, constant: -14),
@@ -1134,6 +1138,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             guard let self, (note.object as AnyObject?) === self.selected else { return }
             self.refreshOverrides()
         }
+        NotificationCenter.default.addObserver(forName: Simulator.packageRead, object: nil, queue: .main) { [weak self] note in
+            guard let self, (note.object as AnyObject?) === self.selected else { return }
+            self.refreshOverrides()
+            self.networkPane.showExpected()
+        }
         // Requests arrive up to five times a second: the bar is rebuilt only when what it would say changes.
         NotificationCenter.default.addObserver(forName: Activity.requestsArrived, object: nil, queue: .main) { [weak self] note in
             guard let self, let sim = self.selected, (note.object as AnyObject?) === sim.activity else { return }
@@ -1268,15 +1277,17 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         return row
     }
 
-    /// The addresses the selected simulator's app keeps failing to connect to, less those the notice's × put away.
+    /// The addresses the selected simulator's app keeps failing to connect to, less those the notice's × put away and
+    /// those the person said this app is expected to fail on.
     private func currentUnreachable(for sim: Simulator) -> [Unreachable] {
         guard sim.isAlive else { return [] }
         let dismissed = unreachableDismissed[ObjectIdentifier(sim)] ?? []
-        return Unreachable.find(in: sim.activity.requests).filter { !dismissed.contains($0.address) }
+        return Unreachable.toWarn(Unreachable.find(in: sim.activity.requests), dismissed: dismissed, package: sim.package)
     }
 
     /// "Can't reach 127.0.0.1:8971 · nothing on this Mac is listening on port 8971": the address the app keeps trying
-    /// and why it can't work from here. Clicking it opens the network pane; × hides it until another address fails.
+    /// and why it can't work from here. Clicking it opens the network pane; × hides it until another address fails,
+    /// and Don't Warn keeps it away for the address it names in this app (the network pane lists those).
     private func makeUnreachableNotice(_ u: Unreachable, more: Int, on sim: Simulator) -> NSView {
         let color = Design.record
         let icon = NSImageView(image: NSImage(systemSymbolName: "wifi.exclamationmark", accessibilityDescription: "Can't reach a server") ?? NSImage())
@@ -1289,6 +1300,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         label.widthAnchor.constraint(lessThanOrEqualToConstant: 560).isActive = true
+        label.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true   // the address, which comes first, stays readable
         let all = unreachable.map { "\($0.address): \($0.reason) (\($0.failures) failed connects in the last minute)" }
         label.toolTip = all.joined(separator: "\n") + "\nClick to open the network pane."
         let open = GlassButton(symbol: nil, title: "Network", label: "Open the network pane", style: .well, target: nil, action: nil)
@@ -1296,6 +1308,22 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         open.heightAnchor.constraint(equalToConstant: 20).isActive = true
         open.layer?.cornerRadius = 10
         open.onPress = { [weak self] in self?.setShowingNetwork(true) }
+        var quiet: [NSView] = []
+        if let package = sim.package {   // without it there is no app to remember the address for: only × then
+            let b = GlassButton(symbol: nil, title: "Don't Warn", label: "Don't warn about \(u.address) in \(package) again (the network pane can undo it)", style: .well, target: nil, action: nil)
+            b.font = .systemFont(ofSize: 11, weight: .semibold)
+            b.heightAnchor.constraint(equalToConstant: 20).isActive = true
+            b.layer?.cornerRadius = 10
+            b.onPress = { [weak self] in
+                // The next address's notice takes this one's place: a double click's second press is not meant for it.
+                if let e = NSApp.currentEvent, e.type == .leftMouseDown || e.type == .leftMouseUp, e.clickCount > 1 { return }
+                ExpectedUnreachable.add(u.address, of: package)
+                self?.refreshOverrides()
+                self?.networkPane.showExpected()
+                self?.toast.show("No more warnings about \(u.address): Network can undo it")
+            }
+            quiet = [b]
+        }
         let close = GlassButton(symbol: "xmark", title: "", label: "Hide this notice", style: .well, target: nil, action: nil)
         close.heightAnchor.constraint(equalToConstant: 20).isActive = true
         close.layer?.cornerRadius = 10
@@ -1304,7 +1332,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             self.unreachableDismissed[ObjectIdentifier(sim), default: []].formUnion(self.unreachable.map(\.address))
             self.refreshOverrides()
         }
-        let row = NSStackView(views: [icon, label, open, close])
+        let row = NSStackView(views: [icon, label, open] + quiet + [close])
         row.spacing = 6
         row.edgeInsets = NSEdgeInsets(top: 2, left: 10, bottom: 2, right: 3)
         row.wantsLayer = true
@@ -2086,6 +2114,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             self?.networkRuleCount = count
             self?.refreshOverrides()
         }
+        networkPane.onExpectedChange = { [weak self] in self?.refreshOverrides() }
         timeline.onScrub = { [weak self] t in
             guard let self else { return }
             if !self.showingNetwork { self.setShowingNetwork(true) }

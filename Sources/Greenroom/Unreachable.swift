@@ -38,6 +38,12 @@ struct Unreachable: Equatable {
             .sorted { ($0.failures, $1.address) > ($1.failures, $0.address) }
     }
 
+    /// The ones worth a warning: not put away by the notice's ×, and not expected to fail in `package`'s app.
+    static func toWarn(_ found: [Unreachable], dismissed: Set<String>, package: String?) -> [Unreachable] {
+        let expected = package.map { ExpectedUnreachable.addresses(of: $0) } ?? []
+        return found.filter { !dismissed.contains($0.address) && !expected.contains($0.address) }
+    }
+
     /// `host:port` (with `[v6]:port`) apart; a DNS row is a bare name.
     static func split(_ s: String, dns: Bool) -> (host: String, port: Int?) {
         if dns { return (s, nil) }
@@ -97,6 +103,31 @@ struct Unreachable: Equatable {
         let o = [24, 16, 8, 0].map { (net >> UInt32($0)) & 0xFF }
         if a.mask == 0xFFFF_FF00 { return "\(o[0]).\(o[1]).\(o[2]).x" }
         return "\(o[0]).\(o[1]).\(o[2]).\(o[3])/\(a.mask.nonzeroBitCount)"
+    }
+}
+
+/// The addresses the person said an app is expected not to reach ("Don't warn" on the notice), by the app's package, so
+/// the next launch says nothing of them either. Kept in the app's preferences on this Mac only; a check has its own.
+enum ExpectedUnreachable {
+    private static let key = "unreachableExpected"
+    private static var memory: [String: [String]] = [:]
+
+    private static var all: [String: [String]] {
+        get { CheckedDefault.inCheck ? memory : UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:] }
+        set { if CheckedDefault.inCheck { memory = newValue } else { UserDefaults.standard.set(newValue, forKey: key) } }
+    }
+
+    /// In the order they were added.
+    static func addresses(of package: String) -> [String] { all[package] ?? [] }
+
+    static func add(_ address: String, of package: String) {
+        guard !addresses(of: package).contains(address) else { return }
+        all[package, default: []].append(address)
+    }
+
+    static func remove(_ address: String, of package: String) {
+        let rest = addresses(of: package).filter { $0 != address }
+        all[package] = rest.isEmpty ? nil : rest
     }
 }
 

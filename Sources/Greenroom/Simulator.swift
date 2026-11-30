@@ -41,6 +41,12 @@ final class Simulator {
     }
     /// Posted (main thread) when `permissionRequest` changes; the object is the simulator.
     static let permissionChanged = Notification.Name("GreenroomSimulatorPermissionChanged")
+    /// The package its APK names, read once off the main thread as it starts (set on the main thread); nil until then, and when it can't be read.
+    private(set) var package: String? {
+        didSet { NotificationCenter.default.post(name: Self.packageRead, object: self) }
+    }
+    /// Posted (main thread) when `package` is known; the object is the simulator.
+    static let packageRead = Notification.Name("GreenroomSimulatorPackageRead")
     private var partialLine = ""
     /// Whether the engine said the app needs `--move-shared-data` (a 4 KB-aligned native library whose writable data
     /// shares a 16 KB page with its code): set before the process ends, so the exit handler can relaunch with it.
@@ -114,6 +120,10 @@ final class Simulator {
             token = made
             tokenFile = file
             control += ["--control-token-file", file.path]
+        }
+        DispatchQueue.global(qos: .utility).async { [weak self, apk] in
+            guard let package = APKIdentity.package(of: apk) else { return }
+            DispatchQueue.main.async { self?.package = package }
         }
         process.arguments = control + options + [apk.path]
         self.options = options

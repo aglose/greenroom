@@ -179,6 +179,8 @@ version of it and adds the workbench.
   minute, and nothing to that host working since), the stage names it and the likely reason, in this Mac's terms:
   nothing on this Mac listening on that port, a local network this Mac isn't on, Tailscale off on this Mac, or a
   name that doesn't resolve. Network opens the network pane; × hides it until another address fails.
+  Don't Warn stops warning about the address it names in this app (its package), also on later launches; the network
+  pane lists those addresses under Not warned about, each with an × that warns again.
 - **Record** (⌥⌘R) turns the engine's flight recorder on: input, log, network, database and screen for the last
   minutes. File > Save Recording writes a `.apkrec` bundle; Save Recording and Open Timeline shows it in the
   engine's trace viewer, as does opening a `.apkrec` file. Bundles replay with `apksim replay`.
