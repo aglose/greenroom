@@ -15,6 +15,10 @@ final class Simulator {
     private(set) var state: State = .starting { didSet { if state != oldValue { onState?(state); NotificationCenter.default.post(name: Self.stateChanged, object: self) } } }
     private(set) var control: ControlChannel?
     private(set) var deviceSize = CGSize.zero
+    /// The device it runs as: what its launch names, then what the engine says (main thread only).
+    private var device = "phone"
+    /// The shape the device is drawn in (main thread only).
+    var shape: DeviceShape { DeviceShape(device: device, pictured: deviceSize) }
     private(set) var framesShown = 0
 
     /// Each decodable frame, on the frame reader's thread.
@@ -113,6 +117,7 @@ final class Simulator {
         }
         process.arguments = control + options + [apk.path]
         self.options = options
+        device = DeviceShape.launched(options)
         var env = ProcessInfo.processInfo.environment
         env["APKSIM_HOME"] = stateDir.path
         env["APKSIM_LOGCAT"] = "1"   // the app's android.util.Log lines go to the simulator's log file
@@ -229,7 +234,7 @@ final class Simulator {
             let size = CGSize(width: frame.width, height: frame.height)
             if size != self.deviceSize {
                 self.deviceSize = size
-                DispatchQueue.main.async { self.onSize?(size); Engine.shared.onChange?() }
+                DispatchQueue.main.async { self.onSize?(size); Engine.shared.onChange?(); self.askDevice() }
             }
             if let sample = self.decoder.sampleBuffer(for: frame) {
                 self.framesShown += 1
@@ -259,7 +264,21 @@ final class Simulator {
 
     func send(_ command: String, reply: ((String) -> Void)? = nil) {
         guard let control else { reply?("error: the simulator is still starting"); return }
-        control.send(command, reply: reply)
+        let switches = command.hasPrefix("device ") || command.hasPrefix("skin ")
+        control.send(command, reply: !switches ? reply : { [weak self] in
+            reply?($0)
+            self?.askDevice()   // the new one may have the pixels of the last
+        })
+    }
+
+    /// Learns the device it runs as now: a skin or a later `device` makes it another than its launch's, and the picture's
+    /// size alone does not tell that from a rotation.
+    private func askDevice() {
+        control?.send("device") { [weak self] answer in
+            guard let self, let now = DeviceShape.running(answer), now != self.device else { return }
+            self.device = now
+            self.onSize?(self.deviceSize)
+        }
     }
 
     /// Sends a command and waits for its answer. Never on the main thread (answers are delivered there).

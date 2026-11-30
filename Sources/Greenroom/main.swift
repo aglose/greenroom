@@ -37,6 +37,8 @@ if let i = arguments.firstIndex(of: "--map-impact-check"), i + 1 < arguments.cou
 }
 // `Greenroom --unreachable-check`: the stage's "Can't reach" notice from made-up network rows (UnreachableCheck).
 if arguments.contains("--unreachable-check") { UnreachableCheck.run() }
+// `Greenroom --device-shape-check`: which body a screen is drawn in, from made-up launches and sizes (DeviceShapeCheck).
+if arguments.contains("--device-shape-check") { DeviceShapeCheck.run() }
 // `Greenroom --map-layout-check`: the map's layout (MapLayout) on the fixtures.
 if arguments.contains("--map-layout-check") { MapLayoutCheck.run() }
 // `Greenroom --map-git-check DIR`: map snapshots in git refs, between a bare repository and two clones (MapGitCheck).

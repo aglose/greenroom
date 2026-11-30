@@ -295,22 +295,7 @@ final class SimulatorView: NSView {
 
     /// The device's size, or before its first picture, the size its kind of device usually has, so the body can
     /// stand on the stage while the app starts.
-    private var effectiveSize: CGSize {
-        if let s = simulator?.deviceSize, s.width > 0 { return s }
-        guard let sim = simulator else { return .zero }
-        var kind = "phone"
-        if let i = sim.options.firstIndex(of: "--device"), i + 1 < sim.options.count { kind = sim.options[i + 1] }
-        switch kind {
-        case "watch", "watch-large": return CGSize(width: 454, height: 454)
-        case "watch-small": return CGSize(width: 384, height: 384)
-        case "foldable": return CGSize(width: 1682, height: 1402)
-        case "pixel-10-pro-fold": return CGSize(width: 2076, height: 2152)
-        case "tablet": return CGSize(width: 2560, height: 1600)
-        case "desktop": return CGSize(width: 2560, height: 1440)
-        case "tv": return CGSize(width: 3840, height: 2160)
-        default: return CGSize(width: 822, height: 1782)
-        }
-    }
+    private var effectiveSize: CGSize { simulator?.shape.size ?? .zero }
 
     /// A ring that fades at a device position: where an agent touched, so the person can follow it.
     func flashTouch(deviceX: Int, deviceY: Int) {
@@ -341,18 +326,8 @@ final class SimulatorView: NSView {
         CATransaction.commit()
     }
 
-    /// What kind of body the device is drawn in, from its screen's shape.
-    private enum Body { case phone, fold, watch, flat }
-
-    private var body: Body {
-        let s = effectiveSize
-        guard s.width > 0, s.height > 0 else { return .phone }
-        let a = s.width / s.height
-        if abs(s.width - s.height) < 2, max(s.width, s.height) < 700 { return .watch }
-        if a > 0.8, a < 1.25 { return .fold }
-        if a > 1.25 && max(s.width, s.height) > 2000 { return .flat }   // tablet, desktop, TV
-        return .phone
-    }
+    /// What kind of body the device is drawn in.
+    private var body: DeviceShape.Body { simulator?.shape.body ?? .phone }
 
     private var kindName: String {
         if let i = simulator?.options.firstIndex(of: "--device"), let d = simulator?.options.dropFirst(i + 1).first {
@@ -429,16 +404,6 @@ final class SimulatorView: NSView {
         }
     }
 
-    private func screenRadius(_ r: CGRect) -> CGFloat {
-        let short = min(r.width, r.height)
-        switch body {
-        case .watch: return short / 2
-        case .phone: return short * 0.125
-        case .fold: return short * 0.04
-        case .flat: return short * 0.03
-        }
-    }
-
     override func layout() {
         super.layout()
         CATransaction.begin()
@@ -456,7 +421,7 @@ final class SimulatorView: NSView {
         display.frame = r
         let hasDevice = simulator != nil
         let b = bezel(forShortSide: min(r.width, r.height))
-        let screenR = screenRadius(r)
+        let screenR = simulator?.shape.screenRadius(short: min(r.width, r.height)) ?? 0
         display.cornerRadius = screenR
         placeholderLayer.frame = r
         placeholderLayer.cornerRadius = screenR
