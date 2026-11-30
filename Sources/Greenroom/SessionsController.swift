@@ -44,6 +44,8 @@ final class SessionsController {
             lock.lock(); defer { lock.unlock() }
             return cancelledAll || cancelledWorkspaces.contains(path)
         }
+        /// A newer refresh took this one's place: what it would still read is thrown away.
+        var isSuperseded: Bool { lock.lock(); defer { lock.unlock() }; return cancelledAll }
     }
     private var activeScanGate: ScanGate?
     /// Workspaces currently scanning local worktree `build/outputs/apk` directories.
@@ -655,6 +657,7 @@ final class SessionsController {
                 var live = Set<String>()
                 var complete = Git.available
                 for ws in spaces {
+                    if gate.isSuperseded { break }   // a newer refresh reads it all again: this one's answer is dropped
                     if !ws.skipLocalAPKScan { _ = AndroidProject.isApp(ws.root) }
                     let wsModule = ws.module
                     let wsRootPath = ws.root.path
@@ -663,7 +666,7 @@ final class SessionsController {
                     // right when there is no such branch. A base that is there, or any other, is the person's.
                     if ws.baseRef == Workspace.usualBase, !(await Git.isCommit("refs/remotes/" + ws.baseRef, in: ws.root)),
                        let base = await Git.defaultBase(of: ws.root), base != ws.baseRef { bases[wsRootPath] = base }
-                    let list = await Git.worktrees(of: ws.root)
+                    let list = await Git.worktrees(of: ws.root, lane: .scan)
                     if list.isEmpty {
                         complete = false   // git failed, or the repository moved: do not judge by it
                         let kept = before.filter { $0.workspace.path == ws.root.path }
@@ -679,15 +682,19 @@ final class SessionsController {
                     }
                     let worktrees = list.filter { !isTrunkPath($0.path) }
                     for wt in worktrees { live.insert(wt.path.path) }
-                    // Scan each workspace's worktrees concurrently so multi-worktree / monorepo scans do not stall.
+                    // Scan each workspace's worktrees concurrently so multi-worktree / monorepo scans do not stall, a few
+                    // at a time: all of them at once (86 worktrees) was hundreds of git calls and 86 walks of the
+                    // disk, which left the agents' own calls waiting for minutes (issue 112).
                     let results = await withTaskGroup(of: (Int, Session).self) { group -> [(Int, Session)] in
-                        for (idx, wt) in worktrees.enumerated() {
+                        var waiting = worktrees.enumerated().makeIterator()
+                        func addNext() {
+                            guard !gate.isSuperseded, let (idx, wt) = waiting.next() else { return }
                             group.addTask {
                                 let path = wt.path
                                 async let outputsTask: Session.Outputs? = skipLocalScan ? nil : Task.detached(priority: .utility) {
                                     SessionStore.newestAPK(in: path, module: wsModule, shouldCancel: { gate.isCancelled(workspace: wsRootPath) })
                                 }.value
-                                async let stateTask = Git.state(of: path)
+                                async let stateTask = Git.state(of: path, lane: .scan)
                                 let (outputs, state) = await (outputsTask, stateTask)
                                 if let state {
                                     return (idx, Session(worktree: path, workspace: ws.root, branch: state.branch, head: state.head,
@@ -707,8 +714,9 @@ final class SessionsController {
                                 }
                             }
                         }
+                        for _ in 0..<Git.scanWidth { addNext() }
                         var collected: [(Int, Session)] = []
-                        for await item in group { collected.append(item) }
+                        for await item in group { collected.append(item); addNext() }
                         return collected
                     }
                     for (_, session) in results.sorted(by: { $0.0 < $1.0 }) {
