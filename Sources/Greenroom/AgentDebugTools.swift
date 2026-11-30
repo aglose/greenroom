@@ -15,7 +15,8 @@ extension AgentTools {
         ("network_rule", "Mock, patch, fail or slow the app's requests (the Network pane's rules). action list (default), add, remove "
             + "or clear. add: method (GET, POST...), pattern (the address, * matches anything: https://api.example.com/v1/items*), "
             + "status (an HTTP status answered from Greenroom; 0 lets the server answer, only delayed), body (the answer, or with "
-            + "patch a JSON merge patch over the server's answer), content_type, latency_ms. The next matching request gets it.",
+            + "patch a JSON merge patch over the server's answer), content_type, latency_ms. The next matching request gets it; a rule "
+            + "that stays at 0 hits while network lists its requests is on a connection no rule reaches (HTTP/2 alone), and list says so.",
          schema(["action": ["type": "string", "enum": ["list", "add", "remove", "clear"]],
                  "method": str, "pattern": str, "status": int, "patch": bool, "body": str, "content_type": str, "latency_ms": int,
                  "rule": ["type": "integer", "description": "the rule's id, for remove"]])),
@@ -199,6 +200,11 @@ extension AgentTools {
         let answer = try command(s, "network rule list")
         let list = (try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? [[String: Any]] ?? []
         if list.isEmpty { return "no rules" }
+        // What the engine said about connections it could not put a rule on (a client that speaks HTTP/2 alone, a socket
+        // made past it): their requests are still listed by network, so a rule that stays at 0 hits is explained here.
+        let notes = Self.ruleNotes(log: (try? String(contentsOf: s.log, encoding: .utf8)) ?? "")
+        let unreached = notes.isEmpty ? "" : "\nno rule reaches these connections, though network lists their requests (the engine says):\n"
+            + notes.map { "  " + $0 }.joined(separator: "\n")
         return list.map { r in
             let what: String
             if r["patch"] as? Bool == true { what = "patch" }
@@ -207,7 +213,19 @@ extension AgentTools {
             else { what = "delays" }
             let latency = (r["latencyMs"] as? Int).flatMap { $0 > 0 ? " +\($0) ms" : nil } ?? ""
             return "rule \(r["id"] as? Int ?? 0): \(r["method"] as? String ?? "*") \(r["pattern"] as? String ?? "") \(what)\(latency), \(r["hits"] as? Int ?? 0) hits"
-        }.joined(separator: "\n")
+        }.joined(separator: "\n") + unreached
+    }
+
+    /// The engine's lines, in a simulator's log, about connections no rule applies to ("network: HOST:443 offers h2
+    /// alone: carried as a tunnel, so no inspector rule applies to it"): each once, the newest six, without the prefix.
+    static func ruleNotes(log: String) -> [String] {
+        var out: [String] = []
+        for line in log.split(separator: "\n") {
+            guard let at = line.range(of: "network: "), line[at.upperBound...].range(of: "no (inspector )?rule[ ,]", options: .regularExpression) != nil else { continue }
+            let note = String(line[at.upperBound...].prefix(300))
+            if !out.contains(note) { out.append(note) }
+        }
+        return Array(out.suffix(6))
     }
 
     // MARK: Diagnostics
