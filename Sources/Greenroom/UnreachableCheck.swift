@@ -54,6 +54,24 @@ enum UnreachableCheck {
         expect(reason("192.168.68.65", 8971, [mac("100.120.179.25", "255.255.255.255")]) == "that's a local network address, and this Mac isn't on one", "no LAN at all")
         expect(reason("93.184.216.34", 443, away) == "no answer from that server", "a public address")
 
+        // "Don't warn": that address of that app alone, until it is taken back.
+        func warned(_ package: String?, dismissed: Set<String> = []) -> [String] { Unreachable.toWarn(found, dismissed: dismissed, package: package).map(\.address) }
+        let both = ["127.0.0.1:8971", "192.168.68.65:8971"]
+        expect(CheckedDefault.inCheck, "the check keeps its own list, not the person's")
+        expect(warned("com.example.app") == both, "nothing is expected to fail until the person says so")
+        ExpectedUnreachable.add("127.0.0.1:8971", of: "com.example.app")
+        ExpectedUnreachable.add("127.0.0.1:8971", of: "com.example.app")
+        expect(ExpectedUnreachable.addresses(of: "com.example.app") == ["127.0.0.1:8971"], "an address is kept once")
+        expect(warned("com.example.app") == ["192.168.68.65:8971"], "the expected address is left out, the other still warned about")
+        expect(warned("com.example.other") == both, "another app still warns")
+        expect(warned(nil) == both, "an app whose package can't be read still warns")
+        expect(warned("com.example.app", dismissed: ["192.168.68.65:8971"]).isEmpty, "what × put away is left out as well")
+        expect(warned(nil, dismissed: ["192.168.68.65:8971"]) == ["127.0.0.1:8971"], "× alone puts away what it named")
+        let otherPort = Unreachable.find(in: [row("CONNECT", "127.0.0.1:3000", 0, ago: 5), row("CONNECT", "127.0.0.1:3000", 0, ago: 4)], now: now, mac: away)
+        expect(Unreachable.toWarn(otherPort, dismissed: [], package: "com.example.app").count == 1, "another port of the same host still warns")
+        ExpectedUnreachable.remove("127.0.0.1:8971", of: "com.example.app")
+        expect(ExpectedUnreachable.addresses(of: "com.example.app").isEmpty && warned("com.example.app") == both, "taken back, it warns again")
+
         expect(Unreachable.split("[::1]:8080", dns: false) == ("::1", 8080), "an IPv6 address and port")
         expect(Unreachable.split("example.com:443", dns: false) == ("example.com", 443), "a name and port")
         expect(!MacAddress.current().isEmpty, "this Mac's own addresses are read")

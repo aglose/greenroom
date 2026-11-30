@@ -27,7 +27,15 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
     /// The engine's rules (mocks, failures, delays, patches), shown as chips above the list.
     private let rulesStrip = NSStackView()
     private let rulesFlow = NSStackView()
+    private let rulesHead = NSStackView()
     private var rulesHeight: NSLayoutConstraint!
+    /// The addresses this app is expected not to reach (ExpectedUnreachable), each with its undo, under the rules.
+    private let expectedRow = NSStackView()
+    private let expectedFlow = FlippedStack()
+    private var expectedHeight: NSLayoutConstraint!
+    private var expected: [String] = []
+    /// Called when one was taken back.
+    var onExpectedChange: (() -> Void)?
     private(set) var rules: [[String: Any]] = []
     /// Called whenever the active mock/patch rule count changes.
     var onRulesChange: ((Int) -> Void)?
@@ -163,13 +171,40 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         rulesFlow.orientation = .vertical
         rulesFlow.alignment = .leading
         rulesFlow.spacing = 4
-        let rulesHead = NSStackView(views: [rulesTitle, NSView(), clear])
+        for v in [rulesTitle, NSView(), clear] { rulesHead.addArrangedSubview(v) }
+        let expectedHead = NSTextField(labelWithString: "Not warned about")
+        expectedHead.font = .systemFont(ofSize: 12, weight: .semibold)
+        expectedHead.textColor = Design.mute
+        expectedHead.toolTip = "Addresses this app is expected not to reach: the stage doesn't warn about them"
+        expectedFlow.orientation = .vertical
+        expectedFlow.alignment = .leading
+        expectedFlow.spacing = 4
+        // A few at a time, so that many of them don't take the pane from the requests.
+        let expectedScroll = NSScrollView()
+        expectedScroll.documentView = expectedFlow
+        expectedScroll.drawsBackground = false
+        expectedScroll.hasVerticalScroller = true
+        expectedScroll.autohidesScrollers = true
+        expectedFlow.translatesAutoresizingMaskIntoConstraints = false
+        expectedHeight = expectedScroll.heightAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([
+            expectedHeight,
+            expectedScroll.widthAnchor.constraint(equalTo: expectedFlow.widthAnchor, constant: 12),
+            expectedFlow.topAnchor.constraint(equalTo: expectedScroll.contentView.topAnchor),
+            expectedFlow.leadingAnchor.constraint(equalTo: expectedScroll.contentView.leadingAnchor),
+        ])
+        let expectedList = NSStackView(views: [expectedHead, expectedScroll])
+        expectedList.orientation = .vertical
+        expectedList.alignment = .leading
+        expectedList.spacing = 6
+        for v in [expectedList, NSView()] { expectedRow.addArrangedSubview(v) }
         rulesStrip.orientation = .vertical
         rulesStrip.alignment = .width
         rulesStrip.spacing = 6
         rulesStrip.addArrangedSubview(rulesHead)
         rulesStrip.addArrangedSubview(rulesFlow)
-        rulesStrip.isHidden = true
+        rulesStrip.addArrangedSubview(expectedRow)
+        updateStrip()
         for v in [top, filter, rulesStrip, heads, scroll, empty, card] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: topAnchor), glass.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -226,6 +261,7 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         reload()
         showDetail()
         refreshRules()
+        showExpected()
         // Hit counts change as the app makes requests: looked at every few seconds while the pane follows a device.
         ruleTimer?.invalidate()
         ruleTimer = sim == nil ? nil : Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
@@ -482,26 +518,56 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
             else { what = "+\((r["latencyMs"] as? Int ?? 0) / 1000) s" }
             let pattern = (r["pattern"] as? String ?? "").replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "")
             let hits = r["hits"] as? Int ?? 0
-            let label = NSTextField(labelWithString: "\(r["method"] as? String ?? "*") \(pattern)  →  \(what)  ·  \(hits) hit\(hits == 1 ? "" : "s")")
-            label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-            label.textColor = Design.ink
-            label.lineBreakMode = .byTruncatingMiddle
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            let remove = GlassButton(symbol: "xmark", label: "Remove this rule", target: nil, action: nil)
-            remove.onPress = { [weak self] in
+            let text = "\(r["method"] as? String ?? "*") \(pattern)  →  \(what)  ·  \(hits) hit\(hits == 1 ? "" : "s")"
+            rulesFlow.addArrangedSubview(chip(text, color: Design.difference, remove: "Remove this rule") { [weak self] in
                 self?.simulator?.send("network rule remove \(id)") { _ in self?.refreshRules() }
-            }
-            let chip = NSStackView(views: [label, remove])
-            chip.spacing = 4
-            chip.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 0)
-            chip.wantsLayer = true
-            chip.layer?.backgroundColor = Design.difference.withAlphaComponent(0.14).cgColor
-            chip.layer?.cornerRadius = 8
-            chip.widthAnchor.constraint(lessThanOrEqualToConstant: 560).isActive = true
-            rulesFlow.addArrangedSubview(chip)
+            })
         }
-        rulesStrip.isHidden = list.isEmpty
+        updateStrip()
         onRulesChange?(list.count)
+    }
+
+    /// Lists the addresses the followed app is expected not to reach. They are no rules: the engine knows nothing of them.
+    func showExpected() {
+        expected = simulator?.package.map { ExpectedUnreachable.addresses(of: $0) } ?? []
+        expectedFlow.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for address in expected {
+            expectedFlow.addArrangedSubview(chip(address, color: Design.mute, remove: "Warn about \(address) again") { [weak self] in
+                guard let self, let package = self.simulator?.package else { return }
+                ExpectedUnreachable.remove(address, of: package)
+                self.showExpected()
+                self.onExpectedChange?()
+            })
+        }
+        expectedHeight.constant = min(expectedFlow.fittingSize.height, 82)   // a row cut in half says there are more
+        updateStrip()
+    }
+
+    /// The strip has the rules, the expected addresses, or both; hidden with neither (the rules' head keeps its place).
+    private func updateStrip() {
+        rulesHead.isHidden = rules.isEmpty && !expected.isEmpty
+        rulesFlow.isHidden = rules.isEmpty && !expected.isEmpty
+        expectedRow.isHidden = expected.isEmpty
+        rulesStrip.isHidden = rules.isEmpty && expected.isEmpty
+    }
+
+    /// A line of the strip, with the × that takes it away.
+    private func chip(_ text: String, color: NSColor, remove: String, onRemove: @escaping () -> Void) -> NSView {
+        let label = NSTextField(labelWithString: text)
+        label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        label.textColor = Design.ink
+        label.lineBreakMode = .byTruncatingMiddle
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let button = GlassButton(symbol: "xmark", label: remove, target: nil, action: nil)
+        button.onPress = onRemove
+        let chip = NSStackView(views: [label, button])
+        chip.spacing = 4
+        chip.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 0)
+        chip.wantsLayer = true
+        chip.layer?.backgroundColor = color.withAlphaComponent(0.14).cgColor
+        chip.layer?.cornerRadius = 8
+        chip.widthAnchor.constraint(lessThanOrEqualToConstant: 560).isActive = true
+        return chip
     }
 
     func clearAllRules() {
@@ -661,3 +727,6 @@ final class RuleEditor: NSView {
         onAdd?(code, type.stringValue.trimmingCharacters(in: .whitespaces), body.string)
     }
 }
+
+/// A stack whose rows scroll from the top.
+private final class FlippedStack: NSStackView { override var isFlipped: Bool { true } }
