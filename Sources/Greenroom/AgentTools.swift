@@ -114,7 +114,8 @@ final class AgentTools {
     }
     static let releaseInstructions = "Drives Android apps in Greenroom on this Mac; the person there sees the same simulators. "
         + "launch an APK, then tap/type/key/swipe: each action answers with the nodes that changed (+ added, - removed, "
-        + "~ changed; refs like e3 stay the same while a node is on screen), so call screen or screenshot only when you "
+        + "~ changed; refs like e3 stay the same while a node is on screen), or on another screen its main nodes "
+        + "(changes none, summary or full answers less or more), so call screen or screenshot only when you "
         + "need all of it. check verifies texts in one call; sequence runs steps that must follow each other at once. In a worktree: spec says what you set out to do, check with "
         + "criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block "
         + "that begins \"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
@@ -134,6 +135,13 @@ final class AgentTools {
         var p = props
         if sim { p["sim"] = ["type": "string", "description": "simulator id (s1), if several run"] }
         return ["type": "object", "properties": p, "required": required, "additionalProperties": false]
+    }
+
+    /// The schema of a tool that answers with what changed on screen.
+    static func acting(_ props: [String: Any] = [:], required: [String] = []) -> [String: Any] {
+        schema(props.merging(["changes": ["type": "string", "enum": ["none", "summary", "full"],
+            "description": "how much of what changed to answer: only counts, about 10 lines, or every change (default: up to 30 changes, or 20 lines of a new screen)"]]) { a, _ in a },
+               required: required)
     }
 
     static let devices = ["phone", "foldable", "tablet", "desktop", "tv", "watch"]
@@ -227,15 +235,15 @@ final class AgentTools {
                  "name": ["type": "string", "description": "lower-case letters, digits, - and _ (signed-in)"],
                  "overwrite": ["type": "boolean", "description": "save: replace the app's checkpoint of this name"],
                  "package": ["type": "string", "description": "list, delete: only this app's"]])),
-        ("tap", "Tap a node by ref (e3), by its text, or at x,y. Answers with what changed.", schema(["ref": str, "text": str, "x": int, "y": int])),
-        ("type", "Type text; ref or tap_text taps a field first; enter presses Enter after.", schema(
+        ("tap", "Tap a node by ref (e3), by its text, or at x,y. Answers with what changed.", acting(["ref": str, "text": str, "x": int, "y": int])),
+        ("type", "Type text; ref or tap_text taps a field first; enter presses Enter after.", acting(
             ["text": str, "ref": str, "tap_text": str, "enter": bool], required: ["text"])),
-        ("key", "Press a key: ENTER, DEL, TAB, DPAD_DOWN, ...", schema(["key": str, "count": int, "modifiers": strings], required: ["key"])),
-        ("swipe", "Swipe by direction (up shows later content), from the centre or from a ref; or x1,y1 to x2,y2.", schema([
+        ("key", "Press a key: ENTER, DEL, TAB, DPAD_DOWN, ...", acting(["key": str, "count": int, "modifiers": strings], required: ["key"])),
+        ("swipe", "Swipe by direction (up shows later content), from the centre or from a ref; or x1,y1 to x2,y2.", acting([
             "direction": ["type": "string", "enum": ["up", "down", "left", "right"]], "ref": str,
             "x1": int, "y1": int, "x2": int, "y2": int, "ms": int])),
-        ("back", "Press Back.", schema()),
-        ("open_url", "Open a deep link in the app.", schema(["url": str], required: ["url"])),
+        ("back", "Press Back.", acting()),
+        ("open_url", "Open a deep link in the app.", acting(["url": str], required: ["url"])),
         ("set", "Change the device or app state: appearance dark|light, locale fr-FR, fontscale 1.3, rotate left|right|portrait|"
             + "landscape, network online|offline|3g|lossy, device phone|tablet|..., timezone, animscale, permission allow|deny|"
             + "grant NAME|revoke NAME|reset, "
@@ -244,7 +252,7 @@ final class AgentTools {
             + "layoutbounds on|off, clock ISO-8601 time|real, thermal none|light|moderate|severe|critical, bluetooth on|off, fold closed|half|open, "
             + "tilt \"PITCH ROLL\", light LUX, proximity far|near, camera pattern|off, biometrics match|nomatch, push BODY (a notification); "
             + "and (no value) home, resume, lock, unlock, recreate, restart, process-death, shake, lowmemory, notification (opens the last one).",
-         schema(["setting": ["type": "string", "enum": settings.keys.sorted()], "value": str], required: ["setting"])),
+         acting(["setting": ["type": "string", "enum": settings.keys.sorted()], "value": str], required: ["setting"])),
         ("screen", "The whole screen as compact lines: ref \"label\" click|field. text keeps lines containing it.",
          schema(["text": str, "bounds": bool])),
         ("check", "Verify the screen in one call: every text in visible must be on screen, none in absent. Answers PASS or FAIL with what is wrong. "
@@ -256,7 +264,7 @@ final class AgentTools {
                  "passed": ["type": "boolean", "description": "with criterion and no visible or absent: your own judgement"],
                  "note": ["type": "string", "description": "with passed: what you saw, in a few words"], "worktree": worktree])),
         ("wait_for", "Wait until a text is on screen (or, with gone, no longer is). Answers with what changed.",
-         schema(["text": str, "gone": bool, "timeout_ms": int], required: ["text"])),
+         acting(["text": str, "gone": bool, "timeout_ms": int], required: ["text"])),
         ("screenshot", "A picture of the screen, for what the nodes do not show. annotate draws each tappable node's ref on it. "
             + "With screen (an id from changes) it answers that screen's stored capture instead: side head (default), base, or diff. "
             + "With screen and commit it answers the stored capture of that screen at that commit (see history).",
@@ -295,7 +303,7 @@ final class AgentTools {
             + "variables. Values are never shown.", schema(sim: false)),
         ("run_script", "Run a script the owner allowed on a simulator and wait for it: answers its exit status, its last output lines "
             + "(secret values as ••••) and what changed on screen. Use it to sign in instead of typing credentials.",
-         schema(["name": ["type": "string", "description": "the script's file name, from scripts"],
+         acting(["name": ["type": "string", "description": "the script's file name, from scripts"],
                  "timeout_s": ["type": "integer", "description": "10-300 s (default 120); the script is stopped after it"]], required: ["name"])),
         sequenceTool,
         ("logs", "The app's log lines since the last call (android.util.Log and the engine's own).",
@@ -396,7 +404,7 @@ final class AgentTools {
         case "type": return text(try type(args))
         case "key": return text(try key(args))
         case "swipe": return text(try swipe(args))
-        case "back": return text(try act(try sim(args), "back", head: "back"))
+        case "back": return text(try act(try sim(args), "back", head: "back", size: try listing(args)))
         case "open_url": return text(try openURL(args))
         case "set": return text(try set(args))
         case "screen": return text(try screen(args))
@@ -448,7 +456,7 @@ final class AgentTools {
 
     /// `ok`: it ended by itself with exit status 0.
     func runScript(_ args: [String: Any], lines: Int = 40) throws -> (answer: String, ok: Bool) {
-        let s = try sim(args)
+        let s = try sim(args), size = try listing(args)
         let script = try allowedScript(args), name = script.name
         let timeout = TimeInterval(min(300, max(10, args["timeout_s"] as? Int ?? 120)))
         let made: ScriptRun? = DispatchQueue.main.sync {
@@ -462,7 +470,7 @@ final class AgentTools {
         var head = "ran \(name)"
         if o.timedOut { head += ": stopped after \(Int(timeout)) s" }
         else if let c = o.code { head += c == 0 ? ": exit 0" : ": FAILED, exit \(c)" }
-        let screen = answer(s, head: head, before: before)
+        let screen = answer(s, head: head, before: before, size: size)
         let output = tail.isEmpty ? "(no output)" : (o.output.count > tail.count ? "[…]\n" : "") + tail.joined(separator: "\n")
         return (screen + "\n--- output\n" + output, o.code == 0 && !o.timedOut)
     }
@@ -532,20 +540,28 @@ final class AgentTools {
         return found
     }
 
-    /// Settles, reads the screen and says what changed since the last answer.
-    func answer(_ sim: Simulator, head: String, before: String? = nil) -> String {
+    /// How much of what changed an action is asked to answer. Read before it acts: a word that is none of them does nothing.
+    func listing(_ args: [String: Any]) throws -> ScreenTree.Size {
+        guard let asked = args["changes"], !(asked is NSNull) else { return .auto }
+        guard let size = (asked as? String).flatMap(ScreenTree.Size.init), size != .auto else { throw Failure(message: "changes is none, summary or full") }
+        return size
+    }
+
+    /// Settles, reads the screen and says what changed since the last answer. The tree follows the screen at every size.
+    func answer(_ sim: Simulator, head: String, before: String, size: ScreenTree.Size, scrolled: Bool = false) -> String {
         let settled = sim.sendSync("settle 2500 150", timeout: 10)
         let now = activity(sim)
         let change = sim.tree.update(nodes(sim))
         var first = "\(id(sim)) \(head)"
         if !settled.hasPrefix("settled") { first += " (still animating)" }
         first += " | \(now)"
-        if let before, before != now { first += " (was \(before))" }
-        var lines = change.lines()
+        if before != now { first += " (was \(before))" }
+        var lines = change.lines(size: size, activity: (before, now), scrolled: scrolled)
         if let asked = permissionLine(sim) { lines.insert(asked, at: 0) }
+        let same = lines.isEmpty
         // Only the nodes are compared: a change of colours, pictures or layout alone (dark mode, say) is not text, and
         // "no change" alone read as "it did not work" in a real agent session.
-        return ([first] + (lines.isEmpty ? ["no change in the screen's text (colours and pictures are not compared: screenshot shows them)"] : lines)).joined(separator: "\n")
+        return ([first] + lines + (same ? ["no change in the screen's text" + (size == .none ? "" : " (colours and pictures are not compared: screenshot shows them)")] : [])).joined(separator: "\n")
     }
 
     /// The engine is headless: the app waits on a system prompt that is not on screen, and nothing else says so.
@@ -554,10 +570,10 @@ final class AgentTools {
         return "the app is waiting on a permission prompt for \(asked.joined(separator: ", ")): answer with set permission allow (or deny)"
     }
 
-    func act(_ sim: Simulator, _ commandLine: String, head: String) throws -> String {
+    func act(_ sim: Simulator, _ commandLine: String, head: String, size: ScreenTree.Size, scrolled: Bool = false) throws -> String {
         let before = activity(sim)
         _ = try command(sim, commandLine)
-        return answer(sim, head: head, before: before)
+        return answer(sim, head: head, before: before, size: size, scrolled: scrolled)
     }
 
     private func showTouch(_ sim: Simulator, _ x: Int, _ y: Int) {
@@ -833,7 +849,7 @@ final class AgentTools {
     }
 
     private func tap(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+        let s = try sim(args), size = try listing(args)
         let x: Int, y: Int, what: String
         if let ref = args["ref"] as? String {
             let n = try resolve(s, ref: ref)
@@ -849,11 +865,11 @@ final class AgentTools {
             throw Failure(message: "tap needs ref, text, or x and y")
         }
         showTouch(s, x, y)
-        return try act(s, "tap \(x) \(y)", head: "tapped \(what)")
+        return try act(s, "tap \(x) \(y)", head: "tapped \(what)", size: size)
     }
 
     private func type(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+        let s = try sim(args), size = try listing(args)
         guard let t = args["text"] as? String else { throw Failure(message: "text is required") }
         let before = activity(s)
         var target: ScreenNode?
@@ -868,7 +884,7 @@ final class AgentTools {
         _ = try command(s, "type64 " + Data(t.utf8).base64EncodedString())
         if args["enter"] as? Bool == true { _ = try command(s, "key ENTER 1") }
         let shown = target?.password == true ? "\(t.count) characters" : ScreenNode.quote(t)
-        return answer(s, head: "typed \(shown)", before: before)
+        return answer(s, head: "typed \(shown)", before: before, size: size)
     }
 
     static func keyName(_ args: [String: Any]) throws -> String {
@@ -879,15 +895,16 @@ final class AgentTools {
     }
 
     private func key(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+        let s = try sim(args), size = try listing(args)
         let k = try AgentTools.keyName(args)
         let count = min(max(args["count"] as? Int ?? 1, 1), 50)
         let mods = (args["modifiers"] as? [String] ?? []).filter { ["ctrl", "shift", "alt", "meta"].contains($0) }
-        return try act(s, (["key", k.uppercased(), String(count)] + mods).joined(separator: " "), head: "key \(k.uppercased())")
+        return try act(s, (["key", k.uppercased(), String(count)] + mods).joined(separator: " "), head: "key \(k.uppercased())", size: size,
+                       scrolled: ["PAGE_UP", "PAGE_DOWN", "MOVE_HOME", "MOVE_END", "SPACE", "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT"].contains(k.uppercased()))
     }
 
     private func swipe(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+        let s = try sim(args), listed = try listing(args)
         let size = DispatchQueue.main.sync { s.deviceSize }
         let w = Int(size.width), h = Int(size.height)
         var x1 = w / 2, y1 = h / 2, x2 = w / 2, y2 = h / 2
@@ -920,7 +937,7 @@ final class AgentTools {
         let ms = min(max(args["ms"] as? Int ?? 300, 50), 5000)
         showTouch(s, x1, y1)
         // `drag` holds before lifting, so the same swipe scrolls the same distance every time (no fling).
-        return try act(s, "drag \(x1) \(y1) \(x2) \(y2) \(ms)", head: head)
+        return try act(s, "drag \(x1) \(y1) \(x2) \(y2) \(ms)", head: head, size: listed, scrolled: true)
     }
 
     static func link(_ args: [String: Any]) throws -> String {
@@ -931,9 +948,9 @@ final class AgentTools {
     }
 
     private func openURL(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+        let s = try sim(args), size = try listing(args)
         let url = try AgentTools.link(args)
-        return try act(s, "open \(url)", head: "opened \(url)")
+        return try act(s, "open \(url)", head: "opened \(url)", size: size)
     }
 
     static func settingAndValue(_ args: [String: Any]) throws -> (setting: String, value: String) {
@@ -951,19 +968,19 @@ final class AgentTools {
     }
 
     private func set(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+        let s = try sim(args), size = try listing(args)
         let (setting, value) = try AgentTools.settingAndValue(args)
         let line = value.isEmpty ? setting : "\(setting) \(value)"
         let before = activity(s)
         _ = try command(s, AgentTools.engineCommand(setting, value), timeout: 60)
         _ = s.sendSync("settle 8000 250", timeout: 15)   // a configuration change rebuilds the screen
-        return answer(s, head: line, before: before)
+        return answer(s, head: line, before: before, size: size)
     }
 
     private func screen(_ args: [String: Any]) throws -> String {
         let s = try sim(args)
         s.tree.update(nodes(s))
-        var shown = s.tree.nodes.filter { !$0.label.isEmpty || $0.click || $0.field }
+        var shown = ScreenTree.Change.shown(s.tree.nodes)
         if let t = args["text"] as? String, !t.isEmpty { shown = shown.filter { $0.label.localizedCaseInsensitiveContains(t) } }
         let bounds = args["bounds"] as? Bool == true
         let size = DispatchQueue.main.sync { s.deviceSize }
@@ -995,7 +1012,7 @@ final class AgentTools {
 
     /// `interrupted` is asked as it waits: what it answers ends the wait (a sequence the person stops).
     func waitFor(_ args: [String: Any], interrupted: (() -> Failure?)? = nil) throws -> String {
-        let s = try sim(args)
+        let s = try sim(args), size = try listing(args)
         guard let t = args["text"] as? String, !t.isEmpty else { throw Failure(message: "text is required") }
         let gone = args["gone"] as? Bool == true
         let timeout = Double(min(max(args["timeout_ms"] as? Int ?? 10_000, 100), 120_000)) / 1000
@@ -1005,7 +1022,7 @@ final class AgentTools {
             let on = nodes(s).contains { $0.label.localizedCaseInsensitiveContains(t) }
             if on != gone {
                 let ms = Int(Date().timeIntervalSince(start) * 1000)
-                return answer(s, head: "\(ScreenNode.quote(t)) \(gone ? "gone" : "on screen") after \(ms) ms", before: before)
+                return answer(s, head: "\(ScreenNode.quote(t)) \(gone ? "gone" : "on screen") after \(ms) ms", before: before, size: size)
             }
             if let stop = interrupted?() { throw stop }
             if Date().timeIntervalSince(start) > timeout {

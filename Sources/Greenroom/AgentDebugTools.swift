@@ -9,9 +9,14 @@ extension AgentTools {
     static let debugTools: [Tool] = [
         ("network", "The app's HTTP traffic as the Network pane shows it, newest last: #id METHOD STATUS ms size url (mocked when a rule "
             + "answered). filter keeps requests whose address, method or status contains it; failed keeps failures. With id: that "
-            + "exchange's headers and bodies (credentials such as Authorization and Cookie are shown as ••••, bodies cut at 8 KB).",
+            + "exchange's headers and bodies (credentials such as Authorization and Cookie are shown as ••••, bodies cut at 8 KB). "
+            + "path answers one value of the JSON bodies, grep the lines of the bodies that contain a text, both looked for before the cut; "
+            + "with either, headers are left out unless headers is true.",
          schema(["filter": str, "failed": bool, "limit": ["type": "integer", "description": "newest N (default 40, at most 300)"],
-                 "id": ["type": "integer", "description": "one request's #id: its headers and bodies"]])),
+                 "id": ["type": "integer", "description": "one request's #id: its headers and bodies"],
+                 "headers": ["type": "boolean", "description": "with id: false leaves the headers out"],
+                 "path": ["type": "string", "description": "with id: a value in the JSON bodies, such as data.items[0].name"],
+                 "grep": ["type": "string", "description": "with id: only the body lines (within path, if given) containing this"]])),
         ("network_rule", "Mock, patch, fail or slow the app's requests (the Network pane's rules). action list (default), add, remove "
             + "or clear. add: method (GET, POST...), pattern (the address, * matches anything: https://api.example.com/v1/items*), "
             + "status (an HTTP status answered from Greenroom; 0 lets the server answer, only delayed), body (the answer, or with "
@@ -96,7 +101,9 @@ extension AgentTools {
 
     private func network(_ args: [String: Any]) throws -> String {
         let s = try sim(args)
-        if let id = args["id"] as? Int { return try networkDetail(s, id) }
+        let part = NetworkBody.Part(path: args["path"] as? String ?? "", grep: args["grep"] as? String ?? "")
+        if let id = args["id"] as? Int { return try networkDetail(s, id, args, part) }
+        if !part.isEmpty { throw Failure(message: "path and grep go with id: the list takes filter") }
         var all = s.activity.requests
         let total = all.count
         if let f = (args["filter"] as? String)?.trimmingCharacters(in: .whitespaces), !f.isEmpty {
@@ -120,34 +127,22 @@ extension AgentTools {
         return lines.joined(separator: "\n")
     }
 
-    private func networkDetail(_ s: Simulator, _ id: Int) throws -> String {
+    private func networkDetail(_ s: Simulator, _ id: Int, _ args: [String: Any], _ part: NetworkBody.Part) throws -> String {
         guard let e = s.activity.requests.first(where: { $0.id == id }) else { throw Failure(message: "no request #\(id): call network") }
         let answer = try command(s, "network detail \(id)")
         guard let d = (try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? [String: Any] else { throw Failure(message: "network detail: \(answer.prefix(200))") }
         var lines = ["#\(e.id) \(e.method) \(e.url)", "status \(e.status == 0 ? "failed" : String(e.status)) in \(e.ms) ms" + (e.http.map { ", \($0)" } ?? "") + (e.mocked ? ", answered by a rule" : "")]
         if let err = d["error"] as? String, !err.isEmpty { lines.append("error: \(err)") }
+        // Asked for a part of the bodies, the headers are left out unless asked for too.
+        let showHeaders = args["headers"] as? Bool ?? part.isEmpty
         func headers(_ key: String, _ title: String) {
-            guard let list = d[key] as? [[String]], !list.isEmpty else { return }
+            guard showHeaders, let list = d[key] as? [[String]], !list.isEmpty else { return }
             lines.append(title + ":")
             for h in list where h.count == 2 { lines.append("  \(h[0]): \(Self.isSecretHeader(h[0]) ? "••••" : h[1])") }
         }
         func body(_ key: String, cut: String, _ title: String, type: String?) {
-            guard let b64 = d[key] as? String, let data = Data(base64Encoded: b64), !data.isEmpty else { return }
-            let limit = 8192
-            var shown: String
-            if let json = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
-               let pretty = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .withoutEscapingSlashes, .sortedKeys]) {
-                shown = String(decoding: pretty, as: UTF8.self)
-            } else if let text = String(data: data, encoding: .utf8) {
-                shown = text
-            } else {
-                lines.append("\(title): \(Self.bytes(data.count)) of binary\(type.map { " (\($0))" } ?? "")")
-                return
-            }
-            let cutByEngine = d[cut] as? Bool == true
-            if shown.count > limit { shown = String(shown.prefix(limit)) + "\n… (\(shown.count - limit) more characters)" }
-            lines.append("\(title) (\(Self.bytes(data.count))\(cutByEngine ? ", cut by the engine" : "")):")
-            lines.append(shown)
+            let data = (d[key] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+            lines += NetworkBody(data: data, cut: d[cut] as? Bool == true, type: type).lines(title, part)
         }
         headers("reqHeaders", "request headers")
         body("reqBody", cut: "reqCut", "request body", type: nil)

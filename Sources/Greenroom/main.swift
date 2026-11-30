@@ -35,6 +35,8 @@ if let i = arguments.firstIndex(of: "--map-share-check"), i + 1 < arguments.coun
 if let i = arguments.firstIndex(of: "--map-impact-check"), i + 1 < arguments.count {
     MapImpactCheck.run(dir: URL(fileURLWithPath: arguments[i + 1]), apk: i + 2 < arguments.count ? URL(fileURLWithPath: arguments[i + 2]) : nil)
 }
+// `Greenroom --answers-check`: what an action and the network tool answer, from made-up screens and bodies (AnswersCheck).
+if arguments.contains("--answers-check") { AnswersCheck.run() }
 // `Greenroom --unreachable-check`: the stage's "Can't reach" notice from made-up network rows (UnreachableCheck).
 if arguments.contains("--unreachable-check") { UnreachableCheck.run() }
 // `Greenroom --device-shape-check`: which body a screen is drawn in, from made-up launches and sizes (DeviceShapeCheck).

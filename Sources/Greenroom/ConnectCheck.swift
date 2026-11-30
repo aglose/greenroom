@@ -599,6 +599,9 @@ enum ConnectCheck {
         // --- Hooks: each harness's file, and the status they give (docs/AGENT-FIRST-SPEC.md, A4) ---
         HooksCheck.cases(base: base) { expect($0, $1, $2) }
 
+        // --- What agents are answered ---
+        AnswersCheck.cases { expect($0, $1, $2) }
+
         expect(ConnectModel.displayName(client: "claude-code") == "Claude Code" && ConnectModel.displayName(client: "codex-mcp-client") == "Codex" && ConnectModel.displayName(client: "my-agent") == "my-agent",
                "an MCP client's name reads as the harness the person knows")
 

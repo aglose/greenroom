@@ -886,6 +886,8 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     # The panes
     t, err = a.call("network", sim=sim)
     expect("network answers the requests, or that there are none", not err and (" requests" in t or "no requests yet" in t), t)
+    t, err = a.call("network", sim=sim, grep="token")
+    expect("network's path and grep go with an id", err and "go with id" in t, t)
     t, err = a.call("network", sim=sim, id=999999)
     expect("network refuses an unknown request id", err and "no request #999999" in t, t)
     t, err = a.call("network_rule", sim=sim, action="add", method="GET", pattern="https://example.invalid/items*", status=503, body='{"error":"x"}')
@@ -1563,6 +1565,7 @@ try:
     words, title = r["result"].get("instructions", ""), r["result"].get("serverInfo", {}).get("title")
     release_words = ("Drives Android apps in Greenroom on this Mac; the person there sees the same simulators. launch an APK, then tap/type/key/swipe: "
                      "each action answers with the nodes that changed (+ added, - removed, ~ changed; refs like e3 stay the same while a node is on screen), "
+                     "or on another screen its main nodes (changes none, summary or full answers less or more), "
                      "so call screen or screenshot only when you need all of it. check verifies texts in one call; sequence runs steps that must follow each other at once. In a worktree: spec says what you set out to do, "
                      "check with criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block that begins "
                      "\"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
@@ -1612,7 +1615,20 @@ try:
     t, err, _ = call("tap", text="Add")
     expect("a node keeps its reference while it is on screen", f"~ {ref} " in t and '"FAB clicks: 2"' in t, t)
     t, err, _ = call("tap", text="Trips")
-    expect("navigation shows as added and removed nodes", not err and '+ ' in t and '"Italian vacation"' in t, t)
+    expect("navigation shows the new screen's nodes", not err and '"Italian vacation"' in t, t)
+    # How much of it is answered: by the call's word, and the references stay right whatever it is.
+    t, err, _ = call("tap", text="Home", changes="none")
+    expect("changes none lists nothing but how much changed", not err and "\nchanges not listed: " in t and len(t.split("\n")) == 2, t)
+    t, err, _ = call("tap", text="Trips", changes="full")
+    expect("changes full lists every change", not err and re.search(r"^\+ e\d+ \"Italian vacation\"", t, re.M) and re.search(r"^- ", t, re.M) and "more changes" not in t, t)
+    screen, _, _ = call("screen")
+    ref = re.search(r'^\+ (e\d+) "Italian vacation"', t, re.M).group(1) if re.search(r'^\+ (e\d+) "Italian vacation"', t, re.M) else "?"
+    expect("... with the references screen has", f'\n{ref} "Italian vacation"' in screen, screen)
+    call("tap", text="Home")
+    t, err, _ = call("tap", text="Trips", changes="summary")
+    expect("changes summary is short", not err and len(t.split("\n")) <= 13, t)
+    t, err, _ = call("tap", text="Trips", changes="some")
+    expect("a word that is no size is refused", err and "none, summary or full" in t, t)
     t, err, _ = call("type", text="packed twice", tap_text="Trip note")
     expect("typing reaches the tapped field", not err and "packed twice" in t, t)
     t, err, _ = call("check", visible=["Italian vacation", "packed twice"], absent=["FAB clicks"])
@@ -1624,8 +1640,8 @@ try:
                                         {"tool": "tap", "text": "Add"}, {"tool": "check", "visible": ["FAB clicks: 3"]}])
     expect("a sequence runs its steps and answers a line for each", not err and t.startswith("s1 sequence: all 4 steps ran | ") and '\n1 tap: s1 tapped "Home"' in t
            and "\n2 wait_for: " in t and "\n4 check: PASS" in t, t)
-    expect("... and what changed on screen over all of them", re.search(r'--- what changed on screen since the last answer\n(.*\n)*\+ e\d+ "FAB clicks: 3"', t) is not None, t)
-    ref = next((l.split()[1] for l in t.split("\n") if l.startswith("+ ") and "FAB clicks" in l), "")
+    expect("... and what changed on screen over all of them", re.search(r'--- what changed on screen since the last answer\n(.*\n)*(\+ )?e\d+ "FAB clicks: 3"', t) is not None, t)
+    ref = next((m.group(1) for m in re.finditer(r'^(?:\+ )?(e\d+) "FAB clicks', t, re.M)), "")
     t, err, _ = call("sequence", steps=[{"tool": "tap", "text": "Add"}, {"tool": "check", "visible": ["Not on this screen"]}, {"tool": "tap", "text": "Add"}])
     expect("a check's FAIL stops it, and says what did not run", not err and t.startswith("FAIL | s1 sequence stopped at step 2 of 3 (check)") and "\n1 tap: " in t
            and "2 check: FAIL" in t and "\nnot run: 3 tap" in t and f'~ {ref} "FAB clicks: 3" -> "FAB clicks: 4"' in t, t)
@@ -1644,6 +1660,7 @@ try:
             ("a shell command", [{"tool": "tap", "text": "Add"}, {"tool": "shell", "command": "true"}], "tool is one of"),
             ("a sequence in a sequence", [{"tool": "sequence", "steps": []}], "tool is one of"),
             ("a simulator of its own", [{"tool": "tap", "text": "Add", "sim": "s1"}], "a step takes no sim"),
+            ("a size of its own", [{"tool": "tap", "text": "Add", "changes": "none"}], "a step takes no changes"),
             ("an argument the tool does not have", [{"tool": "tap", "text": "Add"}, {"tool": "tap", "label": "Add"}], 'tap has no "label"'),
             ("an argument of another type", [{"tool": "tap", "x": "1", "y": 2}], "tap's x is a value of type integer"),
             ("a missing argument", [{"tool": "type"}], "type needs text"),
