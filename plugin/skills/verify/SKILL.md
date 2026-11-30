@@ -69,6 +69,8 @@ and merges: no tool does either.
 - **Every action answers with what changed**, once the app has gone quiet: `~ e3 "0" -> "1"` (changed),
   `+ e12 "Saved" click` (new), `- e5 "Loading"` (gone). Read that instead of calling `screen` again. Only text is
   compared: when an action changes colours or pictures alone, the answer says the text did not change.
+- **On another screen** a long diff is replaced by its main nodes: what can be tapped or typed in, then texts.
+  `changes` on an action asks for less or more: `none` while walking a known path, `summary`, or `full`.
 - **`wait_for`** waits for a text to appear or go. Never sleep.
 - **`sequence`** runs up to 20 steps (`tap`, `type`, `key`, `swipe`, `back`, `open_url`, `set`, `wait_for`, `check`,
   `run_script`) one right after the other and answers once. Use it when steps cannot wait for you in between, as with
@@ -91,7 +93,8 @@ When the app needs a sign-in or set-up, do it once: **`checkpoint`** `save` keep
 When something looks wrong, look before you guess:
 
 - **`network`** lists the app's requests (`failed: true` for failures); `network` with `id` shows one exchange's
-  headers and bodies. **`network_rule`** mocks, fails, patches or slows a request to reproduce a server problem.
+  headers and bodies, and `path` (`data.items[0].name`) or `grep` only that part of the
+  bodies. **`network_rule`** mocks, fails, patches or slows a request to reproduce a server problem.
 - **`perf`** answers frame rate, frame times, memory and CPU; **`accessibility`** audits the screen; **`inspect`**
   gives one node's resource id, bounds and tap box.
 - **`set`** also covers the Device pane: `clock`, `thermal`, `fold`, `keyboard`, `push`, `lowmemory` and more.

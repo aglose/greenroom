@@ -195,6 +195,12 @@ The answers are built to be cheap to read:
 - **Every action answers with what changed**, after the app has gone quiet: `~ e3 "0" -> "1"` (changed),
   `+ e12 "Saved" click` (new), `- e5 "Loading"` (gone). There is seldom a reason to read the whole screen again. Only text is compared: when an action changes
   colours or pictures alone (dark mode), the answer says the text did not change, and `screenshot` shows the rest.
+- **Another screen is answered as a screen.** When the app goes to another one (another activity, or most of the
+  nodes), a long diff is replaced by `screen changed: Home -> Classes (152 nodes):`, then what can be tapped or typed
+  in and the first texts, at most 20 lines (a screen of 20 nodes or fewer is listed whole). In one activity the line
+  says `most of the screen changed`, and a swipe or a scrolling key keeps the diff.
+- **`changes` on an action** sets how much is listed: `none` (only counts), `summary` (at most 10 lines of either
+  form), `full` (every change, at most 300). Without it, a diff lists up to 30 changes.
 - **`check` verifies in one call**: texts that must be visible and texts that must not, answered `PASS` or
   `FAIL | ... | not on screen: "Saved"`.
 - **`wait_for`** waits for a text to appear or go, instead of sleeping.
@@ -234,7 +240,7 @@ The answers are built to be cheap to read:
 
 - A step is a tool and its arguments beside it: `tap`, `type`, `key`, `swipe`, `back`, `open_url`, `set`, `wait_for`,
   `check` or `run_script`, and nothing else. No step runs a command: `run_script` runs a script the owner allowed, as
-  ever. The sequence takes `sim`, its steps do not, and `check`'s own judgement (`passed`) is not a step.
+  ever. The sequence takes `sim` and `changes`, its steps do not, and `check`'s own judgement (`passed`) is not a step.
 - Every step is checked before the first one runs, so a wrong name or argument, or a script that is not allowed, is
   answered with `nothing was run`. A script is checked again when its turn comes.
 - It stops at the first step that fails: a tool's failure, a `wait_for` that times out, a script's exit other than 0
@@ -252,7 +258,7 @@ The answers are built to be cheap to read:
 
 | Tool | |
 | --- | --- |
-| `network` | the app's HTTP traffic as the Network pane has it: `#12 GET 200 84 ms 3.1 KB https://...` (`mocked` when a rule answered), `filter`, `failed`, `limit`. With `id`: that exchange's headers and bodies, JSON pretty-printed, cut at 8 KB; `Authorization`, `Cookie`, `Set-Cookie` and any header named like a token, secret, password or API key are `••••` |
+| `network` | the app's HTTP traffic as the Network pane has it: `#12 GET 200 84 ms 3.1 KB https://...` (`mocked` when a rule answered), `filter`, `failed`, `limit`. With `id`: that exchange's headers and bodies, JSON pretty-printed, cut at 8 KB (`headers: false` leaves the headers out; `path`, such as `data.items[0].name`, answers one value of the JSON, `grep` only the lines containing a text, both looked for in the whole body the engine kept, and with them the headers come only with `headers: true`); `Authorization`, `Cookie`, `Set-Cookie` and any header named like a token, secret, password or API key are `••••` |
 | `network_rule` | the Network pane's rules: `list`, `add` (`method`, `pattern` with `*`, `status` or 0 to only delay, `body`, `patch` for a JSON merge patch over the server's answer, `content_type`, `latency_ms`), `remove` (`rule`), `clear`. The list ends with what the engine said about connections no rule reaches (a client that speaks HTTP/2 alone is carried as a tunnel): `network` still lists their requests, and a rule on them stays at 0 hits |
 | `perf` | frame rate, p50/p95 frame times and the share on pace since the last call, Java heap, footprint, CPU over `sample_ms`. It reads the same counter as the Diagnostics pane, so the pane's next sample starts from the agent's call |
 | `accessibility` | the Diagnostics pane's audit: each finding with its bounds and the node it is on |

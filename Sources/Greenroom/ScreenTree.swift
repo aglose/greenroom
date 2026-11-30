@@ -123,8 +123,69 @@ final class ScreenTree {
     private(set) var nodes: [ScreenNode] = []
     private var sequence = 0
 
+    /// How much of a change an answer lists (an action's `changes`): nothing but the counts; a few lines; what fits
+    /// (30 changes, or the new screen); or every change.
+    enum Size: String, CaseIterable { case none, summary, auto, full }
+
     struct Change {
         var added: [ScreenNode] = [], removed: [ScreenNode] = [], changed: [ScreenNode] = []
+        /// The screen as it is now, and how many nodes were on it before.
+        var now: [ScreenNode] = [], before = 0
+
+        /// What `screen` shows of nodes: everything but boxes with no text that nothing can be done with.
+        static func shown(_ nodes: [ScreenNode]) -> [ScreenNode] { nodes.filter { !$0.label.isEmpty || $0.click || $0.field } }
+
+        /// Whether most of the screen is another one's: more than half of what was there went or says something else,
+        /// and more than half of what is there came or says something else.
+        var mostOfTheScreen: Bool {
+            let other = changed.filter { $0.oldLabel != $0.label }.count
+            return before > 0 && !now.isEmpty && 2 * (removed.count + other) > before && 2 * (added.count + other) > now.count
+        }
+
+        /// The changes as a diff, or, when the app went to another screen and they are more than a few, the new screen.
+        /// `activity` is the one it came from and the one it is in now; `scrolled` says a swipe or a scrolling key
+        /// brought the change: in one activity that is a list read on, where the texts that came are what it was for.
+        func lines(size: Size, activity: (was: String, now: String), scrolled: Bool = false) -> [String] {
+            let all = lines(limit: 300)
+            switch size {
+            case .full: return all
+            case .none: return all.isEmpty ? [] : ["changes not listed: \(changed.count) changed, \(added.count) added, \(removed.count) removed"]
+            case .summary, .auto:
+                let limit = size == .summary ? 10 : 30
+                let diff = lines(limit: limit)
+                // An app that ended or crashed has no activity and nothing on screen: that is no new screen.
+                let moved = activity.was != activity.now && !activity.was.isEmpty && !activity.now.isEmpty
+                guard !now.isEmpty, moved || (mostOfTheScreen && !scrolled), all.count > min(limit, 12) else { return diff }
+                let screen = screenLines(moved ? "screen changed: \(activity.was) -> \(activity.now)" : "most of the screen changed", limit: size == .summary ? 10 : 20)
+                func length(_ lines: [String]) -> Int { lines.reduce(0) { $0 + $1.count } }
+                // A diff too long to list is cut anywhere, whatever the next step needs; one that fits is kept when it is the shorter.
+                return all.count > limit || length(screen) < length(diff) ? screen : diff
+            }
+        }
+
+        /// The screen as it is now in at most `limit` lines: all of it when it is small; else what can be tapped or
+        /// typed in (what came before what was there already, whose references are known), then texts that came,
+        /// which have a quarter of the lines or what the controls leave.
+        private func screenLines(_ title: String, limit: Int) -> [String] {
+            let shown = Change.shown(now)
+            let head = "\(title) (\(shown.count) node\(shown.count == 1 ? "" : "s")):"
+            if shown.count <= limit { return [head] + shown.map { line($0, in: shown) } }
+            func known(_ n: ScreenNode) -> Bool { !n.isNew && n.oldLabel == n.label }
+            let all = shown.filter { $0.click || $0.field }
+            let texts = shown.filter { !$0.click && !$0.field && !known($0) }
+            let controls = (all.filter { !known($0) } + all.filter(known)).prefix(limit - min(texts.count, limit / 4))
+            let said = texts.prefix(limit - controls.count)
+            let left = [(all.count - controls.count, "more to tap or type in"), (shown.count - all.count - said.count, "more texts")].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+            return [head] + (controls + said).map { line($0, in: shown) } + ["... \(left.joined(separator: ", ")): call screen"]
+        }
+
+        /// A node's line; a box to tap that has no text of its own says the first text inside it.
+        private func line(_ n: ScreenNode, in shown: [ScreenNode]) -> String {
+            guard n.label.isEmpty, let inside = shown.first(where: {
+                !$0.label.isEmpty && $0.left >= n.left && $0.top >= n.top && $0.right <= n.right && $0.bottom <= n.bottom
+            }) else { return n.line }
+            return n.line + " around " + ScreenNode.quote(inside.label)
+        }
 
         /// `~ e3 "0" -> "1"`, `- e5 "Loading"`, `+ e9 "Done" click`: at most `limit` lines.
         func lines(limit: Int = 30) -> [String] {
@@ -178,19 +239,20 @@ final class ScreenTree {
         }
         nodes = new
         return Change(added: new.filter(\.isNew), removed: free.map { old[$0] },
-                      changed: new.filter { !$0.isNew && ($0.oldLabel != $0.label || $0.oldClick != $0.click) })
+                      changed: new.filter { !$0.isNew && ($0.oldLabel != $0.label || $0.oldClick != $0.click) }, now: new, before: old.count)
     }
 
     /// What changed from an earlier look to a later one, by reference (both of one tree).
     static func change(from old: [ScreenNode], to new: [ScreenNode]) -> Change {
         let before = Dictionary(old.map { ($0.ref, $0) }, uniquingKeysWith: { a, _ in a }), after = Set(new.map(\.ref))
-        var change = Change(added: new.filter { before[$0.ref] == nil }, removed: old.filter { !after.contains($0.ref) })
-        for var n in new {
-            guard let was = before[n.ref], was.label != n.label || was.click != n.click else { continue }
-            n.oldLabel = was.label
-            change.changed.append(n)
+        let now = new.map { node -> ScreenNode in   // what each node was in the earlier look, not at the last update
+            var n = node
+            let was = before[n.ref]
+            (n.isNew, n.oldLabel, n.oldClick) = (was == nil, was?.label ?? "", was?.click ?? false)
+            return n
         }
-        return change
+        return Change(added: now.filter(\.isNew), removed: old.filter { !after.contains($0.ref) },
+                      changed: now.filter { !$0.isNew && ($0.oldLabel != $0.label || $0.oldClick != $0.click) }, now: now, before: old.count)
     }
 
     func node(ref: String) -> ScreenNode? { nodes.first { $0.ref == ref } }

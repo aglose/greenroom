@@ -17,7 +17,7 @@ extension AgentTools {
             + "steps (a code that expires). A step is {\"tool\": \"tap\", \"text\": \"Add\"}: the tool and its arguments beside it, without sim, the tool one of "
             + "\(sequenceSteps.joined(separator: ", ")). All steps are checked before the first runs. Stops at the first that fails (a wait_for that "
             + "times out, a check's FAIL, a script's exit other than 0) and says which steps ran and which did not. Answers a line per step and what changed on screen since the last answer.",
-        schema(["steps": ["type": "array", "minItems": 1, "maxItems": sequenceLimit,
+        acting(["steps": ["type": "array", "minItems": 1, "maxItems": sequenceLimit,
                           "items": ["type": "object", "properties": ["tool": ["type": "string", "enum": sequenceSteps]], "required": ["tool"]]],
                 "timeout_s": ["type": "integer", "description": "for all steps together, 10-200 s (default 200)"], "worktree": worktree], required: ["steps"]))
 
@@ -41,11 +41,11 @@ extension AgentTools {
               let tool = AgentTools.tools.first(where: { $0.name == name }) else {
             throw Failure(message: "tool is one of \(AgentTools.sequenceSteps.joined(separator: ", "))")
         }
-        for key in ["sim", "worktree"] where args[key] != nil { throw Failure(message: "a step takes no \(key): give it to the sequence") }
+        for key in ["sim", "worktree", "changes"] where args[key] != nil { throw Failure(message: "a step takes no \(key): give it to the sequence") }
         let props = tool.schema["properties"] as? [String: Any] ?? [:]
         for (key, value) in args.sorted(by: { $0.key < $1.key }) {
             guard let p = props[key] as? [String: Any] else {
-                throw Failure(message: "\(name) has no \(ScreenNode.quote(key)): it takes \(props.keys.filter { $0 != "sim" && $0 != "worktree" }.sorted().joined(separator: ", "))")
+                throw Failure(message: "\(name) has no \(ScreenNode.quote(key)): it takes \(props.keys.filter { !["sim", "worktree", "changes"].contains($0) }.sorted().joined(separator: ", "))")
             }
             // check takes a criterion's number as a number too.
             guard AgentTools.fits(value, p) || (key == "criterion" && AgentTools.fits(value, AgentTools.int)) else {
@@ -88,7 +88,7 @@ extension AgentTools {
     // MARK: Running them
 
     func sequence(_ args: [String: Any], _ connection: Connection) throws -> [[String: Any]] {
-        let s = try sim(args), name = id(s)
+        let s = try sim(args), name = id(s), size = try listing(args)
         let steps = try checkedSteps(args)
         // What each reference names now, which is what the agent saw: a reference can pass to other text in the same
         // place, and between these steps the agent is not told.
@@ -114,7 +114,7 @@ extension AgentTools {
                 : Failure(message: "The person at the Mac paused the agent or took the device while the sequence ran, and has given it back: look at the screen before going on")
         }
 
-        let before = s.tree.nodes
+        let before = s.tree.nodes, was = activity(s)
         var lines: [String] = []
         var ran = 0
         /// Why it ended before its last step, and whether that is a check's FAIL (an answer, not an error).
@@ -153,7 +153,7 @@ extension AgentTools {
         } else {
             out = ["\(name) sequence: all \(steps.count) step\(steps.count == 1 ? "" : "s") ran | \(activity(s))"] + lines
         }
-        out += screenSince(before, s)
+        out += screenSince(before, was, s, size, scrolled: steps.allSatisfy { $0.tool == "swipe" })
         if let stop, !stop.verdict { throw Failure(message: out.joined(separator: "\n")) }
         return text(out.joined(separator: "\n"))
     }
@@ -201,12 +201,12 @@ extension AgentTools {
 
     /// What changed on screen since `before` (what the agent was last answered), with the references the agent may use next. Nothing when the
     /// simulator no longer answers.
-    private func screenSince(_ before: [ScreenNode], _ s: Simulator) -> [String] {
+    private func screenSince(_ before: [ScreenNode], _ was: String, _ s: Simulator, _ size: ScreenTree.Size, scrolled: Bool) -> [String] {
         guard DispatchQueue.main.sync(execute: { s.state }) == .running else { return [] }
         let raw = s.sendSync("nodes")
         guard !raw.hasPrefix("error") else { return [] }
         s.tree.update(ScreenNode.parse(raw))
-        var lines = ScreenTree.change(from: before, to: s.tree.nodes).lines()
+        var lines = ScreenTree.change(from: before, to: s.tree.nodes).lines(size: size, activity: (was, activity(s)), scrolled: scrolled)
         if lines.isEmpty { lines = ["no change in the screen's text"] }
         if let asked = permissionLine(s) { lines.insert(asked, at: 0) }
         return ["--- what changed on screen since the last answer"] + lines
