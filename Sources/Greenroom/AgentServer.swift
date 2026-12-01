@@ -103,10 +103,22 @@ final class AgentServer {
     private var holderExit: DispatchSourceProcess?
     private let mine = Int(ProcessInfo.processInfo.processIdentifier)
 
-    /// The process the published file names, if there is a file.
+    /// The process the published file names, if there is a file and it names one: a number no process can have
+    /// is none (the file is the person's, and what is read from it must not be able to end the app).
     private func holder() -> Int? {
-        guard let data = try? Data(contentsOf: AgentServer.file) else { return nil }
-        return ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["pid"] as? Int
+        guard let data = try? Data(contentsOf: AgentServer.file),
+              let pid = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["pid"] as? Int,
+              pid > 0, pid <= Int(Int32.max) else { return nil }
+        return pid
+    }
+
+    /// Whether a process is running. One that has ended and was not yet collected by the program that started it
+    /// still answers a signal; it is not running.
+    private static func isRunning(_ pid: Int) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid_t(pid), PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
+        return info.pbi_status != 5   // SZOMB
     }
 
     /// `updating`: the app quits for an update to be installed (Updates).
@@ -133,22 +145,27 @@ final class AgentServer {
     }
 
     /// Writes the file, unless the server has stopped, and watches it. On the connection queue.
-    private func write() {
+    private func write(tries: Int = 0) {
         fileLock.lock(); defer { fileLock.unlock() }
         guard !stopped else { return }
         unwatch()   // before the file it watches is replaced: that is not a loss
         let json: [String: Any] = ["port": Int(port), "token": token, "pid": mine]
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
+        // A file that could not be written (a full disk, no descriptor to spare) is tried again a few times:
+        // nothing is watched now, so nothing else would.
+        func again() {
+            if tries < 5 { queue.asyncAfter(deadline: .now() + Double(tries + 1)) { [weak self] in self?.lost(tries: tries + 1) } }
+        }
         // Written beside it and moved into place, so that no one reads half of it: another copy that watches the
         // file (`lost`) would take a half-written one for none, and publish over this. It holds the token, so it
         // is made readable by the user alone, not made and then closed to others.
         let file = AgentServer.file, beside = file.appendingPathExtension("\(mine)")
         unlink(beside.path)
         let fd = open(beside.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
-        guard fd >= 0 else { return }
+        guard fd >= 0 else { again(); return }
         let wrote = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) } == data.count
         close(fd)
-        guard wrote, rename(beside.path, file.path) == 0 else { unlink(beside.path); return }
+        guard wrote, rename(beside.path, file.path) == 0 else { unlink(beside.path); again(); return }
         try? FileManager.default.removeItem(at: AgentServer.quitFile)
         watchFile()
     }
@@ -178,7 +195,11 @@ final class AgentServer {
         source.setRegistrationHandler { [weak self, weak source] in
             guard let source, !source.isCancelled else { return }
             var opened = stat(), there = stat()
-            if fstat(fd, &opened) != 0 || stat(path, &there) != 0 || opened.st_ino != there.st_ino || opened.st_dev != there.st_dev { self?.lostSoon() }
+            if fstat(fd, &opened) != 0 || stat(path, &there) != 0 || opened.st_ino != there.st_ino || opened.st_dev != there.st_dev { self?.lostSoon(); return }
+            // And it must name whom it was taken to name. Two copies that publish at the same moment each move
+            // their file in, and the one that lost opens the other's believing it its own: it would watch that
+            // file and not that copy's process, and hear nothing when the copy was killed.
+            if let self, self.holder() != (holder ?? self.mine) { self.lostSoon() }
         }
         source.resume()
         watch = source
@@ -186,7 +207,7 @@ final class AgentServer {
         if let holder {
             let exit = DispatchSource.makeProcessSource(identifier: pid_t(holder), eventMask: .exit, queue: queue)
             exit.setEventHandler { [weak self] in self?.lostSoon() }
-            exit.setRegistrationHandler { [weak self] in if kill(pid_t(holder), 0) != 0 { self?.lostSoon() } }
+            exit.setRegistrationHandler { [weak self] in if !AgentServer.isRunning(holder) { self?.lostSoon() } }
             exit.resume()
             holderExit = exit
         }
@@ -211,7 +232,7 @@ final class AgentServer {
             if !stopped, watch == nil { watchFile(tries: tries) }
             return
         }
-        if let other = named, kill(pid_t(other), 0) == 0 {
+        if let other = named, AgentServer.isRunning(other) {
             fileLock.lock(); defer { fileLock.unlock() }
             guard !stopped else { return }
             unwatch()
@@ -221,7 +242,7 @@ final class AgentServer {
         // Not into a state folder that is gone or going (it would be made again half empty, or keep `rm` from
         // finishing): the folder is the engine's too, and without it there is nothing to reach.
         guard FileManager.default.fileExists(atPath: Engine.shared.engineState.path) else { return }
-        write()
+        write(tries: tries)
     }
 
     // MARK: HTTP
@@ -626,9 +647,10 @@ enum AgentShim {
     static func endpoint() -> Endpoint? {
         guard let data = try? Data(contentsOf: AgentServer.file),
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let port = json["port"] as? Int, let token = json["token"] as? String, let pid = json["pid"] as? Int,
-              kill(Int32(pid), 0) == 0 else { return nil }
-        return Endpoint(port: port, token: token, pid: Int32(pid))
+              let port = json["port"] as? Int, let token = json["token"] as? String,
+              let pid = (json["pid"] as? Int).flatMap({ Int32(exactly: $0) }), pid > 0,   // a number no process has must not end the shim
+              kill(pid, 0) == 0 else { return nil }
+        return Endpoint(port: port, token: token, pid: pid)
     }
 
     /// What a copy of the app left when it quit (AgentServer.stop).
@@ -699,11 +721,15 @@ enum AgentShim {
     /// check's copy instead, unless it is given a way to start it. `dead`: an endpoint nothing listens at (a copy that
     /// was killed leaves it, and its process id may be another program's by now).
     static func reach(by deadline: Date, not dead: Endpoint? = nil) -> Reached {
+        // A bare build does not start the app on the person's own state (`start`): there is then no one to wait
+        // for, beyond the moment an app that is open may take to publish again.
+        let none = checkStart == nil && bundle.pathExtension != "app" && Engine.isBareOnThePersonsState
+        let patience = Date().addingTimeInterval(3)
         while true {
             if let e = endpoint(), e.token != dead?.token { firstStart = nil; return .app(e) }
             let left = Departure.read()
             if !Engine.agentCheck || checkStart != nil, left?.holds != true, isWhole { start() }
-            if Date() >= deadline { return .none(absence(left)) }
+            if Date() >= deadline || (none && left?.recent != true && Date() >= patience) { return .none(absence(left)) }
             Thread.sleep(forTimeInterval: 0.1)
         }
     }
