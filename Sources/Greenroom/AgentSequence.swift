@@ -208,7 +208,7 @@ extension AgentTools {
     /// What changed on screen since `before` (what the agent was last answered), with the references the agent may use next. Nothing when the
     /// simulator no longer answers.
     private func screenSince(_ before: [ScreenNode], _ was: String, _ s: Simulator, _ size: ScreenTree.Size, scrolled: Bool) -> [String] {
-        guard DispatchQueue.main.sync(execute: { s.state }) == .running else { return [] }
+        guard s.waitWhileRestarting() else { return [] }
         let raw = s.sendSync("nodes")
         guard !raw.hasPrefix("error") else { return [] }
         s.tree.update(ScreenNode.parse(raw))

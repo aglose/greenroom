@@ -3,7 +3,12 @@ import Foundation
 /// One HTTP exchange the app made, as the engine's network inspector reports it (`netwatch`): read from the app's own
 /// connection as it passes, so watching changes nothing the app sees.
 struct NetEvent {
-    let id: Int
+    /// Its number in the list. The engine counts from its start, and one that starts again behind the same simulator
+    /// (an app that restarts its own process) starts again at the first, so `Activity` counts on from the last.
+    private(set) var id: Int
+    /// The engine's own number for it, and which of the simulator's engines that was (the first is 0).
+    let engineID: Int
+    fileprivate(set) var engine = 0
     let start: Date
     let ms: Int
     let method: String
@@ -31,6 +36,7 @@ struct NetEvent {
     init?(json: [String: Any], received: Date) {
         guard let id = json["id"] as? Int, let method = json["method"] as? String, let url = json["url"] as? String else { return nil }
         self.id = id
+        engineID = id
         self.method = method
         self.url = url
         status = json["status"] as? Int ?? 0
@@ -45,6 +51,11 @@ struct NetEvent {
         // `t`: when the request began, in epoch milliseconds. Without one, it ended as it arrived.
         if let t = json["t"] as? Double, t > 0 { start = Date(timeIntervalSince1970: t / 1000) }
         else { start = received.addingTimeInterval(-Double(ms) / 1000) }
+    }
+
+    fileprivate mutating func number(after base: Int, engine: Int) {
+        id = base + engineID
+        self.engine = engine
     }
 }
 
@@ -61,6 +72,10 @@ final class Activity {
     /// those before it are gone too. Counted from the first that ever arrived, as the list drops its oldest.
     private var _gone = 0
     private var _trimmed = 0
+    /// Which of the simulator's engines runs, the number its exchanges are counted from, and the last number given.
+    private var _engine = 0
+    private var _base = 0
+    private var _last = 0
     private var _logs: [LogMark] = []
     private static let keep: TimeInterval = 600
     /// Called on the main thread after new requests arrive (the network pane's, while it follows this simulator).
@@ -96,14 +111,38 @@ final class Activity {
         lock.withLock { _logs += marks; if _logs.count > 20_000 { _logs.removeFirst(_logs.count - 20_000) } }
     }
 
-    func add(_ e: NetEvent) {
+    /// `engine`: whose it is (nil: the one that runs). One that the last engine's stream still held when the next
+    /// engine had started is left out: its number could be one of the new engine's by now.
+    func add(_ event: NetEvent, engine: Int? = nil) {
         lock.withLock {
+            if let engine, engine != _engine { return }
+            var e = event
+            e.number(after: _base, engine: _engine)
+            _last = max(_last, e.id)
             _requests.append(e)
             if _requests.count > 2000 {
                 _trimmed += _requests.count - 2000
                 _requests.removeFirst(_requests.count - 2000)
             }
         }
+    }
+
+    /// The engine has ended and another is started behind the same simulator: what is listed stays, with no headers or
+    /// bodies behind it, and the next exchanges are counted on from there.
+    func engineRestarted() {
+        lock.withLock {
+            _gone = _trimmed + _requests.count
+            _engine += 1
+            _base = _last
+        }
+    }
+
+    /// The exchanges of the engine that runs, whose headers and bodies it can be asked for.
+    var current: [NetEvent] { lock.withLock { _requests.filter { $0.engine == _engine } } }
+
+    /// The running engine's own number for a listed exchange; nil when it was an earlier engine's, which is gone.
+    func engineID(of id: Int) -> Int? {
+        lock.withLock { _requests.last { $0.id == id }.flatMap { $0.engine == _engine ? $0.engineID : nil } }
     }
 
     /// The engine was found to have let go of this one's headers and bodies, and so of those before it.
@@ -139,7 +178,8 @@ final class NetFeed {
         guard s.write(line: "netwatch"), s.readLine() == "ok netwatch" else { s.close(); return nil }
     }
 
-    func start(into activity: Activity) {
+    /// `engine`: which of the simulator's engines this reads (Activity).
+    func start(into activity: Activity, engine: Int) {
         let t = Thread { [socket] in
             let pending = NSLock()
             var scheduled = false
@@ -147,7 +187,7 @@ final class NetFeed {
                 guard let data = line.data(using: .utf8),
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let e = NetEvent(json: json, received: Date()) else { continue }
-                activity.add(e)
+                activity.add(e, engine: engine)
                 // The window hears at most five times a second, however fast a backlog streams in.
                 let tell = pending.withLock { () -> Bool in if scheduled { return false }; scheduled = true; return true }
                 if tell {

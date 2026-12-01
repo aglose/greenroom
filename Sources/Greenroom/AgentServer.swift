@@ -49,7 +49,7 @@ final class AgentServer {
             guard let s = DispatchQueue.main.sync(execute: { tools.workbench?.sessions.session(atWorktree: place) }), let sim = tools.simulator(ofSession: s) else { return mine }
             return "sim:" + tools.id(sim)
         }
-        if AgentTools.driving.contains(name) || name == "close" || AgentTools.savesCheckpoint(name, args), let s = try? tools.sim(args) { return "sim:" + tools.id(s) }
+        if AgentTools.driving.contains(name) || name == "close" || AgentTools.savesCheckpoint(name, args), let s = try? tools.pick(args) { return "sim:" + tools.id(s) }
         // A launch waits for its app to start: beside other agents' launches, but one at a time for one target.
         if name == "launch" {
             return "launch:" + ((args["apk"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (place ?? hint.cwd)?.resolvingSymlinksInPath().path ?? "-")

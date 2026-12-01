@@ -168,7 +168,7 @@ extension AgentTools {
     func noteCheck(_ line: String, _ args: [String: Any], _ connection: Connection) -> String? {
         let word = AgentTools.word(args)
         // The agent's word with no simulator (`call` names the one it may be of): not whichever one happens to run.
-        let sim = currentSim ?? (AgentTools.wordAlone("check", args) ? nil : try? self.sim(args))
+        let sim = currentSim ?? (AgentTools.wordAlone("check", args) ? nil : try? self.pick(args))
         let named: String? = (args["criterion"] as? String) ?? (args["criterion"] as? Int).map(String.init)
         let owner = sim.flatMap { self.sessionOf($0) }
         // A spec that is a file is read again first, so a criterion is ticked in the spec as the file has it now.

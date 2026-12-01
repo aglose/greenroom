@@ -533,7 +533,7 @@ extension AgentTools {
         let apk: URL
         if let p = args["apk"] as? String { apk = try apkFile(p) }
         else if let s = connection.session, let b = mainSync({ wb.sessions.builds[s.worktree.path] ?? wb.sessions.session(atWorktree: s.worktree)?.build }) { apk = b.apk }
-        else if !connection.asked, let s = try? sim([:]) { apk = s.apk }
+        else if !connection.asked, let s = try? pick([:]) { apk = s.apk }
         else { throw Failure(message: "matrix needs apk: no build of this worktree and no single running simulator to take it from") }
         var m = Matrix()
         if let d = args["devices"] as? [String], !d.isEmpty {
@@ -561,7 +561,7 @@ extension AgentTools {
         }
         guard !sims.isEmpty else { throw Failure(message: "the matrix did not start") }
         let deadline = Date().addingTimeInterval(90)
-        while mainSync({ sims.contains { $0.state == .starting } }), Date() < deadline { Thread.sleep(forTimeInterval: 0.3) }
+        while mainSync({ sims.contains { $0.state.isComing } }), Date() < deadline { Thread.sleep(forTimeInterval: 0.3) }
         let lines = sims.map { s in "\(id(s)) \(mainSync { s.cellLabel ?? "" }) \(mainSync { s.state == .running } ? "running" : "not running")" }
         return (["\(apk.lastPathComponent) on \(sims.count) simulators, input mirrored to all (matrix close ends it)"] + lines).joined(separator: "\n")
     }

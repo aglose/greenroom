@@ -9,10 +9,8 @@ final class DevHooks {
 
     private(set) weak var workbench: Workbench?
     private let card = DevCard()
-    /// The adb port each simulator announced (`adb device on localhost:PORT` in its log).
-    private var adbPorts: [ObjectIdentifier: Int] = [:]
+    /// The simulators whose adb port is shown once their engine names it.
     private var wantAdbCard = Set<ObjectIdentifier>()
-    private var logWatchers: [ObjectIdentifier: LogWatcher] = [:]
     private var watcher: BuildWatcher?
     private(set) var watchLabel: String?
     /// Told when a recorded HAR was read back after its simulator ended (scripted checks).
@@ -63,7 +61,7 @@ final class DevHooks {
 
     static func debugPort(of sim: Simulator) -> Int? { value("--debug", in: sim.options).flatMap { Int($0) } }
     static func hasADB(_ sim: Simulator) -> Bool { sim.options.contains("--adb") }
-    func adbPort(of sim: Simulator) -> Int? { adbPorts[ObjectIdentifier(sim)] }
+    func adbPort(of sim: Simulator) -> Int? { sim.adbPort }
 
     // MARK: Relaunching
 
@@ -121,30 +119,27 @@ final class DevHooks {
 
     /// What a new simulator needs from here: its ended state read for a recording, and its adb port.
     private func adopt(_ sim: Simulator) {
-        let id = ObjectIdentifier(sim)
         let previous = sim.onState
         sim.onState = { [weak self, weak sim] state in
             previous?(state)
             if case .ended = state, let sim { self?.ended(sim) }
         }
-        if Self.hasADB(sim) {
-            let w = LogWatcher(file: sim.log, pattern: #"adb device on localhost:(\d+)"#)
-            logWatchers[id] = w
-            w.onMatch = { [weak self] digits in
-                guard let self else { return }
-                self.logWatchers[id] = nil
-                guard let port = Int(digits) else { return }
-                self.adbPorts[id] = port
-                if self.wantAdbCard.remove(id) != nil { self.showADB(port) }
-            }
-            w.start()
+        followADB(sim)
+    }
+
+    /// The adb port is shown when the engine names it, and said when it is another: an app that restarts its own process
+    /// comes back with a new one.
+    private func followADB(_ sim: Simulator) {
+        guard Self.hasADB(sim) else { return }
+        sim.onADB = { [weak self, weak sim] port in
+            guard let self, let sim else { return }
+            if self.wantAdbCard.remove(ObjectIdentifier(sim)) != nil { self.showADB(port) }
+            else if sim.restarts > 0 { self.say("\(sim.name) restarted its own process: adb is on localhost:\(port) now") }
         }
     }
 
     private func ended(_ sim: Simulator) {
         let id = ObjectIdentifier(sim)
-        adbPorts[id] = nil
-        logWatchers[id]?.stop(); logWatchers[id] = nil
         wantAdbCard.remove(id)
         if let (mode, file) = Self.har(of: sim), mode == "record" { reportHAR(file) }
     }
@@ -153,6 +148,7 @@ final class DevHooks {
 
     func connectADB(_ sim: Simulator) {
         if Self.hasADB(sim) {
+            followADB(sim)
             if let port = adbPort(of: sim) { showADB(port) } else { wantAdbCard.insert(ObjectIdentifier(sim)); say("adb is starting…") }
             return
         }
@@ -447,52 +443,6 @@ private final class ActionItem: NSMenuItem {
     }
     required init(coder: NSCoder) { fatalError("not used") }
     @objc private func fire() { handler() }
-}
-
-/// Waits for a line of a simulator's log to match, by file events: no polling. One match, then it stops.
-final class LogWatcher {
-    private let file: URL
-    private let regex: NSRegularExpression
-    /// The main thread's: it starts the source and stops it.
-    private var source: DispatchSourceFileSystemObject?
-    private var offset: UInt64 = 0
-    /// Whether the line was found (on the queue): events that come before the main thread has stopped the source read no more.
-    private var matched = false
-    private let queue = DispatchQueue(label: "greenroom-logwatch", qos: .utility)
-    var onMatch: ((String) -> Void)?
-
-    init(file: URL, pattern: String) {
-        self.file = file
-        regex = try! NSRegularExpression(pattern: pattern)
-    }
-
-    func start() {
-        let fd = open(file.path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        let s = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend], queue: queue)
-        s.setEventHandler { [weak self] in self?.scan() }
-        s.setCancelHandler { close(fd) }
-        source = s
-        s.resume()
-        queue.async { [weak self] in self?.scan() }
-    }
-
-    func stop() { source?.cancel(); source = nil }
-
-    private func scan() {
-        guard !matched, let h = try? FileHandle(forReadingFrom: file) else { return }
-        defer { try? h.close() }
-        try? h.seek(toOffset: offset)
-        guard let data = try? h.readToEnd(), !data.isEmpty else { return }
-        offset += UInt64(data.count)
-        let text = String(decoding: data, as: UTF8.self)
-        if let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), m.numberOfRanges > 1,
-           let r = Range(m.range(at: 1), in: text) {
-            let found = String(text[r])
-            matched = true
-            DispatchQueue.main.async { [weak self] in self?.stop(); self?.onMatch?(found) }
-        }
-    }
 }
 
 /// A small glass card over the stage: what a hook switched on, what to type or click next, and a Copy button.

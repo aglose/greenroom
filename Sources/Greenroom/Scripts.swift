@@ -399,8 +399,8 @@ final class ScriptRun {
         var traffic: ScriptTraffic?
         if let scope {
             let target = sim
-            let reads = ScriptTraffic(reads: scope.reads, since: Date(), requests: { target?.activity.requests ?? [] },
-                                      detail: { target?.sendSync("network detail \($0)") ?? "error: the simulator has gone" })
+            let reads = ScriptTraffic(reads: scope.reads, since: Date(), requests: { target?.activity.current ?? [] },
+                                      detail: { id in target.flatMap { t in t.activity.engineID(of: id).map { t.sendSync("network detail \($0)") } } ?? ControlChannel.gone })
             traffic = reads
             env["GREENROOM_TRAFFIC"] = "1"
             guard let c = ScriptChannel(send: { target?.sendSync($0) ?? "error: the simulator has gone" }, traffic: reads) else {

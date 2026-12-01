@@ -56,7 +56,7 @@ enum NetworkKept {
         if let err = e.error, !err.isEmpty { lines.append("error: \(err)") }
         lines.append("request body \(AgentTools.bytes(max(0, e.reqBytes))), response body "
             + (e.respBytes < 0 ? "of unknown size" : AgentTools.bytes(e.respBytes)) + (e.type.map { " (\($0))" } ?? ""))
-        lines.append("dropped: its headers and bodies are gone (the engine keeps only recent exchanges, fewer when their bodies are large), so there is nothing to read or to look for path and grep in")
+        lines.append("dropped: its headers and bodies are gone (the engine keeps only recent exchanges, fewer when their bodies are large, and none from before the app restarted its own process), so there is nothing to read or to look for path and grep in")
         return lines
     }
 }

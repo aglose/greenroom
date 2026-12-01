@@ -6,7 +6,7 @@ import AVFoundation
 /// stream's size, a duration within 0.3 s of the time recorded (counting the continuation file the rotation makes),
 /// enough samples, a sync first sample, a mid-file frame that is not black, both chapters, no `.part` left. Then a
 /// still screen for 5 s (still about 5 s); closing the simulator mid-recording (the file is finished and plays);
-/// the engine quitting mid-recording (it ends there); a folder that cannot be written (ends with a message, no file);
+/// the app restarting its own process mid-recording (it goes on); the engine quitting mid-recording (it ends there); a folder that cannot be written (ends with a message, no file);
 /// the menu item's title; distinct names. One `[greenroom] recorder: ok|FAIL` line per step, then
 /// `recorder check: PASS|FAIL`; exits 0 or 1. Files go to a store of DIR's own; no player window is opened.
 enum RecorderCheck {
@@ -168,7 +168,45 @@ enum RecorderCheck {
                 expect(playable && abs(d - closed) <= 0.4, String(format: "it plays, %.2f s against %.2f s", d, closed))
             }
 
-            // 4. The engine ending by itself: the recording stops there and holds the last picture only to that moment.
+            // 4. The app restarting its own process (the test app's own screen for it): the engine goes and another comes,
+            // and the recording goes on, in one file or, if its encoder's parameters are others, a second.
+            clear()
+            guard let sim4 = await openSim() else { finish() }
+            sim = sim4
+            wb.toggleScreenRecording(nil)
+            let r0 = Date()
+            await sleep(2)
+            let framesBefore = sim.framesShown
+            sim.send("open apksim://exit?kind=restart")
+            let back = await wait("the app to restart", 60) { sim.restarts == 1 && sim.state == .running && sim.framesShown > framesBefore + 1 }
+            await sleep(2)
+            let went = Recorder.isRecording(sim)
+            await toggleAndSettle(sim, expecting: 1)
+            let ran = Date().timeIntervalSince(r0)
+            var filmed = 0.0, playable = true
+            for f in mp4s() {
+                filmed += await duration(f)
+                if (try? await AVURLAsset(url: f).load(.isPlayable)) != true { playable = false }
+            }
+            expect(back && went && (1...2).contains(mp4s().count) && playable && noPart() && abs(filmed - ran) < 0.6,
+                   String(format: "the recording goes on over an app's restart of its own process: %d file(s), %.2f s of %.2f s", mp4s().count, filmed, ran))
+            Engine.shared.close(sim)
+
+            // ... and closed while its app is away, the engine's process ends and the file is finished all the same.
+            clear()
+            guard let sim5 = await openSim() else { finish() }
+            sim = sim5
+            wb.toggleScreenRecording(nil)
+            await sleep(2)
+            sim.send("open apksim://exit?kind=restart")
+            let away = await wait("the app to be away", 30) { sim.state == .restarting }
+            Engine.shared.close(sim)
+            let left = await wait("the engine to end", 20) { !sim.isProcessRunning && !sim.isAlive }
+            let done = await wait("the file", 15) { mp4s().count == 1 && noPart() }
+            await sleep(2)
+            expect(away && left && done && sim.control == nil, "a simulator closed while its app restarts ends, and the recording of it is a finished file")
+
+            // 5. The engine ending by itself: the recording stops there and holds the last picture only to that moment.
             clear()
             guard let sim2 = await openSim() else { finish() }
             sim = sim2
@@ -188,7 +226,7 @@ enum RecorderCheck {
             expect(eDur > 1.5 && eDur <= endedAt + 0.4, String(format: "its length %.2f s is up to the end at %.2f s, not up to the wait after it", eDur, endedAt))
             Engine.shared.close(sim)
 
-            // 5. A file that cannot be written: the recording ends with a reason and leaves nothing under the final name.
+            // 6. A file that cannot be written: the recording ends with a reason and leaves nothing under the final name.
             guard let sim3 = await openSim() else { finish() }
             sim = sim3
             let locked = out.appendingPathComponent("locked", isDirectory: true)

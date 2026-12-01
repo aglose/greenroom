@@ -156,6 +156,12 @@ final class DevicePane: NSView {
         onOverridesChange?()
     }
 
+    /// An app that has restarted its own process has its launch's settings again, whatever was set here.
+    func forget(_ sim: Simulator) {
+        state[ObjectIdentifier(sim)] = nil
+        if sim === simulator { follow(sim) }
+    }
+
     /// Shows this simulator's settings; asks the engine for the ones it reports (language, text size).
     func follow(_ sim: Simulator?) {
         simulator = sim

@@ -7,7 +7,12 @@ final class Simulator {
     enum State: Equatable {
         case starting
         case running
+        /// The app restarts its own process: the engine has ended, and its next launch of the app has not answered yet.
+        case restarting
         case ended(Int32)
+
+        /// On its way: not running yet, or not again yet.
+        var isComing: Bool { self == .starting || self == .restarting }
     }
 
     let apk: URL
@@ -45,7 +50,7 @@ final class Simulator {
     /// log's offset.
     private let lock = NSLock()
     /// Guards the engine's output on its way in: the log file from when it is opened to when it is closed, and the
-    /// text kept between two reads (`pendingOutput`, `partialLine`). The reader of the output and the engine's exit
+    /// text kept between two reads (`pendingOutput`). The reader of the output and the engine's exit
     /// are two threads, and writing to a file handle the other has closed raises an exception that ends the app.
     /// A lock of its own: this one is held across a write to the disk, and the main thread takes `lock` to draw.
     private let outputLock = NSLock()
@@ -66,7 +71,6 @@ final class Simulator {
     }
     /// Posted (main thread) when `package` is known; the object is the simulator.
     static let packageRead = Notification.Name("GreenroomSimulatorPackageRead")
-    private var partialLine = ""
     /// Whether the engine said the app needs `--move-shared-data` (a 4 KB-aligned native library whose writable data
     /// shares a 16 KB page with its code): set before the process ends, so the exit handler can relaunch with it.
     private(set) var asksToMoveSharedData = false
@@ -77,6 +81,38 @@ final class Simulator {
     var onSize: ((CGSize) -> Void)?
 
     private let process = Process()
+    // An app that restarts its own process (a developer screen that switches a feature flag or the backend) is launched
+    // again by the engine (0.73.0 on), behind the same `process`, on the same data and with the same options and token.
+    // The engine itself is a new one: every connection ends, the control port is named again, and what was set over
+    // the old connections is gone. `--no-relaunch-on-exit` among the options: such an app ends its simulator instead.
+
+    /// Which of its engines runs: 0, and one more for each restart. A connection belongs to one of them. `lock`.
+    private var generation = 0
+    /// The generation of the channels this holds (main thread only).
+    private var connected = 0
+    /// How often the app has restarted its own process, the last one, how many of them an agent was told of, and for how
+    /// many the new app was waited for, to come to rest. Main thread only.
+    private(set) var restarts = 0
+    private(set) var lastRestart: Date?
+    var restartsTold = 0
+    private var restartsSettled = 0
+    /// How long the engine may take from the app's end until it answers again. The test app takes a second; the engine
+    /// itself waits up to 10 s for the old one to let go of the data.
+    static let restartLimit: TimeInterval = 60
+    /// Told by the engine that it was not launched again, or not in time: why it ended (main thread only).
+    private(set) var endReason: String?
+    /// It was told to quit: an engine that comes back after that is told again (main thread only).
+    private var quitting = false
+    /// The adb port the engine named, with `--adb` (main thread only). A restart takes another with `--adb auto`.
+    private(set) var adbPort: Int? { didSet { if let adbPort { onADB?(adbPort) } } }
+    /// Called on the main thread when the engine names its adb port.
+    var onADB: ((Int) -> Void)?
+    /// The engine's line about the data folder it took, `[apksim] data slot PATH pid N`: nil until it is printed. A
+    /// restart's engine prints its own, which names another process; `lastSlotLine` is the one before meanwhile.
+    var slotLine: String? { lock.lock(); defer { lock.unlock() }; return slotSaid }
+    var lastSlotLine: String? { lock.lock(); defer { lock.unlock() }; return slotSaid ?? slotSaidBefore }
+    private var slotSaid: String?, slotSaidBefore: String?
+
     /// The screen stream, set on the main thread once it is connected. `requestKeyframe` reads it wherever a viewer
     /// finds its decoder lost: on the frame reader's thread, or the one a renderer's notice is posted on (SimulatorView).
     private var frames: FrameChannel? {
@@ -84,16 +120,20 @@ final class Simulator {
         set { lock.lock(); stream = newValue; lock.unlock() }
     }
     private var stream: FrameChannel?
-    private let decoder = VideoDecoder()
     /// The log file while it can be written: nil before the engine starts, and again once it has exited.
     private var logHandle: FileHandle?
+    /// The start of a line whose end has not been read yet.
     private var pendingOutput = Data()
-    /// The control port, set by the reader of the engine's output once the engine names it.
+    /// The pipe the engine prints to, read from its start on.
+    private var output: FileHandle?
+    /// The control port, set by the reader of the engine's output once the engine names it; nil while it restarts.
     private var port: Int? {
         get { lock.lock(); defer { lock.unlock() }; return named }
         set { lock.lock(); named = newValue; lock.unlock() }
     }
     private var named: Int?
+    /// The port the first engine named (the output reader's, under `outputLock`).
+    private var firstPort: Int?
     /// The control channel's token, when the engine can be told to want one (Engine.supportsControlToken).
     private var token: String?
     private var tokenFile: URL?
@@ -157,10 +197,6 @@ final class Simulator {
         let pipe = Pipe()
         process.executableURL = launcher
         var control = ["--headless", "--control", "auto"]
-        // An app that restarts its own process ends its simulator, as it always has here. The engine (0.73.0 on) would
-        // launch it again behind the same process and port, with every connection closed: this simulator connects once,
-        // so it would go on as running with a still picture and a control channel that answers nothing.
-        if Engine.shared.supportsNoRelaunch { control.append("--no-relaunch-on-exit") }
         if controlToken {
             // A token only this app and the engine know: no other program on this Mac can drive the simulator.
             var bytes = [UInt8](repeating: 0, count: 24)
@@ -195,6 +231,7 @@ final class Simulator {
         // Reads of the pipe never wait: the engine's exit takes what is left in it, and a program the engine started
         // can keep the pipe's other end open long after, so "until its end" could be a wait without one.
         let output = pipe.fileHandleForReading
+        outputLock.lock(); self.output = output; outputLock.unlock()
         _ = fcntl(output.fileDescriptor, F_SETFL, fcntl(output.fileDescriptor, F_GETFL) | O_NONBLOCK)
         output.readabilityHandler = { [weak self] handle in
             // At the pipe's end there is nothing more to wait for, and a pipe at its end counts as readable for
@@ -219,6 +256,7 @@ final class Simulator {
                 self.frames?.close()
                 self.control?.close()
                 self.netFeed?.close()
+                self.adbPort = nil
                 self.state = .ended(proc.terminationStatus)
                 Reports.shared.engineEnded(status: proc.terminationStatus)
                 self.process.terminationHandler = nil
@@ -249,10 +287,18 @@ final class Simulator {
         if !data.isEmpty {
             try? logHandle.write(contentsOf: data)
             activity.logged(data)
-            scan(data)
-            watchPermissions(data)
+            readLines(data)
         }
         return ended
+    }
+
+    /// What the engine has printed by now, read at once rather than when the pipe's reader comes to it. It says that it
+    /// is launched again before its connections end, so one that has ended knows by this which end it was.
+    private func catchUp() {
+        outputLock.lock()
+        let pipe = logHandle == nil ? nil : output
+        outputLock.unlock()
+        if let pipe { takeOutput(from: pipe, last: false) }
     }
 
     /// What a pipe that does not block holds now, up to 1 MB. A pipe holds 64 KB, so that is all of it unless a program
@@ -271,20 +317,132 @@ final class Simulator {
         return (data, false)
     }
 
-    /// The engine says `[apksim] permission request waiting: A, B (…)` when an app asks, and `permission allowed|denied: …`
-    /// once it is answered (here, by an agent, or by a script). Called with `outputLock` held (`partialLine`).
-    private func watchPermissions(_ data: Data) {
-        guard let text = String(data: data, encoding: .utf8) else { return }
-        var lines = (partialLine + text).components(separatedBy: "\n")
-        partialLine = lines.removeLast()
-        if partialLine.count > 4096 { partialLine = "" }
-        var change: [String]??
-        for line in lines {
-            if line.hasPrefix("[apksim] permission ") { change = Self.permissionChange(line) ?? change }
-            else if Self.asksToMoveSharedData(line) { DispatchQueue.main.async { [weak self] in self?.asksToMoveSharedData = true } }
+    /// Reads the lines that have their end. Called with `outputLock` held (`pendingOutput`). What they mean is the main
+    /// thread's to hear, in their order.
+    private func readLines(_ data: Data) {
+        pendingOutput.append(data)
+        guard let end = pendingOutput.lastIndex(of: 10) else {
+            if pendingOutput.count > 1 << 16 { pendingOutput.removeAll() }   // no line of the engine's is that long
+            return
         }
-        guard let change else { return }
-        DispatchQueue.main.async { [weak self] in self?.permissionRequest = change }
+        let whole = pendingOutput[...end]
+        pendingOutput = Data(pendingOutput[(end + 1)...])
+        for bytes in whole.split(separator: 10) {
+            // Most of a log is the app's own lines, for which this one look is all there is.
+            let engines = bytes.range(of: Self.mark) != nil
+            if engines || bytes.range(of: Self.moveMark) != nil { take(line: String(decoding: bytes, as: UTF8.self)) }
+        }
+    }
+
+    private static let mark = Data("[apksim] ".utf8), moveMark = Data("launch with \(LaunchSettings.moveSharedData)".utf8)
+
+    private func take(line: String) {
+        if Self.isEcho(line) { return }
+        if let restart = Self.restart(line) {
+            switch restart {
+            case .launchedAgain:
+                // Counted here and not on the main thread: what the next lines name is the next engine's.
+                lock.lock()
+                generation += 1
+                named = nil
+                slotSaidBefore = slotSaid ?? slotSaidBefore
+                slotSaid = nil
+                let now = generation
+                lock.unlock()
+                activity.engineRestarted()
+                DispatchQueue.main.async { [weak self] in self?.restarted(now) }
+            case .ended(let why):
+                DispatchQueue.main.async { [weak self] in self?.endReason = why }
+            }
+        } else if let digits = Self.controlPort(line) {
+            // The engine prints it on stderr once the channel is open, before any of the app's code runs. After a restart
+            // that is not so: what the app printed as it went can come first. So another port than the one it had is not
+            // taken, which an app could name to be sent the token. (The engine takes another when some program on this Mac
+            // has taken its own in that second.)
+            if let firstPort, firstPort != digits {
+                lock.lock(); let waited = named == nil, now = generation; lock.unlock()
+                guard waited else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.isCurrent(now), self.state == .restarting else { return }
+                    self.endReason = "the app restarted its own process and its control port was taken by another program"
+                    self.stop()
+                }
+                return
+            }
+            firstPort = digits
+            lock.lock()
+            let first = named == nil, now = generation
+            if first { named = digits }
+            lock.unlock()
+            if first { DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.connect(port: digits, generation: now) } }
+        } else if line.hasPrefix("[apksim] data slot ") {
+            lock.lock(); slotSaid = line; lock.unlock()
+        } else if let r = line.range(of: #"(?<=\[apksim\] adb device on localhost:)\d+"#, options: .regularExpression), let port = Int(line[r]) {
+            DispatchQueue.main.async { [weak self] in self?.adbPort = port }
+        } else if let change = Self.permissionChange(line) {
+            DispatchQueue.main.async { [weak self] in self?.permissionRequest = change }
+        } else if Self.asksToMoveSharedData(line) {
+            DispatchQueue.main.async { [weak self] in self?.asksToMoveSharedData = true }
+        }
+    }
+
+    /// Whether a line is the engine's echo of a command sent to it (`[apksim] control 12:38:05 open app://...`), whose
+    /// words are not the engine's.
+    static func isEcho(_ line: String) -> Bool {
+        line.hasPrefix("[apksim] control ") && !line.hasPrefix("[apksim] control port ")
+    }
+
+    /// The port in `[apksim] control port N`, also behind text the app printed without ending its line.
+    static func controlPort(_ line: String) -> Int? {
+        line.range(of: #"(?<=\[apksim\] control port )\d+$"#, options: .regularExpression).flatMap { Int(line[$0]) }
+    }
+
+    /// What the engine says of an app that restarts its own process: it launches it again, or its simulator ends, and why.
+    enum Restart: Equatable { case launchedAgain, ended(String) }
+
+    static func restart(_ line: String) -> Restart? {
+        guard let at = line.range(of: "[apksim] restart: "), !isEcho(line) else { return nil }
+        let said = line[at.upperBound...]
+        if let r = said.range(of: "could not launch it again: "), r.lowerBound == said.startIndex {
+            return .ended("the app restarted its own process and could not be launched again: \(said[r.upperBound...])")
+        }
+        guard said.hasPrefix("the app started ") else { return nil }
+        if said.hasSuffix("; launching it again") { return .launchedAgain }
+        guard let r = said.range(of: "; not launched again ("), said.hasSuffix(")") else { return nil }
+        let why = said[r.upperBound...].dropLast()
+        return .ended("the app restarted its own process and was not launched again" + (why.hasPrefix("--") ? "" : " (\(why))"))
+    }
+
+    /// The app has restarted its own process: what was the old engine's ends here, and the picture, the log, the timeline
+    /// and the given name go on. Main thread.
+    private func restarted(_ now: Int) {
+        if case .ended = state { return }
+        frames?.close(); frames = nil
+        control?.close(); control = nil
+        netFeed?.close(); netFeed = nil
+        tree.forget()
+        permissionRequest = nil
+        highlights?.clear()
+        status = nil
+        adbPort = nil
+        device = DeviceShape.launched(options)
+        restarts += 1
+        lastRestart = Date()
+        state = .restarting
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.restartLimit) { [weak self] in
+            guard let self, self.state == .restarting, self.isCurrent(now) else { return }
+            self.endReason = "the app restarted its own process and did not answer again within \(Int(Self.restartLimit)) s"
+            self.stop()
+        }
+    }
+
+    private func isCurrent(_ other: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return generation == other }
+
+    /// Ends the process without asking the engine.
+    private func stop() {
+        process.terminate()
+        let p = process
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
     }
 
     /// What one engine line does to the waiting request: names it, clears it (.some(nil)), or nothing (nil).
@@ -327,38 +485,30 @@ final class Simulator {
         return unique.count <= 1 ? (unique.first ?? "a permission") : unique.dropLast().joined(separator: ", ") + " and " + unique.last!
     }
 
-    /// The engine prints `[apksim] control port N` on stderr once the channel is open. Called with `outputLock` held
-    /// (`pendingOutput`).
-    private func scan(_ data: Data) {
-        guard port == nil else { return }
-        pendingOutput.append(data)
-        guard let text = String(data: pendingOutput, encoding: .utf8),
-              let range = text.range(of: #"control port (\d+)"#, options: .regularExpression) else {
-            if pendingOutput.count > 1 << 20 { pendingOutput.removeAll() }
+    /// Opens the channels of the engine that named `port`, unless the app has restarted since.
+    private func connect(port: Int, generation: Int) {
+        let opened = ControlChannel(port: port, token: token, onEnd: { [weak self] in self?.catchUp() })
+        guard let control = opened, let frames = FrameChannel(port: port, kbps: 24_000, token: token) else {
+            opened?.close()
+            catchUp()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isCurrent(generation) else { return }   // the engine that could not be reached has gone
+                if generation > 0 { self.endReason = "the app restarted its own process and its new one could not be reached" }
+                self.process.terminate()
+            }
             return
         }
-        let digits = text[range].split(separator: " ").last.flatMap { Int($0) }
-        pendingOutput.removeAll()
-        guard let digits else { return }
-        port = digits
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.connect(port: digits) }
-    }
-
-    private func connect(port: Int) {
-        guard let control = ControlChannel(port: port, token: token),
-              let frames = FrameChannel(port: port, kbps: 24_000, token: token) else {
-            DispatchQueue.main.async { [weak self] in self?.process.terminate() }
-            return
-        }
+        let decoder = VideoDecoder()
         // The channel keeps this closure, so the closure must not keep the channel: neither would ever be released.
         frames.onFrame = { [weak self, weak frames] frame in
-            guard let self else { return }
+            // A picture of the app that has gone is not shown over the one that came.
+            guard let self, self.isCurrent(generation) else { return }
             let size = CGSize(width: frame.width, height: frame.height)
             if size != self.deviceSize {
                 self.deviceSize = size
                 DispatchQueue.main.async { self.onSize?(size); Engine.shared.onChange?(); self.askDevice() }
             }
-            if let sample = self.decoder.sampleBuffer(for: frame) {
+            if let sample = decoder.sampleBuffer(for: frame) {
                 self.lock.lock(); self.shown += 1; self.lock.unlock()
                 self.activity.frameShown()
                 self.onSample?(sample)
@@ -369,31 +519,58 @@ final class Simulator {
         }
         // The app's requests, when the engine was started with its network inspector (a third connection; none otherwise).
         let feed = options.contains("--network-inspect") ? NetFeed(port: port, token: token) : nil
-        feed?.start(into: activity)
+        feed?.start(into: activity, engine: generation)
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            // The engine ended while its channels were being opened: its exit found none to close, so they are closed
-            // here, and it stays ended.
-            if case .ended = self.state { frames.close(); control.close(); feed?.close(); return }
+            // The engine ended, or the app restarted, while its channels were being opened: its end found none to
+            // close, so they are closed here, and the state is left as it is.
+            var over = !self.isCurrent(generation)
+            if case .ended = self.state { over = true }
+            if over { frames.close(); control.close(); feed?.close(); return }
             // Kept on the main thread, which closes them when the engine ends.
             self.frames = frames
             self.netFeed = feed
             self.control = control
+            self.connected = generation
             self.state = .running
             frames.start()
             control.send("redraw")   // a frame for the new subscriber, even if the screen is still
+            if self.quitting { control.send("quit") }
+            guard generation > 0 else { return }
+            self.onSize?(self.deviceSize)   // a device or a skin chosen since the launch is the launch's again
+            self.askDevice()
         }
     }
 
     func requestKeyframe() { frames?.requestKeyframe() }
 
     func send(_ command: String, reply: ((String) -> Void)? = nil) {
-        guard let control else { reply?("error: the simulator is still starting"); return }
-        let switches = command.hasPrefix("device ") || command.hasPrefix("skin ")
-        control.send(command, reply: !switches ? reply : { [weak self] in
-            reply?($0)
-            self?.askDevice()   // the new one may have the pixels of the last
+        guard let control else {
+            switch state {
+            case .restarting: reply?(Self.restartingAnswer)
+            case .ended: reply?(ControlChannel.gone)
+            default: reply?("error: the simulator is still starting")
+            }
+            return
+        }
+        let switches = command.hasPrefix("device ") || command.hasPrefix("skin "), to = connected
+        control.send(command, reply: reply == nil && !switches ? nil : { [weak self] answer in
+            reply?(self?.explained(answer, to) ?? answer)
+            if switches { self?.askDevice() }   // the new one may have the pixels of the last
         })
+    }
+
+    /// What a command gets that the engine can not be sent because the app is restarting, and one it took and owed an
+    /// answer when the app did.
+    static let restartingAnswer = "error: the app is restarting its own process"
+    static let restartedAnswer = "error: the app restarted its own process before it answered"
+    static func isRestart(_ answer: String) -> Bool { answer == restartingAnswer || answer == restartedAnswer }
+
+    /// "The simulator has gone" of a connection to an engine the app has restarted since, or of one that said why it ended.
+    private func explained(_ answer: String, _ to: Int) -> String {
+        guard answer == ControlChannel.gone else { return answer }
+        if !isCurrent(to) { return Self.restartedAnswer }
+        return endReason.map { "\(answer): \($0)" } ?? answer
     }
 
     /// Learns the device it runs as now: a skin or a later `device` makes it another than its launch's, and the picture's
@@ -406,8 +583,48 @@ final class Simulator {
         }
     }
 
-    /// Sends a command and waits for its answer. Never on the main thread (answers are delivered there).
+    /// Sends a command and waits for its answer. Never on the main thread (answers are delivered there). One that only
+    /// looks at the app is asked again, of the app that came back, when the app restarts its own process meanwhile. A
+    /// tap is not: it was meant for a screen that has gone.
     func sendSync(_ command: String, timeout: TimeInterval = 30) -> String {
+        guard Self.looks(command) else { return ask(command, timeout: timeout) }
+        settleAfterRestart()
+        var answer = ask(command, timeout: timeout)
+        for _ in 0..<3 where Self.isRestart(answer) && waitWhileRestarting() {
+            settleAfterRestart()
+            answer = ask(command, timeout: timeout)
+        }
+        return answer
+    }
+
+    /// Lets an app that has restarted its process come to rest, once for each time it did: what starts draws nothing for
+    /// a moment, and that is no screen to say of that a text is not on it, or to act on.
+    private func settleAfterRestart() {
+        let due: Bool = DispatchQueue.main.sync {
+            guard state == .running else { return false }
+            defer { restartsSettled = restarts }
+            return restarts > restartsSettled
+        }
+        if due { _ = ask("settle 20000 300", timeout: 30) }
+    }
+
+    private static func looks(_ command: String) -> Bool {
+        ["nodes", "settle", "activity", "stats", "frames", "shot", "a11y"].contains(command.prefix { $0 != " " }) || command == "network rule list"
+    }
+
+    /// Waits until an app that restarts its own process is back, and says whether it runs. Never on the main thread.
+    @discardableResult
+    func waitWhileRestarting() -> Bool {
+        precondition(!Thread.isMainThread)
+        let end = Date().addingTimeInterval(Self.restartLimit + 5)
+        while true {
+            let now = DispatchQueue.main.sync { state }
+            guard now == .restarting, Date() < end else { return now == .running }
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+    }
+
+    private func ask(_ command: String, timeout: TimeInterval) -> String {
         precondition(!Thread.isMainThread)
         let done = DispatchSemaphore(value: 0)
         var answer = ""
@@ -421,13 +638,18 @@ final class Simulator {
     /// person's touches would wait (a connection's commands are answered in order).
     func sendAside(_ command: String, timeout: TimeInterval) -> String {
         precondition(!Thread.isMainThread)
-        guard let port = controlPort, let channel = ControlChannel(port: port, token: token, patience: 10) else { return "error: the simulator has gone, or does not answer" }
+        lock.lock()
+        let port = named, to = generation
+        lock.unlock()
+        guard let port, let channel = ControlChannel(port: port, token: token, patience: 10, onEnd: { [weak self] in self?.catchUp() }) else {
+            return port == nil && DispatchQueue.main.sync { state } == .restarting ? Self.restartingAnswer : "error: the simulator has gone, or does not answer"
+        }
         defer { channel.close() }
         let done = DispatchSemaphore(value: 0)
         var answer = ""
         channel.send(command) { answer = $0; done.signal() }
         guard done.wait(timeout: .now() + timeout) == .success else { return "error: no answer within \(Int(timeout)) s" }
-        return answer
+        return DispatchQueue.main.sync { explained(answer, to) }
     }
 
     /// Text as typed, spaces and all.
@@ -437,6 +659,7 @@ final class Simulator {
 
     func quit() {
         guard process.isRunning else { return }
+        quitting = true
         if control != nil { send("quit") } else { process.terminate() }
         let p = process
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if p.isRunning { p.terminate() } }
@@ -446,6 +669,7 @@ final class Simulator {
     /// `SIGTERM` right away (the 3 s `asyncAfter` fallback in `quit()` never fires before `exit()`).
     func terminateNow() {
         guard process.isRunning else { return }
+        quitting = true
         if control != nil { send("quit") }
         process.terminate()
     }

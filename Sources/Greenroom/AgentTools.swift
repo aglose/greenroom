@@ -134,7 +134,7 @@ final class AgentTools {
     /// The session a call acts on: the one whose simulator it names (or would reach), else the caller's own.
     func target(_ name: String, _ args: [String: Any], _ connection: Connection) -> String? {
         if args["sim"] is String || AgentTools.driving.contains(name) || name == "close" || AgentTools.savesCheckpoint(name, args),
-           let s = try? sim(args), let owner = sessionOf(s) { return owner.worktree.path }
+           let s = try? pick(args), let owner = sessionOf(s) { return owner.worktree.path }
         return connection.session?.worktree.path
     }
 
@@ -400,14 +400,14 @@ final class AgentTools {
                     report(name, f.message, failed: true, connection)
                     throw f
                 }
-            } else if !connection.worktrees.isEmpty, let s = try? sim(args), let owner = sessionOf(s), connection.worktrees.contains(owner.worktree.path) {
+            } else if !connection.worktrees.isEmpty, let s = try? pick(args), let owner = sessionOf(s), connection.worktrees.contains(owner.worktree.path) {
                 connection.session = owner   // the simulator of a worktree this agent named before: that session's call
             }
         }
         try refuseIfHeld(name, args, connection)
         // An agent that acts on a simulator has left where its status said it stood ("ready for review on the Pages
         // screen"): the status goes, so one the person reads is never about a screen the agent has since left.
-        if AgentTools.drives(name, args), !AgentTools.readsOnly(name, args), let s = try? sim(args) { setStatus(nil, of: s) }
+        if AgentTools.drives(name, args), !AgentTools.readsOnly(name, args), let s = try? pick(args) { setStatus(nil, of: s) }
         // build and changes wait for minutes and run beside the other tools (AgentServer): they touch no simulator and no recording.
         let slow = AgentTools.slow.contains(name)
         // A paused agent is not recorded, reading included: recording follows what the agent does, and it is not allowed to act.
@@ -417,7 +417,7 @@ final class AgentTools {
         defer { currentSim = nil }
         // An agent driving a session's simulator is recorded (AgentRecording): the first action starts it.
         // (Not by the agent's word when no simulator of its session runs: `sim` would answer another's.)
-        if recorded, AgentTools.drives(name, args), !AgentTools.wordAlone(name, args), let s = try? sim(args) {
+        if recorded, AgentTools.drives(name, args), !AgentTools.wordAlone(name, args), let s = try? pick(args) {
             currentSim = s
             beginRecording(s)
         }
@@ -427,6 +427,7 @@ final class AgentTools {
             if name == "check", let more = noteCheck(first, args, connection) { content = text((content.first?["text"] as? String ?? first) + "\n" + more) }
             // What the person said since the agent last heard from them rides on the answer (review and feedback hand it over themselves).
             if !AgentTools.talk.contains(name), let said = handOver(connection) { content += said }
+            if let said = about(name, args).flatMap({ restartNote($0) }) { content += text(said) }
             if recorded, name == "launch", let s = currentSim { beginRecording(s) }
             if recorded { noteRecording(name, args, failed: false) }
             report(name, first, failed: false, connection)
@@ -435,8 +436,15 @@ final class AgentTools {
             if recorded { noteRecording(name, args, failed: true) }
             // (A sequence's failure is its whole answer; its steps are in the list by themselves.)
             report(name, name == "sequence" ? f.message.split(separator: "\n").first.map(String.init) ?? "" : f.message, failed: true, connection)
+            // (A reference that went with the app's old process is refused: this says why.)
+            if let said = about(name, args).flatMap({ restartNote($0) }) { throw Failure(message: f.message + "\n" + said) }
             throw f
         }
+    }
+
+    /// The simulator a call was about, when it was about one.
+    private func about(_ name: String, _ args: [String: Any]) -> Simulator? {
+        currentSim ?? (AgentTools.drives(name, args) && !AgentTools.wordAlone(name, args) ? try? pick(args) : nil)
     }
 
     /// Whose the agent's word is when the call names neither a worktree nor a simulator, and what it was seen on: the
@@ -444,7 +452,7 @@ final class AgentTools {
     /// was refused for want of `sim` when several ran: issue 171). Another session's simulator says nothing about it,
     /// except that of a worktree this agent named before, whose call this is as any other on it is.
     private func place(word args: inout [String: Any], _ connection: inout Connection) throws {
-        let only = try? sim(args), owner = only.flatMap { sessionOf($0) }
+        let only = try? pick(args), owner = only.flatMap { sessionOf($0) }
         if let owner, connection.worktrees.contains(owner.worktree.path) { connection.session = owner }
         guard let mine = connection.session else {
             if args["criterion"] == nil { return }   // `check` says what is missing
@@ -584,13 +592,40 @@ final class AgentTools {
     func all() -> [Simulator] { DispatchQueue.main.sync { Engine.shared.simulators } }
 
     /// The simulators that run now. A simulator's state is the main thread's, so it is read there.
-    func running() -> [Simulator] { DispatchQueue.main.sync { Engine.shared.simulators.filter { $0.state == .running } } }
+    /// One whose app restarts its own process counts: it is back within seconds (`sim` and `Simulator.sendSync` wait).
+    func running() -> [Simulator] { DispatchQueue.main.sync { Engine.shared.simulators.filter { $0.state == .running || $0.state == .restarting } } }
 
-    func sim(_ args: [String: Any]) throws -> Simulator {
+    /// The simulator a call is about, once its app is there to be asked: one that restarts its own process is waited for.
+    func sim(_ args: [String: Any]) throws -> Simulator { try ready(pick(args)) }
+
+    private func ready(_ s: Simulator) throws -> Simulator {
+        guard s.waitWhileRestarting() else { throw Failure(message: "\(id(s)) has ended" + (endReason(s).map { ": " + $0 } ?? "") + ". Call simulators") }
+        return s
+    }
+
+    private func endReason(_ s: Simulator) -> String? { DispatchQueue.main.sync { s.endReason } }
+
+    /// Said once, on the next answer about the simulator: its app has restarted its own process, and what went with it.
+    private func restartNote(_ s: Simulator) -> String? {
+        let (times, at): (Int, Date?) = DispatchQueue.main.sync {
+            guard s.state == .running else { return (0, nil) }   // said once it is back
+            defer { s.restartsTold = s.restarts }
+            return (s.restarts - s.restartsTold, s.lastRestart)
+        }
+        guard times > 0, let at else { return nil }
+        let clock = DateFormatter()
+        clock.dateFormat = "HH:mm:ss"
+        return "--- the app restarted its own process \(times == 1 ? "" : "\(times) times, the last ")at \(clock.string(from: at)) and runs again in \(id(s)), on the same data and launch options. "
+            + "References from before are gone, and so is what was set since the launch: network rules and conditions, device settings, the clock, the flight recorder. Set again what you need."
+    }
+
+    /// The simulator a call names, or the only one, as it is now. (AgentServer finds a call's lane with it, and one lane's wait is not all agents'.)
+    func pick(_ args: [String: Any]) throws -> Simulator {
         let live = running()
         if let want = args["sim"] as? String {
-            guard let s = live.first(where: { id($0) == want }) else { throw Failure(message: "no running simulator \(want): call simulators") }
-            return s
+            if let s = live.first(where: { id($0) == want }) { return s }
+            let why = all().first { id($0) == want }.flatMap { endReason($0) }
+            throw Failure(message: why.map { "\(want) has ended: \($0). Call simulators" } ?? "no running simulator \(want): call simulators")
         }
         if live.count == 1 { return live[0] }
         throw Failure(message: live.isEmpty ? "no simulator is running: launch an APK first"
@@ -858,7 +893,7 @@ final class AgentTools {
     /// The running simulator of a session: its own, else one an agent opened for it.
     func simulator(ofSession s: Session) -> Simulator? {
         let own: Simulator? = DispatchQueue.main.sync { workbench?.sessions.simulator(for: s) }
-        if let own, DispatchQueue.main.sync(execute: { own.state == .running }) { return own }
+        if let own, DispatchQueue.main.sync(execute: { own.state == .running || own.state == .restarting }) { return own }
         return running().first { sessionOf($0)?.worktree.path == s.worktree.path }
     }
 
@@ -871,7 +906,8 @@ final class AgentTools {
             switch state {
             case .starting: what = "starting"
             case .running: what = "running \(Int(size.width))x\(Int(size.height)) | \(activity(s))"
-            case .ended(let code): what = "ended (exit \(code))"
+            case .restarting: what = "restarting (the app restarts its own process)"
+            case .ended(let code): what = "ended (exit \(code))" + (endReason(s).map { ": " + $0 } ?? "")
             }
             let session = sessionOf(s)
             let owner = session.map { " (session \($0.branch ?? $0.shortHead))" } ?? ""
@@ -922,7 +958,7 @@ final class AgentTools {
     }
 
     private func close(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+        let s = try pick(args)
         let name = id(s)
         DispatchQueue.main.sync { Engine.shared.close(s) }
         return "\(name) closed"
@@ -1264,7 +1300,7 @@ final class AgentTools {
             guard live.count > fallback else { throw Failure(message: "compare needs two running simulators: launch the other build or device first") }
             return live[fallback]
         }
-        let base = try pick("base", 0), other = try pick("other", 1)
+        let base = try ready(pick("base", 0)), other = try ready(pick("other", 1))
         guard base !== other else { throw Failure(message: "base and other are the same simulator") }
         let (c, image) = base.compare(with: other)
         let head = "\(id(base)) vs \(id(other)): \(c.isSame ? "SAME" : "DIFFERENT") | \(c.summary)"

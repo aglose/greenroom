@@ -1254,8 +1254,8 @@ def hook_restarts(a, sim, state_dir, expect):
     def held():
         # The folder and the process of the newest simulator, as its engine logs them.
         log = max(glob.glob(state_dir + "/**/simulator-*.log", recursive=True), key=os.path.basename)
-        m = re.search(r"(?m)^\[apksim\] data slot (.+) pid (\d+)$", open(log, errors="replace").read())
-        return (m.group(1), int(m.group(2))) if m else (None, None)
+        found = re.findall(r"(?m)^\[apksim\] data slot (.+) pid (\d+)$", open(log, errors="replace").read())
+        return (found[-1][0], int(found[-1][1])) if found else (None, None)
     def seen(sim):
         a.call("open_url", sim=sim, url="apksim://slot")
         return a.call("wait_for", sim=sim, text="at app start:")[0] + a.call("screen", sim=sim)[0]
@@ -1331,16 +1331,61 @@ def hook_restarts(a, sim, state_dir, expect):
                 expect("... but not for ever, and says that the app runs on other data", sim is not None and took > 20 and "on OTHER data of its slot" in t, f"{took:.1f} s {t}")
     sim = sim or last
     if sim:
-        # An app that restarts its own process: the engine would launch it again (0.73.0 on) with every connection closed.
-        a.call("open_url", sim=sim, url="apksim://exit?kind=restart")
-        line, end = "", time.time() + 30
-        while time.time() < end:
-            line = next((l for l in a.call("simulators")[0].split("\n") if l.split()[:1] == [sim]), "")
-            if " running " not in line:
-                break
-            time.sleep(0.5)
-        expect("an app that restarts its own process ends its simulator, rather than leave it running on a still picture", " running " not in line, line)
+        process_restarts(a, sim, held, seen, expect)
         a.call("close", sim=sim)
+
+def process_restarts(a, sim, held, seen, expect):
+    """An app that restarts its own process (the test app's apksim://exit?kind=restart) comes back in the same simulator (issue 177)."""
+    def line_of():
+        return next((l for l in a.call("simulators")[0].split("\n") if l.split()[:1] == [sim]), "")
+    def adb_port():
+        m = re.search(r"adb: on, adb connect localhost:(\d+)", a.call("devtools", sim=sim)[0])
+        return m.group(1) if m else None
+    restarted = "--- the app restarted its own process"
+    if "adb: on" not in a.call("devtools", sim=sim)[0]:
+        t, err = a.call("devtools", sim=sim, action="adb_on")
+        sim = re.match(r"(s\d+) ", t).group(1) if not err and re.match(r"s\d+ ", t) else sim
+    seen(sim)
+    a.call("network_rule", sim=sim, action="add", method="GET", pattern="https://example.invalid/*", status=204)
+    a.call("label", sim=sim, name="the one that restarts")
+    old_ref = next((w for w in a.call("screen", sim=sim)[0].split() if re.fullmatch(r"e\d+", w)), None)
+    (folder, _), adb = held(), adb_port()
+    # The answer of the call that brought it about may come before the app is gone, or after it is back: the next ones wait.
+    t, err = a.call("open_url", sim=sim, url="apksim://exit?kind=restart")
+    t2, err2 = a.call("tap", sim=sim, ref=old_ref)
+    expect("a reference from before an app's restart of its own process is refused, and the answer says it restarted",
+           err2 and "is not on screen" in t2 and (restarted in t) != (restarted in t2), f"{old_ref}\n{t}\n{t2}")
+    screen, err = a.call("screen", sim=sim)
+    expect("... which is said once, and the same simulator answers the app's first screen",
+           not err and restarted not in screen and "MainActivity" in screen and len(re.findall(r"(?m)^e\d+ ", screen)) > 2, screen)
+    expect("... runs, with the name it was given", " running " in line_of() and "the one that restarts" in line_of(), line_of())
+    t, err = a.call("tap", sim=sim, text="Add")
+    expect("... and takes a tap", not err and "~ e" in t, t)
+    t, _ = a.call("network_rule", sim=sim)
+    expect("... its network rules are gone", t == "no rules", t)
+    now = adb_port()
+    expect("... adb has the port its new engine took", adb is not None and now is not None and now != adb, f"{adb} {now}")
+    t, err = a.call("screenshot", sim=sim)
+    expect("... and it has a picture", not err, t)
+    s, (f, _) = seen(sim), held()
+    expect("... on the same data", f == folder and folder is not None and "at app start: setting=written" in s and "sdcard=written" in s, f"{folder} {f}\n{s}")
+    # Text that is waited for across a restart is looked for on the app that came back.
+    a.call("open_url", sim=sim, url="apksim://exit?kind=restart")
+    t, err = a.call("wait_for", sim=sim, text="Add")
+    expect("wait_for goes on over a restart", not err and " running " in line_of(), t)
+    # A call that comes while it is away waits for it; closed then, it ends.
+    a.call("open_url", sim=sim, url="apksim://exit?kind=restart")
+    t, err = a.call("screen", sim=sim)
+    expect("... a third restart too", not err and " running " in line_of(), t)
+    # The fourth within a minute is a loop to the engine: the simulator ends, and says why.
+    a.call("open_url", sim=sim, url="apksim://exit?kind=restart")
+    line, end = line_of(), time.time() + 30
+    while " running " in line and time.time() < end:
+        time.sleep(0.5)
+        line = line_of()
+    expect("the fourth restart within a minute ends the simulator, which says why", "ended (exit" in line and "it restarted 4 times within 60 s" in line, line)
+    t, err = a.call("screen", sim=sim)
+    expect("... as a call on it does", err and "it restarted 4 times within 60 s" in t, t)
 
 def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, expect):
     """App data saved under a name and launched again: on a copy each time, for that app alone, and never over other data."""

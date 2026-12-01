@@ -391,11 +391,30 @@ s2 /…/builds/9c1e/app.apk (session feat-login) running 1080x2400 | MainActivit
   Pages screen`. It is shown under the caption, and in the sidebar's row of a simulator that has one. Asked to walk
   to a screen and stop there, an agent sets it when it has arrived, and the person sees which of several simulators
   waits for them. A status goes by itself when an agent next acts on the simulator (`tap`, `type`, `set`…; reading
-  leaves it) and when the app restarts, so it never describes a screen the agent has since left. The person can
+  leaves it) and when the app restarts (by itself too), so it never describes a screen the agent has since left. The person can
   clear it (the device's menu).
 
 `""` clears either, and `label` with neither answers both. It is refused while the person has paused agents or
 taken the device over, as every tool that changes something is.
+
+### An app that restarts its own process
+
+An app that restarts itself (a developer screen that switches a feature flag or the backend, ProcessPhoenix) comes
+back in the same simulator, as on a device: the same name (`s1`), data slot, launch options, given name, log and
+timeline, with a new process. It takes a second or so, and up to a minute is allowed. Meanwhile `simulators` says
+`restarting`, the window shows it over the last picture, and calls on it wait. What looks at the app (`screen`,
+`check`, `wait_for`, the answer of an action) is asked of the app that came back; an action that was under way is not
+repeated, and fails with `the app restarted its own process`. The next answer says once that it happened, after a
+line that begins `--- the app restarted its own process`.
+
+What was the old process's is gone, for an agent to set again if it needs it: references, network rules and
+conditions, device settings changed since the launch, the clock, the flight recorder, the status, a highlight. `adb`
+has another port (`devtools` answers it). The exchanges `network` lists from before are `(dropped)`, and the new
+ones are numbered on. A recording of the screen goes on.
+
+The engine takes more than three restarts within a minute for a loop: the fourth ends the simulator, and `simulators`
+and the next call on it say so. While `har_record` records the traffic the first one does. A walk, Changes'
+comparison of two builds and a sign-in do not follow an app into its next process: there it ends its simulator.
 
 ### Checkpoints: sign in once
 

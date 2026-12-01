@@ -80,12 +80,21 @@ final class ControlChannel {
     private let lock = NSLock()
     private var waiting: [((String) -> Void)?] = []
     private var reader: Thread?
+    private let onEnd: (() -> Void)?
+    /// The reader has gone and told every command that was owed an answer (`lock`): one sent after that is told so at
+    /// once. Its write can succeed, as the first does on a connection the engine has closed, and nothing would answer it.
+    private var ended = false
+
+    /// What every command still owed an answer gets when the connection has ended.
+    static let gone = "error: the simulator has gone"
 
     /// `token`: what an engine started with `--control-token-file` wants first on every connection. `patience`: how many
-    /// seconds its answer to that may take (nil: as long as it takes, as at its start).
-    init?(port: Int, token: String? = nil, patience: Int? = nil) {
+    /// seconds its answer to that may take (nil: as long as it takes, as at its start). `onEnd`: called once the
+    /// connection has ended, off the main thread and before any command is told that it has.
+    init?(port: Int, token: String? = nil, patience: Int? = nil, onEnd: (() -> Void)? = nil) {
         guard let s = LoopbackSocket(port: port) else { return nil }
         socket = s
+        self.onEnd = onEnd
         if let token {
             if let patience { s.limitReads(seconds: patience) }
             guard s.write(line: "auth \(token)"), s.readLine() == "ok" else { s.close(); return nil }
@@ -101,11 +110,19 @@ final class ControlChannel {
     /// Sends a command. `reply`, if given, is called on the main thread with the engine's one-line answer.
     func send(_ command: String, reply: ((String) -> Void)? = nil) {
         lock.lock()
-        waiting.append(reply)
-        let ok = socket.write(line: command)
-        if !ok { waiting.removeLast() }
+        var ok = !ended
+        if ok {
+            waiting.append(reply)
+            ok = socket.write(line: command)
+            if !ok { waiting.removeLast() }
+        }
         lock.unlock()
-        if !ok, let reply { DispatchQueue.main.async { reply("error: the simulator has gone") } }
+        if !ok, let reply {
+            DispatchQueue.global(qos: .userInitiated).async { [onEnd] in
+                onEnd?()
+                DispatchQueue.main.async { reply(Self.gone) }
+            }
+        }
     }
 
     func close() { socket.close() }
@@ -126,11 +143,13 @@ final class ControlChannel {
                 if let handler { DispatchQueue.main.async { handler(line) } }
             }
         }
+        onEnd?()
         lock.lock()
+        ended = true
         let left = waiting
         waiting.removeAll()
         lock.unlock()
-        for h in left { if let h { DispatchQueue.main.async { h("error: the simulator has gone") } } }
+        for h in left { if let h { DispatchQueue.main.async { h(Self.gone) } } }
     }
 }
 
