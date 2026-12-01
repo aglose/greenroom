@@ -28,7 +28,7 @@ on a worktree of `origin/main`), and the dark or light, empty, long-text or narr
 
 | What changed | Picture |
 | --- | --- |
-| A window, pane or sheet | The PNGs the check that covers it writes into its `DIR`: `swift build && scripts/checks.sh --keep NAME`, then look in the folder it names. A changed view with no picture gets one: a capture step in its check (`captureWindow(to:)`, or `cacheDisplay` for one view) |
+| A window, pane or sheet | The PNGs the check that covers it writes into its `DIR`: `swift build && scripts/checks.sh --keep NAME`, then the newest `/tmp/grcheck-NAME.*` (remove it when done: they are large). One that `scripts/checks.sh --list NAME` starts without `$DIR` (`jobs`) may draw only when given one by hand: its header says. A changed view with no picture gets one: a capture step in its check (`captureWindow(to:)`, or `cacheDisplay` for one view) |
 | What is in a simulator | A capture from the covering check, with the bundled test app |
 | The agent interface, a command, a script, the engine's behaviour | What it prints, run for real, as a picture: the line below. Show the new answer, not only that a check passed |
 | CI, a build setting, signing | The same, of the run it changed: `gh run view ID` or the step's log |
