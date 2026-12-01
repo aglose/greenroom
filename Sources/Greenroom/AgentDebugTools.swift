@@ -368,6 +368,11 @@ extension AgentTools {
 
     private static var hars: URL { Engine.shared.engineState.appendingPathComponent("hars", isDirectory: true) }
 
+    /// What a restart's answer adds when the new simulator did not find the old one's data.
+    func otherData(_ old: Simulator, _ new: Simulator) -> String {
+        Checkpoints.otherData(old, new).map { " | on OTHER data of its slot (\($0.now), not \($0.was)): its files and Settings values are not those it had" } ?? ""
+    }
+
     private func devtools(_ args: [String: Any]) throws -> String {
         let action = args["action"] as? String ?? "status"
         if action == "har_list" {
@@ -395,34 +400,39 @@ extension AgentTools {
             if let watch = DispatchQueue.main.sync(execute: { DevHooks.shared.watchLabel }) { lines.append("watching: \(watch)") }
             return lines.joined(separator: "\n")
         case "adb_on":
-            var target = s
-            if !DevHooks.hasADB(s) { target = try relaunch(s, options: opts + ["--adb", "auto"]) }
+            var target = s, other = ""
+            if !DevHooks.hasADB(s) {
+                target = try relaunch(s, options: opts + ["--adb", "auto"])
+                other = otherData(s, target)
+            }
             let deadline = Date().addingTimeInterval(20)
             while Date() < deadline {
                 if let port = DispatchQueue.main.sync(execute: { DevHooks.shared.adbPort(of: target) }) {
-                    return "\(id(target)) adb is on: adb connect localhost:\(port), then adb -s localhost:\(port) shell"
+                    return "\(id(target)) adb is on: adb connect localhost:\(port), then adb -s localhost:\(port) shell\(other)"
                 }
                 Thread.sleep(forTimeInterval: 0.3)
             }
-            return "\(id(target)) adb is starting: call devtools status for its port"
+            return "\(id(target)) adb is starting: call devtools status for its port\(other)"
         case "adb_off":
             guard DevHooks.hasADB(s) else { return "\(id(s)) adb is already off" }
-            return "\(id(try relaunch(s, options: DevHooks.without(["--adb"], from: opts)))) adb is off"
+            let new = try relaunch(s, options: DevHooks.without(["--adb"], from: opts))
+            return "\(id(new)) adb is off\(otherData(s, new))"
         case "debugger_on":
             if let port = DevHooks.debugPort(of: s) { return "\(id(s)) debugger: JDWP on localhost:\(port) (Run > Edit Configurations > Remote JVM Debug)" }
             guard let port = DevHooks.freePort() else { throw Failure(message: "no free port for the debugger") }
             let new = try relaunch(s, options: opts + ["--debug", String(port)])
-            return "\(id(new)) debugger: JDWP on localhost:\(port) (Android Studio: Run > Edit Configurations > Remote JVM Debug, host localhost, port \(port)). The app does not wait for it."
+            return "\(id(new)) debugger: JDWP on localhost:\(port) (Android Studio: Run > Edit Configurations > Remote JVM Debug, host localhost, port \(port)). The app does not wait for it.\(otherData(s, new))"
         case "debugger_off":
             guard DevHooks.debugPort(of: s) != nil else { return "\(id(s)) no debugger is attached" }
-            return "\(id(try relaunch(s, options: DevHooks.without(["--debug"], from: opts)))) debugger detached"
+            let new = try relaunch(s, options: DevHooks.without(["--debug"], from: opts))
+            return "\(id(new)) debugger detached\(otherData(s, new))"
         case "har_record":
             try? FileManager.default.createDirectory(at: Self.hars, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let stamp = DateFormatter()
             stamp.dateFormat = "yyyyMMdd-HHmmss"
             let file = Self.hars.appendingPathComponent("agent-\(stamp.string(from: Date())).har")
             let new = try relaunch(s, options: DevHooks.without(["--network"], from: opts) + ["--network", "record", file.path])
-            return "\(id(new)) recording all traffic to \(file.deletingPathExtension().lastPathComponent): it is written on har_save, har_stop, or when the simulator closes"
+            return "\(id(new)) recording all traffic to \(file.deletingPathExtension().lastPathComponent): it is written on har_save, har_stop, or when the simulator closes\(otherData(s, new))"
         case "har_save":
             guard DevHooks.har(of: s)?.mode == "record" else { throw Failure(message: "this simulator is not recording traffic: devtools har_record first") }
             let answer = try command(s, "network save")
@@ -430,7 +440,7 @@ extension AgentTools {
         case "har_stop":
             guard let har = DevHooks.har(of: s) else { return "\(id(s)) its traffic is already live" }
             let new = try relaunch(s, options: DevHooks.without(["--network"], from: opts))
-            return "\(id(new)) traffic is live again" + (har.mode == "record" ? "; recorded \(har.file.deletingPathExtension().lastPathComponent)" : "")
+            return "\(id(new)) traffic is live again" + (har.mode == "record" ? "; recorded \(har.file.deletingPathExtension().lastPathComponent)" : "") + otherData(s, new)
         case "har_replay":
             guard let name = args["name"] as? String, name.range(of: "^[A-Za-z0-9._-]{1,120}$", options: .regularExpression) != nil else {
                 throw Failure(message: "har_replay needs name: one from devtools har_list")
@@ -439,7 +449,7 @@ extension AgentTools {
                 .first { $0.pathExtension == "har" && $0.deletingPathExtension().lastPathComponent == name }
             guard let file = found else { throw Failure(message: "no HAR called \(name): call devtools har_list") }
             let new = try relaunch(s, options: DevHooks.without(["--network"], from: opts) + ["--network", "replay", file.path])
-            return "\(id(new)) every request is answered from \(name); one the file lacks gets a 599, and nothing leaves this Mac"
+            return "\(id(new)) every request is answered from \(name); one the file lacks gets a 599, and nothing leaves this Mac\(otherData(s, new))"
         default:
             throw Failure(message: "action is status, adb_on, adb_off, debugger_on, debugger_off, har_record, har_save, har_stop, har_list or har_replay")
         }

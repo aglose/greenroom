@@ -215,7 +215,8 @@ final class Engine {
         onChange?()
     }
 
-    /// Simulators taken off the stage whose process has not exited yet: until it has, it still holds its data slot.
+    /// Simulators taken off the stage that have not exited yet, or whose JVM still holds its data slot (it can for a moment
+    /// after the process has exited: Checkpoints.waitUntilReleased).
     private(set) var closing: [Simulator] = []
 
     func close(_ sim: Simulator) {
@@ -224,7 +225,7 @@ final class Engine {
         simulators.removeAll { $0 === sim }
         closing.append(sim)
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            sim.waitUntilExit()
+            Checkpoints.waitUntilReleased(by: sim)
             DispatchQueue.main.async { self?.closing.removeAll { $0 === sim } }
         }
         onChange?()

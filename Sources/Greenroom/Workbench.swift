@@ -1636,7 +1636,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             Task { @MainActor [weak self] in
                 guard let self else { done?(false); return }
                 await Task.detached(priority: .userInitiated) {
-                    initialSim.waitUntilExit()
+                    Checkpoints.waitUntilReleased(by: initialSim)
                     let root = Engine.shared.engineState.appendingPathComponent("cache/data", isDirectory: true)
                     if let kept = SignIns.shared.record(SignIns.key(workspace: ws)) {
                         SlotClone.waitUntilFree(kept.slot, in: root, timeout: 10)

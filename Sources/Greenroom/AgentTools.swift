@@ -662,6 +662,7 @@ final class AgentTools {
         let opened: Simulator?
         var note = ""
         var profileNote = profile.isEmpty ? "" : " | profile \(profile)"
+        var replaced: Simulator?
         var started = true   // not one that was already running
         var mark = true   // the simulator is the session's (not so for another app's APK)
         /// A simulator beside the session's, on a data slot of its own that nothing else uses.
@@ -691,11 +692,11 @@ final class AgentTools {
                 return sim
             }
         }
-        /// The session's slot is held until an old simulator on it has exited.
+        /// The session's slot is held until an old simulator on it has let go of it.
         func waitForSlot(_ session: Session) {
             let end = Date().addingTimeInterval(30)
             while Date() < end, let holder = DispatchQueue.main.sync(execute: { self.workbench?.sessions.holder(of: session.slot) }) {
-                holder.waitUntilExit()
+                Checkpoints.waitUntilReleased(by: holder)
                 Thread.sleep(forTimeInterval: 0.05)
             }
         }
@@ -722,7 +723,7 @@ final class AgentTools {
                 opened = throwaway(url)
             } else if let session, own {
                 DispatchQueue.main.sync {
-                    if let old = self.workbench?.sessions.simulator(for: session) { Engine.shared.close(old); note = " (replaced the session's running simulator; its data is kept)" }
+                    if let old = self.workbench?.sessions.simulator(for: session) { Engine.shared.close(old); replaced = old; note = " (replaced the session's running simulator; its data is kept)" }
                 }
                 waitForSlot(session)
                 opened = DispatchQueue.main.sync { self.workbench?.sessions.startForAgent(session, from: url, options: options) }
@@ -775,6 +776,7 @@ final class AgentTools {
             DispatchQueue.main.sync { Engine.shared.close(sim) }
             throw Failure(message: "\(name) did not start on the data of checkpoint \(data ?? ""), so it was closed: try again")
         }
+        if let replaced { note += otherData(replaced, sim) }
         let settled = sim.sendSync("settle 20000 300", timeout: 30)
         sim.tree.update(nodes(sim))
         sim.logOffset = 0

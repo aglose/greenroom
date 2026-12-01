@@ -81,18 +81,26 @@ final class DevHooks {
             guard let self, let wb = self.workbench else { done(); then?(nil); return }
             let wasChosen = wb.selected === old
             let chosen = wb.selected
+            // Nothing else starts on it or clears it away meanwhile: a session opened by hand, an agent's launch, DeviceData.release.
+            let slot = Self.value("--data-slots", in: old.options) ?? ""
+            DeviceData.hold(slot)
             old.quit()
             DispatchQueue.global(qos: .userInitiated).async {
-                old.waitUntilExit()
+                let free = Checkpoints.waitUntilReleased(by: old)
                 whileStopped?()
                 DispatchQueue.main.async {
-                    defer { done() }
+                    defer { DeviceData.drop(slot); done() }
                     guard let new = wb.open(apk ?? old.apk, remember: false, options: options) else { then?(nil); return }
                     Engine.shared.replace(old, with: new)
                     wb.matrixReplaced(old, with: new)
                     wb.select(wasChosen ? new : (chosen.map { c in Engine.shared.simulators.contains(where: { $0 === c }) ? c : new } ?? new))
                     self.adopt(new)
                     then?(new)
+                    if free { return }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        guard Checkpoints.otherData(old, new) != nil else { return }
+                        DispatchQueue.main.async { self.say("\(old.name) did not let go of its data: it was restarted on other data", problem: true) }
+                    }
                 }
             }
         }
