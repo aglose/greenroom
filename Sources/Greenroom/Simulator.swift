@@ -182,22 +182,31 @@ final class Simulator {
             guard let self else { _ = Simulator.available(in: handle); return }
             self.takeOutput(from: handle, last: false)
         }
-        process.terminationHandler = { [weak self] proc in
+        // The simulator is held by this block, not weakly. Once it is off the stage its last holder is the block
+        // that drops it from `Engine.closing` when its process has exited, and on a busy Mac that one ran before
+        // this one's part on the main thread: the simulator was gone, and its end was never told. No state
+        // change, its token file left, and its copy of the app's data never released (a few hundred MB until the
+        // app was next opened). The process holds this block and the simulator holds the process, so the block
+        // is let go at its end, and when the process never starts.
+        process.terminationHandler = { [self] proc in
             output.readabilityHandler = nil
             // Before the main thread hears of the exit: what the engine said last is in the log, and what it means
             // (a permission asked, `asksToMoveSharedData`) is ahead of the exit in the main thread's queue.
-            self?.takeOutput(from: output, last: true)
+            self.takeOutput(from: output, last: true)
             DispatchQueue.main.async {
-                guard let self else { return }
                 if let file = self.tokenFile { try? FileManager.default.removeItem(at: file) }
                 self.frames?.close()
                 self.control?.close()
                 self.netFeed?.close()
                 self.state = .ended(proc.terminationStatus)
                 Reports.shared.engineEnded(status: proc.terminationStatus)
+                self.process.terminationHandler = nil
             }
         }
-        try process.run()
+        do { try process.run() } catch {
+            process.terminationHandler = nil
+            throw error
+        }
     }
 
     /// What the engine has printed since the last read goes to the log, the timeline, and the watch for its control
