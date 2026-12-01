@@ -287,6 +287,30 @@ enum ConnectCheck {
         expect(shape("open_url", ["url": "myapp://reset?token=SECRET#x"]) == "open_url: myapp", "an app's own link is stored as its scheme alone", shape("open_url", ["url": "myapp://reset?token=SECRET#x"]))
         let web = shape("open_url", ["url": "https://example.com/docs/0123456789abcdef0123456789abcdef/page?q=SECRET#frag"])
         expect(web == "open_url: https://example.com/docs/…/page", "a web link keeps host and path, token-like segments become an ellipsis, no query or fragment", web)
+        expect(shape("broadcast", ["action": "com.example.SET_FLAG", "extras": ["es:token=SECRET"]]) == "broadcast: com.example.SET_FLAG", "a broadcast is stored as its action, without its extras")
+        expect(shape("broadcast", ["action": "SECRET word"]) == "broadcast: an action", "... and not what is no action")
+        // A broadcast's command line: every word is data, whatever is in it, and an extra fits its type.
+        func line(_ extras: [String]) -> String { (try? Broadcast(action: "a.B", extras: extras))?.line ?? "refused" }
+        expect(line(["es:k=it's a; b && c > \"d\" = e"]) == "am broadcast '-a' 'a.B' '--es' 'k' 'it'\\''s a; b && c > \"d\" = e'", "a broadcast's words are quoted one by one", line(["es:k=it's a; b && c > \"d\" = e"]))
+        let marked = line(["es:k=\u{301}a=it'\u{FE0F}s; b"])
+        expect(marked == "am broadcast '-a' 'a.B' '--es' 'k' '\u{301}a=it'\\''\u{FE0F}s; b'", "... a quote or = with a combining mark after it too", marked)
+        expect(line(["es:k=", "ez:b=true", "ei:n=010", "el:t=5000000000", "ef:f=1.5"]) == "am broadcast '-a' 'a.B' '--es' 'k' '' '--ez' 'b' 'true' '--ei' 'n' '10' '--el' 't' '5000000000' '--ef' 'f' '1.5'",
+               "extras of each type, a number in decimal", line(["es:k=", "ez:b=true", "ei:n=010", "el:t=5000000000", "ef:f=1.5"]))
+        let misfits = ["ez:b=yes", "ei:n=5000000000", "ei:n=1.5", "ef:f=nan", "xx:k=v", "es:=v", "k=v", "es:k", "es:k=|"]
+        expect(misfits.allSatisfy { line([$0]) == "refused" }, "an extra that does not fit its type is refused", "\(misfits.filter { line([$0]) != "refused" })")
+        expect((try? Broadcast(action: "a.B; ls")) == nil && (try? Broadcast(action: "")) == nil && (try? Broadcast(action: "a.B", component: ".Receiver")) == nil
+               && (try? Broadcast(action: "a.B", component: "com.example/.Receiver")) != nil, "an action is one word, a component a package and a class")
+        func outcome(_ status: Int, _ out: String, _ seconds: TimeInterval = 0) -> String {
+            do { return try Broadcast.outcome("ok \(status) " + Data(out.utf8).base64EncodedString(), seconds: seconds) } catch { return "failed: " + ((error as? Broadcast.Problem)?.message ?? "") }
+        }
+        expect(outcome(0, "Broadcasting: Intent { act=a.B }\nBroadcast completed: result=7, data=\"x\"\n") == "result=7, data=\"x\"", "a broadcast's result is answered")
+        expect(outcome(0, "Broadcast completed: result=0\n").hasSuffix("or none heard it") && outcome(0, "Broadcast completed: result=0\n", 10.1).contains("perhaps not done in time"), "result=0 says what it can mean")
+        expect(outcome(126, "apksim: not allowed from a page: a component of another package (this app is a)\n") == "failed: broadcast: a component of another package (this app is a)", "a line the engine refused is a failure, though its answer starts with ok")
+        do { _ = try Broadcast.outcome("error: java.util.concurrent.TimeoutException", seconds: 30); expect(false, "a broadcast the app did not take fails") }
+        catch { expect((error as? Broadcast.Problem)?.message.contains("may still be delivered") == true, "a broadcast the app did not take in time may still arrive, and that is said") }
+        expect(LaunchSettings.sanitized(LaunchSettings.tokens("--broadcast 'a.B;es:k=two words.apk' --broadcast 'a.C;ez:b=true'")).kept == ["--broadcast", "a.B;es:k=two words.apk", "--broadcast", "a.C;ez:b=true"]
+               && LaunchSettings.layered(["--broadcast", "a.B", "--locale", "de-DE"], ["--broadcast", "a.C", "--locale", "fr-FR"]) == ["--broadcast", "a.B", "--broadcast", "a.C", "--locale", "fr-FR"],
+               "launch options keep every --broadcast, with spaces in its value")
         expect(shape("type", ["text": "hunter2"]) == "type: typed 7 characters", "typing stores only a count")
         expect(shape("tap", ["text": "Sign in"]) == "tap: text of 7 characters", "a tap stores only the text's length")
 

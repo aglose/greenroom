@@ -29,6 +29,12 @@ final class LoopbackSocket {
     /// Ends the connection: a read that waits on it returns, and every later read and write fails. From any thread.
     func close() { shutdown(fd, SHUT_RDWR) }
 
+    /// How long a read waits before it fails; 0 is for ever.
+    func limitReads(seconds: Int) {
+        var t = timeval(tv_sec: seconds, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &t, socklen_t(MemoryLayout<timeval>.size))
+    }
+
     @discardableResult
     func write(_ data: [UInt8]) -> Bool {
         var sent = 0
@@ -75,12 +81,15 @@ final class ControlChannel {
     private var waiting: [((String) -> Void)?] = []
     private var reader: Thread?
 
-    /// `token`: what an engine started with `--control-token-file` wants first on every connection.
-    init?(port: Int, token: String? = nil) {
+    /// `token`: what an engine started with `--control-token-file` wants first on every connection. `patience`: how many
+    /// seconds its answer to that may take (nil: as long as it takes, as at its start).
+    init?(port: Int, token: String? = nil, patience: Int? = nil) {
         guard let s = LoopbackSocket(port: port) else { return nil }
         socket = s
         if let token {
+            if let patience { s.limitReads(seconds: patience) }
             guard s.write(line: "auth \(token)"), s.readLine() == "ok" else { s.close(); return nil }
+            if patience != nil { s.limitReads(seconds: 0) }
         }
         let t = Thread { [weak self] in self?.readLoop() }
         t.name = "greenroom-control"

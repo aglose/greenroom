@@ -76,9 +76,11 @@ and merges: no tool does either.
 - **On another screen** a long diff is replaced by its main nodes: what can be tapped or typed in, then texts.
   `changes` on an action asks for less or more: `none` while walking a known path, `summary`, or `full`.
 - **`wait_for`** waits for a text to appear or go. Never sleep.
-- **`sequence`** runs up to 20 steps (`tap`, `type`, `key`, `swipe`, `back`, `open_url`, `set`, `wait_for`, `check`,
-  `run_script`) one right after the other and answers once. Use it when steps cannot wait for you in between, as with
+- **`sequence`** runs up to 20 steps (`tap`, `type`, `key`, `swipe`, `back`, `open_url`, `broadcast`, `set`, `wait_for`,
+  `check`, `run_script`) one right after the other and answers once. Use it when steps cannot wait for you in between, as with
   a code that expires. It stops at the first that fails and says what did not run.
+- **`broadcast`** sends the running app a broadcast intent (a debug receiver's action and typed extras) without
+  restarting it.
 - **`logs`** gives the app's log lines since the last call: look there after a crash.
 - With several simulators running, each tool takes `sim` (`s1`, `s2`...).
 

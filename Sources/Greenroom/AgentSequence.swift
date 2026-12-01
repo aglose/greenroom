@@ -6,7 +6,7 @@ import Foundation
 /// checked again when it runs). Every step is checked before the first one runs; the first that fails ends it; and
 /// the person can stop it between any two, by pausing agents or taking the device.
 extension AgentTools {
-    static let sequenceSteps = ["tap", "type", "key", "swipe", "back", "open_url", "set", "wait_for", "check", "run_script"]
+    static let sequenceSteps = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "set", "wait_for", "check", "run_script"]
     static let sequenceLimit = 20
     /// Seconds all steps may take together. The shim waits longer for a sequence (AgentShim.timeout): a step begun
     /// just before the end, a script's variable the person has to approve in 1Password, a turn behind another call.
@@ -61,6 +61,7 @@ extension AgentTools {
         case "swipe" where !(has("direction") || has("x1", "y1", "x2", "y2")): throw Failure(message: "swipe needs direction, or x1, y1, x2 and y2")
         case "key": _ = try AgentTools.keyName(args)
         case "open_url": _ = try AgentTools.link(args)
+        case "broadcast": _ = try AgentTools.broadcast(args)
         case "set": _ = try AgentTools.settingAndValue(args)
         case "wait_for" where (args["text"] as? String)?.isEmpty ?? true: throw Failure(message: "wait_for needs text")
         case "check":

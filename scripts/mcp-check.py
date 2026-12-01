@@ -1425,6 +1425,7 @@ def session_tools(a, b, away, trees, repo2, state_dir, root, recipe, built_apk, 
     a.call("tap", sim=sid, text="Trips")
     a.call("type", sim=sid, text=secret, tap_text="Trip note")
     a.call("open_url", sim=sid, url=f"apksim://composeapp/trips?token={query}#fragbit")
+    a.call("broadcast", sim=sid, action="dev.apksim.testapp.SET_FLAG", extras=[f"es:name={secret}"])
     a.call("set", sim=sid, setting="appearance", value="dark")
     a.call("set", sim=sid, setting="appearance", value="light")
     a.call("wait_for", sim=sid, text="Italian vacation", timeout_ms=3000)
@@ -1435,6 +1436,7 @@ def session_tools(a, b, away, trees, repo2, state_dir, root, recipe, built_apk, 
     mp4s = "".join(open(f, "rb").read().decode("latin-1") for f in glob.glob(state_dir + "/evidence/*/video/agent-*.mp4"))
     expect("steps.jsonl and the chapters say how much was typed, not what", f"typed {len(secret)} characters" in stored and secret not in stored and secret not in mp4s and "SECRET" not in stored, stored[-600:])
     expect("... an app's own link as its scheme alone", "open_url: apksim" in stored and "composeapp" not in stored and query not in stored and "fragbit" not in stored, "open lines: " + " | ".join(l for l in stored.replace("}", "\n").split("\n") if "open" in l or query in l or "fragbit" in l)[:600])
+    expect("... a broadcast as its action, without its extras", "broadcast: dev.apksim.testapp.SET_FLAG" in stored and "es:name" not in stored, stored[-600:])
     expect("... a setting without its value, a tapped or awaited text by its length",
            '"set: appearance"' in stored and "dark" not in stored and "wait_for: text of 16 characters" in stored and "Italian vacation" not in stored and "Trip note" not in stored, stored[-600:])
     # The per-repository switch, off for the second repository.
@@ -2083,7 +2085,31 @@ try:
     expect("a reference nobody was given is refused before any step", err and t.startswith("nothing was run. Step 2 of 2: e9999 is not on screen"), t)
     t, err, _ = call("sequence", steps=[{"tool": "wait_for", "text": "Never here", "timeout_ms": 60000}, {"tool": "tap", "text": "Add"}], timeout_s=10)
     expect("a sequence ends at its own time", err and "stopped at step 1 of 2 (wait_for)" in t and "the sequence's 10 s were up" in t, t)
+    # A broadcast to the running app: the test app's SET_FLAG receiver logs what it was given and sets result 7.
+    flag = "dev.apksim.testapp.SET_FLAG"
+    call("logs")
+    odd = """two words; it's "q" && x > y | z = é '""" + "\u0301 -p w"   # the last quote has a combining mark after it
+    t, err, _ = call("broadcast", action=flag, extras=["es:name=" + odd, "ez:value=true", "ei:n=3"])
+    expect("broadcast reaches the app's receiver and answers its result", not err and t.startswith(f"s1 sent {flag} (result=7)"), t)
+    t, err, _ = call("logs", filter="flag ")
+    expect("... with each extra as it was typed, whatever is in it", f"flag {odd}=true n=3" in t, t)
+    t, err, _ = call("check", visible=["FAB clicks: 5"])
+    expect("... and the app was not restarted", t.startswith("PASS"), t)
+    t, err, _ = call("broadcast", action="dev.apksim.testapp.NOBODY")
+    expect("a broadcast nobody hears says so", not err and "result=0: no receiver set a result, or none heard it" in t, t)
+    t, err, _ = call("broadcast", action=flag, component="com.other.app/.Receiver")
+    expect("another package's component is refused", err and "a component of another package (this app is " in t, t)
+    package = re.search(r"this app is ([A-Za-z0-9_.]+)", t)
+    t, err, _ = call("broadcast", action="any.ACTION", component=f"{package.group(1) if package else '?'}/dev.apksim.composeapp.ReminderReceiver")
+    expect("one of the app's own is taken", not err and "sent any.ACTION" in t, t)
+    for bad, word in [({"action": flag + "; ls"}, "intent action"), ({"action": flag, "extras": ["ez:value=SECRET"]}, "does not fit ez"),
+                      ({"action": flag, "extras": ["name=x"]}, "TYPE:KEY=VALUE"), ({"action": flag, "extras": "es:a=b"}, "a list of strings")]:
+        t, err, _ = call("broadcast", **bad)
+        expect(f"a broadcast with {json.dumps(bad)[:60]} is refused, its values not repeated", err and word in t and "SECRET" not in t, t)
+    t, err, _ = call("sequence", steps=[{"tool": "broadcast", "action": flag, "extras": ["es:name=stepped"]}, {"tool": "check", "visible": ["FAB clicks: 5"]}])
+    expect("broadcast is a step of a sequence", not err and f"1 broadcast: s1 sent {flag} (result=7)" in t, t)
     for what, steps, word in [
+            ("a broadcast's extra of no type", [{"tool": "tap", "text": "Add"}, {"tool": "broadcast", "action": flag, "extras": ["name=x"]}], "TYPE:KEY=VALUE"),
             ("a tool that is no step", [{"tool": "tap", "text": "Add"}, {"tool": "launch", "apk": apk}], "Step 2 of 2: tool is one of"),
             ("a shell command", [{"tool": "tap", "text": "Add"}, {"tool": "shell", "command": "true"}], "tool is one of"),
             ("a sequence in a sequence", [{"tool": "sequence", "steps": []}], "tool is one of"),
@@ -2119,8 +2145,11 @@ try:
     expect("wait_for gives up at its timeout", err and "not on screen after" in t, t)
     call("set", setting="rotate", value="portrait")
     call("tap", text="Home")
-    t, err, _ = call("launch", apk="sample", fresh=True)   # the app that comes with Greenroom, by name
+    # The app that comes with Greenroom, by name, with two broadcasts before its first screen.
+    t, err, _ = call("launch", apk="sample", fresh=True, options=f"--broadcast '{flag};es:name=two words;ez:value=true' --broadcast {flag};ei:n=4")
     second = t.split()[0]
+    heard, _, _ = call("logs", sim="s2", filter="flag ", lines=500)
+    expect("launch's options send broadcasts, each of them", "flag two words=true n=-1" in heard and "flag null=false n=4" in heard, heard)
     expect("a second launch, of the sample app by name, runs beside the first", not err and second == "s2" and '"FAB clicks: 0"' in t, t)
     call("tap", sim="s2", text="Add")
     call("tap", sim="s2", text="Add")
