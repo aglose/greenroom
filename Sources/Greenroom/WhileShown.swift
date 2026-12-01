@@ -47,9 +47,11 @@ final class WhileShown: NSView {
         } else {
             return
         }
-        // Tab goes from view to view along a chain AppKit works out once. A view taken out takes its link with
-        // it, and the chain ended there: after the Connect screen was left, Tab no longer came round the window.
-        // This asks for the chain to be worked out again, which AppKit does at the next Tab and not here.
+        // Tab goes from view to view along a chain AppKit works out once, when the window first shows. A view in
+        // it that is taken out and freed (the Connect screen's SwiftUI views are; a slider that is kept is not)
+        // leaves the view before it leading nowhere, and Tab no longer came round the window. So the chain is
+        // worked out again here, which takes a millisecond or two. Views that come and go without this (a pill
+        // rebuilt, the palette) can still end it until the next time.
         window?.recalculateKeyViewLoop()
     }
 

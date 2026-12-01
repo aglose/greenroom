@@ -14,6 +14,13 @@ final class Engine {
     let state: URL
     /// Whether `state` is the person's own folder (the app's, or the debug copy's) and not one a check was given.
     let stateIsThePersons: Bool
+    /// Whether this is a build outside an app bundle that would run on the person's own state folder, which it
+    /// does not do unless asked to in so many words (`main.swift` says why). A folder named like an app is not one:
+    /// a bundle has an identifier.
+    static var isBareOnThePersonsState: Bool {
+        let bundled = Bundle.main.bundlePath.lowercased().hasSuffix(".app") && Bundle.main.bundleIdentifier != nil
+        return !bundled && shared.stateIsThePersons && ProcessInfo.processInfo.environment["GREENROOM_OWN_STATE"] != "1"
+    }
 
     private(set) var running: [Instance] = []
     /// The simulators shown in the workbench, oldest first. Ended ones stay until closed.
@@ -58,7 +65,9 @@ final class Engine {
         } else {
             state = support.appendingPathComponent(Variant.stateFolder, isDirectory: true)   // "Greenroom Debug" for the debug copy
         }
-        stateIsThePersons = state.path == support.appendingPathComponent(Variant.stateFolder, isDirectory: true).path
+        // The app's folder or the debug copy's, by whatever path it was named (a link to it is it).
+        let given = state.resolvingSymlinksInPath().path
+        stateIsThePersons = ["Greenroom", "Greenroom Debug"].contains { given == support.appendingPathComponent($0, isDirectory: true).resolvingSymlinksInPath().path }
     }
 
     var launcher: URL { root.appendingPathComponent("apksim") }

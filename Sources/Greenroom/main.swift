@@ -72,16 +72,13 @@ if let i = arguments.firstIndex(of: "--walk-defaults-check"), i + 1 < arguments.
 if let i = arguments.firstIndex(of: "--jobs-check") {
     JobsCheck.run(dir: i + 1 < arguments.count ? URL(fileURLWithPath: arguments[i + 1]) : nil)
 }
-// `Greenroom --feedback-check`: Report Feedback formatting, URL truncation, and screenshot staging (FeedbackCheck).
-if arguments.contains("--feedback-check") { FeedbackCheck.run() }
 /// A build that is not inside an app bundle (`swift build`'s product) does not run on the person's own state
 /// folder. What gets this far would start the engine there, or open as the app itself: the person's sessions shown,
 /// git run in their repositories, and the agent endpoint of the Greenroom they have open taken from it. That
 /// happened: a stale build was given a check's flag it did not know, and so opened as the app. A check has a state
 /// folder of its own (GREENROOM_STATE with --agent-check, or its DIR), and the app is the bundle.
 func refuseThePersonsStateOutsideABundle() {
-    guard !Bundle.main.bundlePath.hasSuffix(".app"), Engine.shared.stateIsThePersons,
-          ProcessInfo.processInfo.environment["GREENROOM_OWN_STATE"] != "1" else { return }
+    guard Engine.isBareOnThePersonsState else { return }
     FileHandle.standardError.write(Data("""
         greenroom: this is a build outside an app bundle, and it would run on your own state folder
         (\(Engine.shared.state.path)).
@@ -93,6 +90,11 @@ func refuseThePersonsStateOutsideABundle() {
     exit(2)
 }
 
+// `Greenroom --feedback-check`: Report Feedback formatting, URL truncation, and screenshot staging (FeedbackCheck).
+if arguments.contains("--feedback-check") {
+    refuseThePersonsStateOutsideABundle()   // it stages screenshots under the state folder
+    FeedbackCheck.run()
+}
 if let i = arguments.firstIndex(of: "--smoke"), i + 1 < arguments.count {
     refuseThePersonsStateOutsideABundle()
     let apk = URL(fileURLWithPath: arguments[i + 1])
