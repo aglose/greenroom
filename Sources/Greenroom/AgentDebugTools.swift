@@ -11,13 +11,14 @@ extension AgentTools {
             + "answered; (dropped): the engine no longer has its headers and bodies, as it keeps only recent exchanges). "
             + "filter keeps requests whose address, method or status contains it; failed keeps failures. With id: that "
             + "exchange's headers and bodies (credentials such as Authorization and Cookie are shown as ••••, bodies cut at 8 KB). "
-            + "path answers one value of the JSON bodies, grep the lines of the bodies that contain a text, both looked for before the cut; "
-            + "with either, headers are left out unless headers is true. context answers the lines around each too. Of a body over "
+            + "path answers one value of the JSON bodies, or with [*] or a slice one line an element (cut, it names the path that goes on); "
+            + "grep the lines of the bodies that contain a text; both look before the cut, and "
+            + "with either headers are left out unless headers is true. context answers the lines around each too. Of a body over "
             + "256 KB the engine keeps the beginning: path and grep read that, and the answer says what the cut left out.",
          schema(["filter": str, "failed": bool, "limit": ["type": "integer", "description": "newest N (default 40, at most 300)"],
                  "id": ["type": "integer", "description": "one request's #id: its headers and bodies"],
                  "headers": ["type": "boolean", "description": "with id: false leaves the headers out"],
-                 "path": ["type": "string", "description": "with id: a value in the JSON bodies, such as data.items[0].name"],
+                 "path": ["type": "string", "description": "with id: a value in the JSON bodies, such as data.items[0].name, or of each element: items[*].name, items[10:20]"],
                  "grep": ["type": "string", "description": "with id: only the body lines (within path, if given) containing this"],
                  "context": ["type": "integer", "description": "with grep: lines before and after each (default 0, at most \(NetworkBody.mostContext))"],
                  "context_chars": ["type": "integer", "description": "with grep: characters kept on each side of it in a line over 400 (default 120, at most \(NetworkBody.mostChars))"]])),
