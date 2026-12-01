@@ -17,7 +17,9 @@
 # repository does not have: without them `tests` and `snapshots` are skipped.
 #
 # No check here uses the person's state folder: each keeps its state in its scratch folder (its DIR, or
-# GREENROOM_STATE with --agent-check), and Engine.swift refuses one that has neither. The ones with a window show it
+# GREENROOM_STATE with --agent-check), and Engine.swift refuses one that has neither. That is the program's doing and
+# not this script's, and a program built before it had that would run every check on the person's state: so the
+# program must be newer than the sources, and is first asked to refuse (`trusted`). The ones with a window show it
 # on this Mac while they run, behind the others (--background). The logs of the checks that failed stay in the folder
 # the last line names.
 set -uo pipefail
@@ -161,8 +163,41 @@ stop_engines() { # DIR
 other_walks() { # crawl.py processes writing a map that are not this check's
   pgrep -fl 'scripts/crawl\.py .* --out ' 2>/dev/null | grep -vc -- "${SCRATCH:-/nonexistent}" || true
 }
-trap 'cleanup; exit 130' INT TERM
+pid=
+# The check itself first: one with no window names no scratch folder on its command line, and `cleanup` finds a
+# process by that.
+trap '[[ -z "$pid" ]] || kill "$pid" 2>/dev/null; cleanup; [[ -z "$LOGS" ]] || rmdir "$LOGS" 2>/dev/null; exit 130' INT TERM
 trap cleanup EXIT
+
+# Whether the program keeps a check off the person's state. It must be built from these sources, and it must refuse a
+# check that has no folder of its own: asked with a home folder that is made up, so that a program which opens
+# instead (one from before the refusal) opens there, and is stopped.
+TRUSTED=
+trusted() {
+  [[ -z "$TRUSTED" ]] || return 0
+  local newer home probe status=
+  newer=$(find "$ROOT/Sources" "$ROOT/Package.swift" -newer "$BIN" -print -quit 2>/dev/null)
+  if [[ -n "$newer" && -z "${GREENROOM_BIN:-}" ]]; then
+    echo "error: $BIN is older than ${newer#"$ROOT"/}: run swift build first (a program from before a check's flag opens as the app)" >&2; return 1
+  fi
+  home=$(mktemp -d /tmp/grcheck-home.XXXXXX)
+  CFFIXED_USER_HOME="$home" "$BIN" --background --no-such-check >/dev/null 2>&1 &
+  probe=$!
+  for _ in $(seq 50); do kill -0 "$probe" 2>/dev/null || break; sleep 0.2; done
+  if kill -0 "$probe" 2>/dev/null; then kill -9 "$probe" 2>/dev/null; wait "$probe" 2>/dev/null; else wait "$probe" 2>/dev/null; status=$?; fi
+  rm -rf "$home"
+  if [[ "$status" != 2 ]]; then
+    echo "error: $BIN does not refuse a check that has no state folder of its own (it is from before that): build these sources, or set GREENROOM_BIN to a build of them" >&2; return 1
+  fi
+  TRUSTED=1
+}
+
+# A name that is no check's is a mistake, not nothing to do.
+for n in ${NAMES[@]+"${NAMES[@]}"}; do
+  known=
+  for row in $CHECKS; do [[ "${row%%|*}" == "$n" ]] && known=1; done
+  [[ -n "$known" ]] || { echo "error: no check is called $n (--list prints them)" >&2; exit 2; }
+done
 
 for row in $CHECKS; do
   IFS='|' read -r name who kind limit needs <<< "$row"
@@ -201,6 +236,7 @@ for row in $CHECKS; do
   fi
   if [[ -n "$skip" ]]; then printf 'skip  %-14s %s\n' "$name" "$skip"; SKIPPED=$((SKIPPED + 1)); continue; fi
   [[ -x "$BIN" ]] || { echo "error: $BIN is not there: run swift build, or set GREENROOM_BIN" >&2; exit 2; }
+  trusted || exit 2
   [[ -n "$LOGS" ]] || LOGS=$(mktemp -d /tmp/greenroom-checks.XXXXXX)
   # Made before the check starts, and under /tmp as bundle.sh's are: a check resolves its DIR once, and a path under
   # /private that is not there yet resolves differently from the files made in it later (docs/CHECKS.md).
@@ -228,7 +264,7 @@ for row in $CHECKS; do
     fi
     sleep 1
   done
-  wait "$pid" 2>/dev/null; status=$?
+  wait "$pid" 2>/dev/null; status=$?; pid=
   took=$(( $(date +%s) - started ))
   [[ "$others" != 0 ]] || others=$(other_walks)
   # What a check says of a step that failed: the word FAIL in its line (not a stand-in's "BUILD FAILED"), or a last

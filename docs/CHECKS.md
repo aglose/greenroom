@@ -131,9 +131,10 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 "network": the test app fetches `https://www.apple.com/`, as an app under test would. Greenroom itself connects to
 nothing.
 
-`--map-history-live DIR APK` (comparisons answered from map history, on the engine) is not named a check but is one:
-its state is in `DIR` too. `--t3-live REPO` and `--real-harness` read the person's own T3 Code and harnesses on
-purpose, by hand.
+`--map-history-live DIR APK` (comparisons answered from map history, on the engine) keeps its state in `DIR` and is
+refused without one, but it is not a check to the rest of the app: it reads the person's own Claude Code and T3
+Code sessions, their kept variables and `gh`, as the app does. It is run by hand, by the person. So are
+`--t3-live REPO` and `--real-harness`, which read their T3 Code and harnesses on purpose.
 
 ## Failing on main, and ones that fail now and then
 
@@ -144,13 +145,11 @@ purpose, by hand.
   `MapImpact`, which walks a screen again when a file it names changes; whether the two must be equal is the
   engine's to say. The rest of the check, on the stand-in crawler, passes: that is `map-impact` in
   `scripts/checks.sh`, and the live part is `map-impact-live`.
-- `evidence` fails "a build against itself differs on no screen" when the Mac is busy with another Greenroom's
-  simulators (the person's own, or another agent's check): one screen comes out changed, or is reached on one side
-  of the engine's pair walk and not on the other. Two `evidence` checks started together both fail it; so did one
-  of three runs made while another agent's checks ran, with both simulators its own. It passed three runs in a row
-  before that. No time limit is hit, so it is the engine's walk that is not the same twice under load, and the
-  check is right to say so. `scripts/checks.sh` says under a failing check when another walk
-  was running as it started.
+- `evidence` often fails "a build against itself differs on no screen": one screen comes out changed, or is reached
+  on one side of the engine's pair walk and not on the other. The cause is not known. It was first seen with
+  another Greenroom's simulators busy on the Mac (two `evidence` checks started together both fail it), but it has
+  failed on a quiet Mac too, on this branch and on `main` alike, and it has passed three runs in a row. No time
+  limit is hit, so the engine's walk is not the same twice, and the check is right to say so.
 - `map-surface` holds every frame of a scripted pan and zoom under 16 ms, and what it measures is this Mac at
   that moment as much as the map. It passed four runs of five (the other 142 ms, started while the engines of the
   check before it were still quitting; `scripts/checks.sh` now waits for them). An hour later, with other agents'

@@ -56,11 +56,11 @@ final class Engine {
         // with --agent-check on the command line (scripts/mcp-check.py passes it): never from the environment alone.
         if Engine.agentCheck, let other = ProcessInfo.processInfo.environment["GREENROOM_STATE"], other.hasPrefix("/") {
             state = URL(fileURLWithPath: other, isDirectory: true)
-        } else if let (flag, i) = Engine.checksWithFolder.compactMap({ f in CommandLine.arguments.firstIndex(of: f).map { (f, $0) } }).first,
-                  i + 1 < CommandLine.arguments.count {
+        } else if let (flag, i) = Engine.checksWithFolder.compactMap({ f in Engine.ownArguments.firstIndex(of: f).map { (f, $0) } }).first,
+                  i + 1 < Engine.ownArguments.count {
             // `--evidence-check DIR APK` (and the others of the list) keep their whole state (store, engine, app data,
             // kept sign-ins, the agent endpoint) in DIR/evidence-check/engine-state (DIR/changes-check/engine-state...).
-            state = URL(fileURLWithPath: CommandLine.arguments[i + 1], isDirectory: true).resolvingSymlinksInPath()
+            state = URL(fileURLWithPath: Engine.ownArguments[i + 1], isDirectory: true).resolvingSymlinksInPath()
                 .appendingPathComponent(flag.dropFirst(2).replacingOccurrences(of: "-check", with: "") + "-check/engine-state", isDirectory: true)
         } else {
             // A check never gets the person's own state folder. On it, the check's copy of the app published its agent
@@ -91,13 +91,16 @@ final class Engine {
     /// check's; and not `--privacy-check`, which must run on the folder a customer's copy uses: scripts/network-check.sh
     /// moves the person's aside first and refuses while a Greenroom is running.
     private static var checkWithoutState: String? {
-        CommandLine.arguments.prefix { $0 != "--cli" }
-            .first { $0.hasPrefix("--") && $0.hasSuffix("-check") && $0 != "--agent-check" && $0 != "--privacy-check" }
+        ownArguments.first { ($0.hasPrefix("--") && $0.hasSuffix("-check") && $0 != "--agent-check" && $0 != "--privacy-check") || $0 == "--map-history-live" }
     }
+
+    /// The command line up to `--cli`: what follows is the `greenroom` command's, typed by a person or an agent, and
+    /// a word of theirs that is a check's flag (`greenroom type --text --network-check`) is not a check.
+    private static let ownArguments = Array(CommandLine.arguments.prefix { $0 != "--cli" })
 
     private static func refuse(_ flag: String) -> Never {
         let name = flag.dropFirst(2).replacingOccurrences(of: "-check", with: "")
-        print("[greenroom] \(name): FAIL run it with --agent-check and GREENROOM_STATE set to an empty folder, never on your own state (docs/CHECKS.md)")
+        print("[greenroom] \(name): FAIL it has no state folder of its own: give it its DIR, or --agent-check and GREENROOM_STATE set to an empty folder, never your own state (docs/CHECKS.md says how each is started)")
         exit(2)
     }
 
