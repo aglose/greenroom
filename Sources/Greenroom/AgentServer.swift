@@ -53,7 +53,14 @@ final class AgentServer {
     }
     /// build and changes wait for minutes: they must not hold up the other tools' answers.
     private let slow = DispatchQueue(label: "greenroom-agent-slow-tools", attributes: .concurrent)
-    private(set) var port: UInt16 = 0
+    /// The port it listens on, 0 until it does. Set once on the connection queue, when the listener is ready, and read
+    /// there and on the main thread (`AppDelegate.agentListening`, `stop`).
+    private(set) var port: UInt16 {
+        get { portLock.lock(); defer { portLock.unlock() }; return listening }
+        set { portLock.lock(); listening = newValue; portLock.unlock() }
+    }
+    private var listening: UInt16 = 0
+    private let portLock = NSLock()
     /// Called on the main thread when an agent first talks to the server.
     var onClient: ((String) -> Void)?
     /// Called on the main thread once the endpoint listens (the waiting stage says so).

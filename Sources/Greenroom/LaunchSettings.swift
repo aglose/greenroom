@@ -231,7 +231,9 @@ enum LaunchSettings {
 
     private static func runSkin(_ args: [String]) -> (Int32, String) {
         let engine = Engine.shared
-        guard (try? engine.prepare()) != nil else { return (-1, "The simulator engine is missing.") }
+        // On the main thread, as every other call of it is (Engine.prepare): this runs off it, and two at once on an
+        // empty state folder both copy the bundled app, the second failing on the first's file.
+        guard DispatchQueue.main.sync(execute: { (try? engine.prepare()) != nil }) else { return (-1, "The simulator engine is missing.") }
         let p = Process()
         p.executableURL = engine.launcher
         p.arguments = ["skin"] + args
