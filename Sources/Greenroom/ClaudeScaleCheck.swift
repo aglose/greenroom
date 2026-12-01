@@ -214,6 +214,28 @@ enum ClaudeScaleCheck {
         expect(quiet.asked == 0 && late.asked == files && late.opened == [transcript(12, 3).lastPathComponent],
                "everything is read again \(Int(ClaudeReader.everythingAfter)) s after it last was, and not before (asked \(quiet.asked), then \(late.asked))")
 
+        _ = read(ClaudeReader.Events(everything: true))   // everything was "last read" in that future: read it now, so the reads below follow
+
+        // What the watcher hears: paths to follow, or word that only everything will do.
+        var hearing = ClaudeReader.Events()
+        hearing.hear(["/a", "/b"], [0, 0])
+        let plain = hearing.paths == ["/a", "/b"] && !hearing.everything
+        var distrusted = 0
+        for flag in [kFSEventStreamEventFlagMustScanSubDirs, kFSEventStreamEventFlagUserDropped, kFSEventStreamEventFlagKernelDropped,
+                     kFSEventStreamEventFlagEventIdsWrapped, kFSEventStreamEventFlagRootChanged, kFSEventStreamEventFlagMount, kFSEventStreamEventFlagUnmount] {
+            var e = ClaudeReader.Events(paths: ["/kept"])
+            e.hear(["/a", "/b"], [0, FSEventStreamEventFlags(flag)])
+            if e.everything && e.paths.isEmpty { distrusted += 1 }
+        }
+        var odd = ClaudeReader.Events(), unnamed = ClaudeReader.Events(), many = ClaudeReader.Events(), after = ClaudeReader.Events(everything: true)
+        odd.hear(["/a", "/b"], [0])
+        unnamed.hear(nil, [0])
+        many.hear((0...ClaudeReader.Events.most).map { "/p\($0)" }, Array(repeating: 0, count: ClaudeReader.Events.most + 1))
+        after.hear(["/a"], [0])
+        expect(plain && distrusted == 7, "the watcher keeps the paths it is told, and none once a flag says some were dropped, joined or a root moved (\(distrusted) of 7 flags)")
+        expect(odd.everything && unnamed.everything && many.everything && many.paths.isEmpty && after.everything && after.paths.isEmpty,
+               "paths without their flags, paths that are not strings and more than \(ClaudeReader.Events.most) paths all ask for everything, and stay asking")
+
         // A session's folder is a symlink that is then pointed elsewhere: resolved once, and again when everything is read.
         let first = base.appendingPathComponent("target-a", isDirectory: true), second = base.appendingPathComponent("target-b", isDirectory: true)
         let link = base.appendingPathComponent("link")
@@ -221,12 +243,25 @@ enum ClaudeScaleCheck {
         try? fm.createSymbolicLink(at: link, withDestinationURL: first)
         let linked = project(13).appendingPathComponent("fixture-linked.jsonl")
         try? line("fixture-linked", link.path).write(to: linked, atomically: false, encoding: .utf8)
-        let before = read(heard(linked)).sessions.first { $0.ids.contains("fixture-linked") }?.folder
+        let follows = read(heard(linked))
+        let before = follows.sessions.first { $0.ids.contains("fixture-linked") }?.folder
         try? fm.removeItem(at: link)
         try? fm.createSymbolicLink(at: link, withDestinationURL: second)
-        let after = read(ClaudeReader.Events(everything: true)).sessions.first { $0.ids.contains("fixture-linked") }?.folder
-        expect(before?.lastPathComponent == "target-a" && after?.lastPathComponent == "target-b",
-               "a session's folder named through a symlink is where the link leads, and where it leads now once everything is read (\(before?.lastPathComponent ?? "?"), then \(after?.lastPathComponent ?? "?"))")
+        let afterLink = read(ClaudeReader.Events(everything: true)).sessions.first { $0.ids.contains("fixture-linked") }?.folder
+        expect(follows.asked <= 2, "that read followed its event (asked \(follows.asked))")
+        expect(before?.lastPathComponent == "target-a" && afterLink?.lastPathComponent == "target-b",
+               "a session's folder named through a symlink is where the link leads, and where it leads now once everything is read (\(before?.lastPathComponent ?? "?"), then \(afterLink?.lastPathComponent ?? "?"))")
+
+        // A session written before its folder is made (through the link): where the folder is, once it is there,
+        // at the next read and not at the next read of everything.
+        let early = project(13).appendingPathComponent("fixture-early.jsonl")
+        try? line("fixture-early", link.path + "/made-later").write(to: early, atomically: false, encoding: .utf8)
+        let unmade = read(heard(early)).sessions.first { $0.ids.contains("fixture-early") }?.folder
+        try? fm.createDirectory(at: second.appendingPathComponent("made-later", isDirectory: true), withIntermediateDirectories: true)
+        let madeRead = read(ClaudeReader.Events())
+        let made = madeRead.sessions.first { $0.ids.contains("fixture-early") }?.folder
+        expect(unmade != nil && made?.path == second.appendingPathComponent("made-later").path && madeRead.asked == 0,
+               "a session's folder that was not there is found where it is once it is made, with no file asked (\(made?.path.hasSuffix("target-b/made-later") == true ? "under the link's target" : made?.lastPathComponent ?? "?"))")
 
         // A root that was not there when everything was read: found when it is.
         let late2 = base.appendingPathComponent("second", isDirectory: true)

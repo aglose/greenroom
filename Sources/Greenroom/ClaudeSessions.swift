@@ -118,12 +118,15 @@ enum ClaudeReader {
     /// files it asked for their time and how many folders it listed, for a check to hold a read to what changed.
     private static let lock = NSLock()
     private static var openedFiles: [String] = []
+    /// Only a check keeps the list (it asks by resetting it): the app would add a path at every read for as long
+    /// as it runs.
+    private static var keepingOpened = false
     private static var askedCount = 0, listedCount = 0
     static var opened: [String] { lock.lock(); defer { lock.unlock() }; return openedFiles }
     static var asked: Int { lock.lock(); defer { lock.unlock() }; return askedCount }
     static var listed: Int { lock.lock(); defer { lock.unlock() }; return listedCount }
-    static func resetOpened() { lock.lock(); openedFiles = []; askedCount = 0; listedCount = 0; lock.unlock() }
-    private static func note(_ url: URL) { lock.lock(); openedFiles.append(url.path); lock.unlock() }
+    static func resetOpened() { lock.lock(); keepingOpened = true; openedFiles = []; askedCount = 0; listedCount = 0; lock.unlock() }
+    private static func note(_ url: URL) { lock.lock(); if keepingOpened { openedFiles.append(url.path) }; lock.unlock() }
     private static func count(asked: Int = 0, listed: Int = 0) { lock.lock(); askedCount += asked; listedCount += listed; lock.unlock() }
 
     /// A record before the sources are joined.
@@ -177,6 +180,28 @@ enum ClaudeReader {
         /// Events were dropped or joined, a root moved, or watching has just begun: only a read of everything can
         /// be gone by.
         var everything = false
+
+        /// Events that say the others cannot be gone by: some were dropped, or joined into "look at everything
+        /// below", or a root itself was made, moved or removed.
+        static let distrusted = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
+            | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagRootChanged
+            | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount)
+        /// More paths than this between two reads are not worth following one by one, and are not kept.
+        static let most = 2_000
+
+        /// Takes one callback's paths and flags in. Paths that did not come as strings, or not one flag a path,
+        /// cannot be gone by either.
+        mutating func hear(_ named: [String]?, _ flags: [FSEventStreamEventFlags]) {
+            if let named, named.count == flags.count, !everything {
+                for (path, flag) in zip(named, flags) {
+                    if flag & Self.distrusted != 0 { everything = true } else { paths.insert(path) }
+                }
+                if paths.count > Self.most { everything = true }
+            } else {
+                everything = true
+            }
+            if everything { paths = [] }
+        }
     }
 
     /// One of the three sources: its root, and which files under it are its own (by name, and by how many names
@@ -396,7 +421,15 @@ enum ClaudeReader {
     /// `resolved`: the folders whose symlinks were followed already. Many sessions share a folder, and a cache keeps
     /// them from read to read, until everything is read again: following them was a fifth of a read's cost.
     static func sessions(of groups: [Record], resolved: inout [String: URL]) -> [AgentSession] {
-        func res(_ p: String) -> URL { if let u = resolved[p] { return u }; let u = resolve(p); resolved[p] = u; return u }
+        // A folder that is not there resolves to itself, and that answer is wrong once it is made (a session's file
+        // can be written before its worktree is): it is kept for this read only.
+        var missing: [String: URL] = [:]
+        func res(_ p: String) -> URL {
+            if let u = resolved[p] ?? missing[p] { return u }
+            let u = resolve(p)
+            if FileManager.default.fileExists(atPath: u.path) { resolved[p] = u } else { missing[p] = u }
+            return u
+        }
         return groups.compactMap { g in
             guard let folder = g.folder else { return nil }
             var status = AgentSession.Status.idle
@@ -905,28 +938,12 @@ final class ClaudeSessions {
         lock.lock(); pending?.cancel(); pending = nil; burstStart = nil; heard = ClaudeReader.Events(everything: true); lock.unlock()
     }
 
-    /// Events that say the others cannot be gone by: some were dropped, or joined into "look at everything below",
-    /// or a root itself was made, moved or removed.
-    private static let distrusted = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
-        | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagRootChanged
-        | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount)
-    /// More paths than this in one burst are not worth following one by one, and are not kept.
-    private static let mostHeard = 2_000
-
     /// On the event queue. The paths are kept for the read; the reload is coalesced, one 1.5 s after the last change,
     /// but never more than 6 s after the first of a burst (a busy session writes all the time: its status dot must
     /// not wait for it to stop).
     private func changed(_ paths: [String]?, _ flags: UnsafeBufferPointer<FSEventStreamEventFlags>) {
         lock.lock(); defer { lock.unlock() }
-        if let paths, paths.count == flags.count, !heard.everything {
-            for (path, flag) in zip(paths, flags) {
-                if flag & Self.distrusted != 0 { heard.everything = true } else { heard.paths.insert(path) }
-            }
-            if heard.paths.count > Self.mostHeard { heard.everything = true }
-        } else {
-            heard.everything = true
-        }
-        if heard.everything { heard.paths = [] }
+        heard.hear(paths, Array(flags))
         let now = Date()
         if pending != nil, let start = burstStart, now.timeIntervalSince(start) >= 6 { return }   // already due
         pending?.cancel()
