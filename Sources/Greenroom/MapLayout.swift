@@ -68,7 +68,7 @@ struct MapLayout: Codable, Equatable {
     /// `compact` forgets the previous rows and packs the groups again, but keeps their order. `aspect` is the canvas's
     /// width over height the packing aims for.
     static func make(_ snapshot: MapSnapshot, previous: MapLayout? = nil, collapsed: Set<String> = [], metrics: Metrics = Metrics(), compact: Bool = false, aspect: CGFloat = 1.6) -> MapLayout {
-        Builder(snapshot, previous: previous, collapsed: collapsed, metrics: metrics, compact: compact, aspect: aspect).build()
+        Signpost.interval("Map layout") { Builder(snapshot, previous: previous, collapsed: collapsed, metrics: metrics, compact: compact, aspect: aspect).build() }
     }
 
     // MARK: -

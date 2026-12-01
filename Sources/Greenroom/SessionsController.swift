@@ -658,6 +658,7 @@ final class SessionsController {
             for ws in spaces { if let base = await Git.correctedBase(of: ws) { self.correctBase(base, of: ws.root) } }
         }
         Task { @MainActor in
+            let scanOver = Signpost.begin("Sidebar scan")
             let scanned = await Task.detached(priority: .userInitiated) { () -> (all: [Session], live: Set<String>, complete: Bool) in
                 var all: [Session] = []
                 var live = Set<String>()
@@ -727,6 +728,7 @@ final class SessionsController {
                 }
                 return (all, live, complete)
             }.value
+            scanOver()
             await bases.value   // main's rows below are of the base as it was put right
             guard epoch == self.refreshEpoch else { return }
             self.refreshing = false
