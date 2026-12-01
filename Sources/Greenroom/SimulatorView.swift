@@ -43,8 +43,35 @@ final class SimulatorView: NSView {
     private(set) var simulator: Simulator?
     private var touching = false
     private let caption = NSTextField(labelWithString: "")
-    /// Where an agent says this simulator stands (`Simulator.status`), under the caption; hidden without one.
+    /// Where an agent says this simulator stands (`Simulator.status`), or its live agent/mute state, under the caption.
     private let statusLabel = NSTextField(labelWithString: "")
+    /// Who owns this simulator, what its agent is doing, and its quick-mute/takeover state.
+    struct TileBadge: Equatable {
+        var harnessMark: String?
+        var harnessName: String?
+        var sessionTitle: String?
+        var shortcut: Int?
+        var agentActivity: String?
+        var isDriving = false
+        var isTakenOver = false
+        var isGloballyPaused = false
+        var canTakeOver = false
+        var isAudioMuted = false
+        var isAudioOff = false
+    }
+    var tileBadge = TileBadge() {
+        didSet {
+            guard tileBadge != oldValue else { return }
+            updateCaption()
+            updateOutline()
+            updateChips()
+            needsLayout = true
+        }
+    }
+    var onToggleMute: (() -> Void)?
+    var onToggleTakeOver: (() -> Void)?
+    var onSwapSkin: ((String?) -> Void)?
+    var onAddSkin: (() -> Void)?
     /// The session and worktree this simulator runs, for the caption's tooltip; asked only when what it names changes.
     var describe: ((Simulator) -> String?)?
     /// The device's menu asks for a new name (the window shows the sheet).
@@ -84,6 +111,8 @@ final class SimulatorView: NSView {
     weak var arranger: SimulatorGrid?
     private let closeChip = CornerButton()
     private let gripChip = ChipImage()
+    private let muteChip = CornerButton()
+    private let takeOverChip = CornerButton()
     private var gripRect = CGRect.zero
     /// The device as it takes clicks while arranged: its body, chips and caption, not the padding around them, so a
     /// device overlapping another does not take the clicks meant for the one underneath.
@@ -190,7 +219,7 @@ final class SimulatorView: NSView {
         statusLabel.layer?.backgroundColor = Design.accent.withAlphaComponent(0.14).cgColor
         statusLabel.isHidden = true
         addSubview(statusLabel)
-        for chip in [closeChip, gripChip] as [NSView] {
+        for chip in [closeChip, gripChip, muteChip, takeOverChip] as [NSView] {
             chip.wantsLayer = true
             chip.layer?.backgroundColor = NSColor(srgbRed: 0.16, green: 0.17, blue: 0.19, alpha: 0.96).cgColor
             chip.layer?.cornerRadius = Self.chip / 2
@@ -207,6 +236,19 @@ final class SimulatorView: NSView {
         closeChip.target = self
         closeChip.action = #selector(closeClicked)
         closeChip.setAccessibilityLabel("Close this simulator")
+        let chipSym = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        muteChip.isBordered = false
+        muteChip.image = NSImage(systemSymbolName: "speaker.wave.2.fill", accessibilityDescription: "Mute audio")?.withSymbolConfiguration(chipSym)
+        muteChip.contentTintColor = Design.ink
+        muteChip.target = self
+        muteChip.action = #selector(muteClicked)
+        muteChip.setAccessibilityLabel("Mute or unmute this simulator")
+        takeOverChip.isBordered = false
+        takeOverChip.image = NSImage(systemSymbolName: "hand.raised.fill", accessibilityDescription: "Take over from agent")?.withSymbolConfiguration(chipSym)
+        takeOverChip.contentTintColor = Design.ink
+        takeOverChip.target = self
+        takeOverChip.action = #selector(takeOverClicked)
+        takeOverChip.setAccessibilityLabel("Take over or hand back this simulator's agent")
         gripChip.image = NSImage(systemSymbolName: "arrow.up.left.and.arrow.down.right", accessibilityDescription: "Resize")?.withSymbolConfiguration(small)
         gripChip.contentTintColor = Design.ink
         gripChip.imageScaling = .scaleNone
@@ -390,6 +432,10 @@ final class SimulatorView: NSView {
         if Recorder.isRecording(sim) {
             text.append(NSAttributedString(string: "●  ", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: Design.record]))
         }
+        if let mark = tileBadge.harnessMark, sim.givenName == nil, sim.cellLabel == nil {
+            let markColor: NSColor = tileBadge.isTakenOver || tileBadge.isGloballyPaused ? Design.warning : (tileBadge.isDriving ? Design.agent : Design.accent)
+            text.append(NSAttributedString(string: "[\(mark)] ", attributes: [.font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .bold), .foregroundColor: markColor]))
+        }
         let first: String
         var rest: [String]
         if let cell = sim.cellLabel {
@@ -397,9 +443,9 @@ final class SimulatorView: NSView {
             first = kindName
             rest = [cell]
         } else {
-            let runs = sim.displayLabel ?? sim.name
+            let runs = tileBadge.sessionTitle ?? sim.displayLabel ?? sim.name
             first = sim.givenName ?? runs
-            rest = (sim.givenName == nil ? [] : [runs]) + [kindName]
+            rest = (sim.givenName == nil ? [] : [sim.displayLabel ?? sim.name]) + (tileBadge.shortcut.map { ["⌘\($0)"] } ?? []) + [kindName]
         }
         if !captionExtra.isEmpty { rest.append(captionExtra) }
         text.append(NSAttributedString(string: first, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: Design.ink]))
@@ -409,19 +455,48 @@ final class SimulatorView: NSView {
         centred.lineBreakMode = .byTruncatingMiddle
         text.addAttribute(.paragraphStyle, value: centred, range: NSRange(location: 0, length: text.length))
         caption.attributedStringValue = text
-        let status = sim.status ?? ""
-        if statusLabel.stringValue != status || statusLabel.isHidden != status.isEmpty {
+        let status: String
+        let statusTone: NSColor
+        if let explicit = sim.status, !explicit.isEmpty {
+            status = explicit
+            statusTone = Design.accent
+        } else if tileBadge.isTakenOver {
+            status = "You have control (agent paused)" + (tileBadge.isAudioMuted ? " · Muted" : "")
+            statusTone = Design.warning
+        } else if tileBadge.isGloballyPaused {
+            status = "Agents paused" + (tileBadge.isAudioMuted ? " · Muted" : "")
+            statusTone = Design.warning
+        } else if let act = tileBadge.agentActivity, !act.isEmpty {
+            let prefix = tileBadge.harnessName.map { "\($0): " } ?? ""
+            status = prefix + act + (tileBadge.isAudioMuted ? " · Muted" : "")
+            statusTone = tileBadge.isDriving ? Design.agent : Design.mute
+        } else if tileBadge.isDriving {
+            status = "\(tileBadge.harnessName ?? "Agent") is driving" + (tileBadge.isAudioMuted ? " · Muted" : "")
+            statusTone = Design.agent
+        } else if tileBadge.isAudioMuted {
+            status = tileBadge.isAudioOff ? "Audio off" : "Muted"
+            statusTone = Design.warning
+        } else {
+            status = ""
+            statusTone = Design.accent
+        }
+        if statusLabel.stringValue != status || statusLabel.isHidden != status.isEmpty || statusLabel.textColor != statusTone {
             statusLabel.stringValue = status
+            statusLabel.textColor = statusTone
+            statusLabel.layer?.backgroundColor = statusTone.withAlphaComponent(0.14).cgColor
             statusLabel.isHidden = status.isEmpty
             needsLayout = true
         }
         guard detail else { return }
         let size = sim.deviceSize
         var lines = [sim.givenName, sim.displayLabel, sim.status, describe?(sim)].compactMap { $0 }
+        if let act = tileBadge.agentActivity { lines.append("Agent: \(act)") }
+        if tileBadge.isTakenOver { lines.append("You have control (agent paused)") }
+        if tileBadge.isAudioMuted { lines.append(tileBadge.isAudioOff ? "Audio off (--audio off)" : "Audio muted") }
         lines.append(size.width > 0 ? "\(kindName) · \(Int(size.width))×\(Int(size.height))" : kindName)
         lines.append((sim.apk.path as NSString).abbreviatingWithTildeInPath)
         caption.toolTip = lines.joined(separator: "\n")
-        statusLabel.toolTip = sim.status
+        statusLabel.toolTip = status.isEmpty ? nil : status
     }
 
     /// The caption as a person reads it, and the status under it (for the checks).
@@ -431,7 +506,24 @@ final class SimulatorView: NSView {
     private func updateOutline() {
         CATransaction.begin()
         CATransaction.setAnimationDuration(Design.arrive)
-        ringLayer.opacity = isChosen && showsCaption && simulator != nil ? 1 : 0
+        let color: NSColor
+        let opacity: Float
+        if isChosen && showsCaption && simulator != nil {
+            color = tileBadge.isTakenOver ? Design.warning : Design.accent
+            opacity = 1
+        } else if simulator != nil && tileBadge.isTakenOver {
+            color = Design.warning
+            opacity = 0.75
+        } else if simulator != nil && tileBadge.isDriving && showsCaption {
+            color = Design.agent
+            opacity = 0.72
+        } else {
+            color = Design.accent
+            opacity = 0
+        }
+        ringLayer.borderColor = color.cgColor
+        ringLayer.shadowColor = color.cgColor
+        ringLayer.opacity = opacity
         CATransaction.commit()
     }
 
@@ -529,15 +621,20 @@ final class SimulatorView: NSView {
         // The status under it, as wide as its words: in the padding the frame already has below the caption.
         let statusWidth = min(ceil(statusLabel.attributedStringValue.size().width) + 22, max(bounds.width - 32, 0))
         statusLabel.frame = CGRect(x: ((bounds.width - statusWidth) / 2).rounded(), y: caption.frame.maxY + 3, width: statusWidth, height: 18)
-        // The chips sit just outside the body's corners; neither takes a click on the screen itself.
+        // The chips sit just outside the body's corners; none takes a click on the screen itself.
         closeChip.frame = CGRect(x: rimRect.minX + 3 - Self.chip / 2, y: rimRect.minY + 3 - Self.chip / 2, width: Self.chip, height: Self.chip)
+        muteChip.frame = CGRect(x: rimRect.maxX - 3 - Self.chip / 2, y: rimRect.minY + 3 - Self.chip / 2, width: Self.chip, height: Self.chip)
+        takeOverChip.frame = CGRect(x: muteChip.frame.minX - Self.chip - 4, y: muteChip.frame.minY, width: Self.chip, height: Self.chip)
         gripChip.frame = CGRect(x: rimRect.maxX - 3 - Self.chip / 2, y: rimRect.maxY - 3 - Self.chip / 2, width: Self.chip, height: Self.chip)
         gripRect = gripChip.frame.insetBy(dx: -6, dy: -6)
         closeChip.blocked = r
-        bodyRect = rimRect.union(closeChip.frame).union(gripRect).union(caption.frame)
+        muteChip.blocked = r
+        takeOverChip.blocked = r
+        bodyRect = rimRect.union(closeChip.frame).union(muteChip.frame).union(takeOverChip.frame).union(gripRect).union(caption.frame)
         if !statusLabel.isHidden { bodyRect = bodyRect.union(statusLabel.frame) }
         placeQuickSignIn()
         updateOutline()
+        updateChips()
         syncHighlights()
     }
 
@@ -588,20 +685,70 @@ final class SimulatorView: NSView {
         b.frame = CGRect(x: (r.midX - w / 2).rounded(), y: (r.maxY - size.height - max(16, r.height * 0.06)).rounded(), width: w, height: size.height)
     }
 
-    /// The close and resize chips: shown while the pointer is over an arrangeable device, or it is being arranged.
+    /// Corner chips: close and resize on hover while arrangeable; audio mute and per-session agent takeover on hover,
+    /// and pinned visible whenever muted, taken over, or actively driven by an agent.
     private func updateChips() {
-        let on = arrangeable && simulator != nil && (hovering || arranging != nil)
+        let hasSim = simulator != nil
+        let arrangeOn = arrangeable && hasSim && (hovering || arranging != nil)
         closeChip.toolTip = simulator.map { "Close \($0.effectiveLabel)" }
         gripChip.toolTip = "Drag to resize"
         for chip in [closeChip, gripChip] as [NSView] {
-            if on { chip.isHidden = false }
-            Design.animate(Design.snap, { chip.animator().alphaValue = on ? 1 : 0 }, done: { if !(self.arrangeable && (self.hovering || self.arranging != nil)) { chip.isHidden = true } })
+            if arrangeOn { chip.isHidden = false }
+            Design.animate(Design.snap, { chip.animator().alphaValue = arrangeOn ? 1 : 0 }, done: {
+                if !(self.arrangeable && self.simulator != nil && (self.hovering || self.arranging != nil)) { chip.isHidden = true }
+            })
         }
+
+        let chipSym = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        let muteOn = hasSim && (hovering || tileBadge.isAudioMuted)
+        let muted = tileBadge.isAudioMuted
+        muteChip.image = NSImage(systemSymbolName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                 accessibilityDescription: muted ? "Unmute audio" : "Mute audio")?.withSymbolConfiguration(chipSym)
+        muteChip.contentTintColor = muted ? Design.warning : Design.ink
+        muteChip.layer?.backgroundColor = (muted ? Design.warning.withAlphaComponent(0.22) : NSColor(srgbRed: 0.16, green: 0.17, blue: 0.19, alpha: 0.96)).cgColor
+        muteChip.layer?.borderColor = (muted ? Design.warning.withAlphaComponent(0.55) : NSColor(white: 1, alpha: 0.16)).cgColor
+        muteChip.toolTip = tileBadge.isAudioOff ? "Audio disabled at launch (--audio off)" : (muted ? "Unmute simulator audio" : "Mute simulator audio")
+        if muteOn { muteChip.isHidden = false }
+        Design.animate(Design.snap, { self.muteChip.animator().alphaValue = muteOn ? 1 : 0 }, done: {
+            if !(self.simulator != nil && (self.hovering || self.tileBadge.isAudioMuted)) { self.muteChip.isHidden = true }
+        })
+
+        let takeOn = hasSim && tileBadge.canTakeOver && (hovering || tileBadge.isTakenOver || tileBadge.isDriving)
+        let taken = tileBadge.isTakenOver
+        let driving = tileBadge.isDriving && !taken
+        takeOverChip.image = NSImage(systemSymbolName: taken ? "play.fill" : "hand.raised.fill",
+                                     accessibilityDescription: taken ? "Hand back to agent" : "Take over from agent")?.withSymbolConfiguration(chipSym)
+        takeOverChip.contentTintColor = taken ? Design.warning : Design.ink
+        takeOverChip.layer?.backgroundColor = (taken
+            ? Design.warning.withAlphaComponent(0.24)
+            : (driving ? Design.agent.withAlphaComponent(0.88) : NSColor(srgbRed: 0.16, green: 0.17, blue: 0.19, alpha: 0.96))).cgColor
+        takeOverChip.layer?.borderColor = (taken
+            ? Design.warning.withAlphaComponent(0.6)
+            : (driving ? Design.agent.withAlphaComponent(0.95) : NSColor(white: 1, alpha: 0.16))).cgColor
+        takeOverChip.toolTip = taken
+            ? "Hand Back: let \(tileBadge.harnessName ?? "the agent") act on this simulator again"
+            : "Take Over: pause \(tileBadge.harnessName ?? "the agent") on this simulator"
+        if takeOn { takeOverChip.isHidden = false }
+        Design.animate(Design.snap, { self.takeOverChip.animator().alphaValue = takeOn ? 1 : 0 }, done: {
+            if !(self.simulator != nil && self.tileBadge.canTakeOver && (self.hovering || self.tileBadge.isTakenOver || self.tileBadge.isDriving)) {
+                self.takeOverChip.isHidden = true
+            }
+        })
     }
 
     @objc private func closeClicked() {
         if let sim = simulator { arranger?.close(sim) }
     }
+
+    @objc private func muteClicked() { onToggleMute?() }
+
+    @objc private func takeOverClicked() { onToggleTakeOver?() }
+
+    @objc private func skinMenuClicked(_ sender: NSMenuItem) {
+        onSwapSkin?(sender.representedObject as? String)
+    }
+
+    @objc private func addSkinMenuClicked() { onAddSkin?() }
 
     @objc private func tidyClicked() { arranger?.tidy() }
     @objc private func fitClicked() { arranger?.zoomToFit() }
@@ -674,7 +821,7 @@ final class SimulatorView: NSView {
             if #available(macOS 15, *) { return .frameResize(position: .bottomRight, directions: .all) }
             return .crosshair
         }
-        if closeChip.frame.contains(p) || pictureRect.contains(p) { return .arrow }
+        if closeChip.frame.contains(p) || muteChip.frame.contains(p) || takeOverChip.frame.contains(p) || pictureRect.contains(p) { return .arrow }
         return .openHand
     }
 
@@ -696,6 +843,39 @@ final class SimulatorView: NSView {
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let sim = simulator, sim.cellLabel == nil || arrangeable, !pictureRect.contains(convert(event.locationInWindow, from: nil)) else { return nil }
         let menu = NSMenu()
+        if !tileBadge.isAudioOff {
+            menu.addItem(withTitle: tileBadge.isAudioMuted ? "Unmute Audio" : "Mute Audio", action: #selector(muteClicked), keyEquivalent: "").target = self
+        }
+        if tileBadge.canTakeOver {
+            menu.addItem(withTitle: tileBadge.isTakenOver ? "Hand Back to Agent" : "Take Over from Agent", action: #selector(takeOverClicked), keyEquivalent: "").target = self
+        }
+        if onSwapSkin != nil {
+            let skinItem = NSMenuItem(title: "Skin", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            let current = sim.activeSkin
+            let none = sub.addItem(withTitle: "None", action: #selector(skinMenuClicked(_:)), keyEquivalent: "")
+            none.target = self
+            none.representedObject = nil
+            none.state = current == nil ? .on : .off
+            let skins = LaunchSettings.cachedSkins
+            if !skins.isEmpty {
+                sub.addItem(.separator())
+                for s in skins {
+                    let m = sub.addItem(withTitle: s.label, action: #selector(skinMenuClicked(_:)), keyEquivalent: "")
+                    m.target = self
+                    m.representedObject = s.name
+                    m.state = current == s.name ? .on : .off
+                }
+            }
+            if onAddSkin != nil {
+                sub.addItem(.separator())
+                let add = sub.addItem(withTitle: "Add Skin…", action: #selector(addSkinMenuClicked), keyEquivalent: "")
+                add.target = self
+            }
+            skinItem.submenu = sub
+            menu.addItem(skinItem)
+        }
+        if !menu.items.isEmpty, (sim.cellLabel == nil && onRename != nil) || arrangeable { menu.addItem(.separator()) }
         if sim.cellLabel == nil, onRename != nil {
             menu.addItem(withTitle: "Rename…", action: #selector(renameClicked), keyEquivalent: "").target = self
             if sim.status != nil { menu.addItem(withTitle: "Clear Status", action: #selector(clearStatusClicked), keyEquivalent: "").target = self }
@@ -733,7 +913,6 @@ final class SimulatorView: NSView {
         addTrackingArea(t)
         tracking = t
         if !inspecting { outlined = nil }
-        if !arrangeable { hovering = false }
     }
 
     /// The pointer came onto the view (true) or left it (false).

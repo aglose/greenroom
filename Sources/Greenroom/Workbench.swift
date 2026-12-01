@@ -85,7 +85,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     private let header = GlassView()
     private var headerBar: NSStackView?
     private var sidebarCollapseObserver: NSKeyValueObservation?
-    private let rail = GlassView()
+    private let rail = GlassView(radius: 14)
     private let overrideBar = NSStackView()
     private let agentHud = GlassView(radius: 18)
     private let agentHudDot = NSView()
@@ -101,6 +101,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     private var recordButton: GlassButton!
     private var saveRecordButton: GlassButton!
     private var railButtons: [String: GlassButton] = [:]
+    private var railLabels: [String: String] = [:]
     /// The rail's buttons from top to bottom, by id.
     private var railOrder: [String] = []
     /// The floating chrome and the library's split item (for a check).
@@ -109,6 +110,24 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
     private var railBadges: [String: NSTextField] = [:]
     private var railDots: [String: NSView] = [:]
+    private var railDotCompactConstraints: [NSLayoutConstraint] = []
+    private var railDotExpandedConstraints: [NSLayoutConstraint] = []
+    private var railBadgeCompactConstraints: [NSLayoutConstraint] = []
+    private var railBadgeExpandedConstraints: [NSLayoutConstraint] = []
+    private var railSectionLabels: [NSTextField] = []
+    private var railDividerWidths: [NSLayoutConstraint] = []
+    private var railButtonWidths: [NSLayoutConstraint] = []
+    private var railColumn: NSStackView?
+    private var railToggleButton: GlassButton?
+    private var railExpanded = false
+    private static let railExpandedKey = "GreenroomRailExpanded"
+    /// Stage width at which the right rail expands automatically to show labels (when the user has not overridden it).
+    private static let railAutoExpandWidth: CGFloat = 1060
+    private static let railCompactReserved: CGFloat = 68
+    private static let railExpandedReserved: CGFloat = 172
+    private var railReservedWidth: CGFloat { railExpanded ? Self.railExpandedReserved : Self.railCompactReserved }
+    /// Whether the right rail is currently showing text labels alongside its icons (for checks and tests).
+    var isRailExpanded: Bool { railExpanded }
     private var splitController: NSSplitViewController!
     // The timeline dock (hosted in BottomDock).
     private let timeline = TimelineDock(frame: .zero)
@@ -594,6 +613,85 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 guard let self, let sim = v?.simulator else { return }
                 self.review.pick(sim, x: x, y: y)
             }
+            v.onToggleMute = { [weak self, weak v] in
+                guard let self, let sim = v?.simulator else { return }
+                self.toggleAudioMute(for: sim)
+            }
+            v.onToggleTakeOver = { [weak self, weak v] in
+                guard let self, let sim = v?.simulator, let s = self.sessions.session(forSimulator: sim) else { return }
+                self.review.toggleTakeOver(for: s)
+            }
+            v.onSwapSkin = { [weak self, weak v] skin in
+                guard let self, let sim = v?.simulator else { return }
+                self.applySkin(skin, to: [sim])
+            }
+            v.onAddSkin = { [weak self, weak v] in
+                guard let self, let sim = v?.simulator else { return }
+                LaunchSettings.chooseAndAddSkin(for: self.window) { [weak self] name in
+                    guard let self, let name else { return }
+                    self.applySkin(name, to: [sim])
+                }
+            }
+        }
+        refreshTileBadges()
+    }
+
+    /// Mutes or unmutes one simulator's audio output and surfaces a toast on error or change.
+    func toggleAudioMute(for sim: Simulator) {
+        if sim.audio == .off {
+            toast.show("Audio was disabled when \(sim.effectiveLabel) launched (--audio off)", problem: true)
+            return
+        }
+        let targetMuted = sim.audio != .mute
+        sim.send(targetMuted ? "audio mute" : "audio on") { [weak self] reply in
+            guard let self else { return }
+            if reply.hasPrefix("error") {
+                self.toast.show(reply, problem: true)
+            } else {
+                self.toast.show("\(targetMuted ? "Muted" : "Unmuted") \(sim.effectiveLabel)")
+            }
+            self.refreshTileBadges()
+            self.reloadSidebar()
+        }
+    }
+
+    /// Computes ownership, live agent activity, takeover and mute badges for one simulator tile.
+    private func tileBadge(for sim: Simulator) -> SimulatorView.TileBadge {
+        var b = SimulatorView.TileBadge()
+        b.isAudioMuted = sim.audio == .mute || sim.audio == .off
+        b.isAudioOff = sim.audio == .off
+        b.isGloballyPaused = agentTools?.paused ?? false
+        guard let s = sessions.session(forSimulator: sim) else { return b }
+        if let mark = SessionsController.mark(for: s.displayAgent) {
+            b.harnessMark = mark.letters
+            b.harnessName = mark.name
+        }
+        b.sessionTitle = s.title
+        b.shortcut = sessions.shortcutIndex(for: s)
+        let taken = review.isTaken(s)
+        let facts = sessions.facts(for: s)
+        b.isTakenOver = taken
+        b.isDriving = facts.calls && !taken && !b.isGloballyPaused
+        b.canTakeOver = taken || facts.calls || facts.working != nil || s.displayAgent != nil
+        if let latest = agentActivity.entries(session: s.worktree.path, all: false).last,
+           Date().timeIntervalSince(latest.time) < 90 {
+            let summary = latest.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            if summary.isEmpty {
+                b.agentActivity = latest.tool
+            } else if summary.lowercased() == latest.tool.lowercased()
+                        || summary.lowercased().hasPrefix(latest.tool.lowercased() + " ") {
+                b.agentActivity = summary
+            } else {
+                b.agentActivity = "\(latest.tool) \(summary)"
+            }
+        }
+        return b
+    }
+
+    func refreshTileBadges() {
+        for v in grid.views {
+            guard let sim = v.simulator else { continue }
+            v.tileBadge = tileBadge(for: sim)
         }
     }
 
@@ -873,7 +971,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         case .suggestion(let s): return Self.identity(row) + "|" + sessions.suggestionKey(for: s)
         case .main(let m): return Self.identity(row) + "|" + sessions.mainRowKey(m)
         case .pull(let p): return Self.identity(row) + "|\(p.state)|\(p.build?.key ?? "")|\(p.simulator?.state == .running)|\(p.simulator != nil)|\(p.pull.title)|\(p.repo)"
-        case .simulator(let sim): return Self.identity(row) + "|\(sim.state)|\(sim.status ?? "")|\(sim.effectiveLabel)"
+        case .simulator(let sim): return Self.identity(row) + "|\(sim.state)|\(sim.status ?? "")|\(sim.effectiveLabel)|\(sim.audio?.rawValue ?? "")"
         case .claudeOffer(let o): return Self.identity(row) + "|\(o.count)"
         case .recent(let url):
             let label = recentLabel(for: url)
@@ -920,6 +1018,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         tools.paused.toggle()
         agentPanel?.refresh()
         updateAgentHud()
+        refreshTileBadges()
     }
 
     private func updateAgentHud() {
@@ -1099,66 +1198,83 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         // Three labeled micro-clusters: Inspect (right drawers), Verify (Changes/Map/Snapshots/Tests/Recordings), Dock (BottomDock & Agent).
         enum RailEntry {
             case section(String)
-            case item(String, String, String, Selector)
+            case item(String, String, String, String, Selector)
         }
         let railEntries: [RailEntry] = [
             .section("INSPECT"),
-            .item("device", "slider.horizontal.3", "Device controls", #selector(toggleDevicePane(_:))),
-            .item("inspect", "cursorarrow.rays", "Inspector: pick what is on screen (⌥⌘I)", #selector(toggleInspector(_:))),
-            .item("network", "arrow.up.arrow.down", "Network: live requests & mocks", #selector(toggleNetwork(_:))),
-            .item("diagnostics", "stethoscope", "Diagnostics: performance, accessibility, background work", #selector(toggleDiagnostics(_:))),
+            .item("device", "slider.horizontal.3", "Device", "Device controls", #selector(toggleDevicePane(_:))),
+            .item("inspect", "cursorarrow.rays", "Inspector", "Inspector: pick what is on screen (⌥⌘I)", #selector(toggleInspector(_:))),
+            .item("network", "arrow.up.arrow.down", "Network", "Network: live requests & mocks", #selector(toggleNetwork(_:))),
+            .item("diagnostics", "stethoscope", "Diagnostics", "Diagnostics: performance, accessibility, background work", #selector(toggleDiagnostics(_:))),
             .section("VERIFY"),
-            .item("changes", "plusminus", "Changes: compare session build against base (⌘D)", #selector(showChanges(_:))),
-            .item("map", "point.3.connected.trianglepath.dotted", "Screen map: walk every screen", #selector(toggleMap(_:))),
-            .item("snapshots", "photo.stack", "Screenshot tests", #selector(toggleSnapshots(_:))),
-            .item("tests", "checkmark.circle", "Tests: run an androidTest APK", #selector(toggleTests(_:))),
-            .item("recordings", "film", "Recordings: replay & bisect", #selector(toggleRecordings(_:))),
+            .item("changes", "plusminus", "Changes", "Changes: compare session build against base (⌘D)", #selector(showChanges(_:))),
+            .item("map", "point.3.connected.trianglepath.dotted", "Screen Map", "Screen map: walk every screen", #selector(toggleMap(_:))),
+            .item("snapshots", "photo.stack", "Snapshots", "Screenshot tests", #selector(toggleSnapshots(_:))),
+            .item("tests", "checkmark.circle", "Tests", "Tests: run an androidTest APK", #selector(toggleTests(_:))),
+            .item("recordings", "film", "Recordings", "Recordings: replay & bisect", #selector(toggleRecordings(_:))),
             .section("DOCK"),
-            .item("dock", "dock.rectangle", "Bottom dock: Log, Timeline & Compare (⇧⌘L)", #selector(toggleBottomDock(_:))),
-            .item("agent", "sparkles", "Agent activity (⌥⌘A)", #selector(showAgent(_:))),
+            .item("dock", "dock.rectangle", "Bottom Dock", "Bottom dock: Log, Timeline & Compare (⇧⌘L)", #selector(toggleBottomDock(_:))),
+            .item("agent", "sparkles", "Agent", "Agent activity (⌥⌘A)", #selector(showAgent(_:))),
         ]
         var railViews: [NSView] = []
+        func makeRailDivider() -> NSView {
+            let line = NSView()
+            line.wantsLayer = true
+            line.layer?.backgroundColor = Design.stroke.cgColor
+            line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+            let w = line.widthAnchor.constraint(equalToConstant: 26)
+            w.isActive = true
+            railDividerWidths.append(w)
+            return line
+        }
         for (idx, entry) in railEntries.enumerated() {
             switch entry {
             case .section(let title):
-                if idx > 0 {
-                    let line = NSView()
-                    line.wantsLayer = true
-                    line.layer?.backgroundColor = Design.stroke.cgColor
-                    line.heightAnchor.constraint(equalToConstant: 1).isActive = true
-                    line.widthAnchor.constraint(equalToConstant: 26).isActive = true
-                    railViews.append(line)
-                }
+                if idx > 0 { railViews.append(makeRailDivider()) }
                 let lbl = NSTextField(labelWithString: title)
                 lbl.font = .systemFont(ofSize: 8, weight: .bold)
                 lbl.textColor = Design.mute.withAlphaComponent(0.75)
                 lbl.alignment = .center
+                railSectionLabels.append(lbl)
                 railViews.append(lbl)
-            case .item(let id, let symbol, let label, let action):
+            case .item(let id, let symbol, let shortTitle, let label, let action):
                 let b = GlassButton(symbol: symbol, label: label, target: self, action: action)
+                b.font = .systemFont(ofSize: 12, weight: .medium)
                 railButtons[id] = b
+                railLabels[id] = shortTitle
                 railOrder.append(id)
                 let wrap = NSView()
                 wrap.translatesAutoresizingMaskIntoConstraints = false
                 wrap.addSubview(b)
+                let bw = wrap.widthAnchor.constraint(equalToConstant: 32)
+                bw.isActive = true
+                railButtonWidths.append(bw)
                 NSLayoutConstraint.activate([
                     b.topAnchor.constraint(equalTo: wrap.topAnchor), b.bottomAnchor.constraint(equalTo: wrap.bottomAnchor),
                     b.leadingAnchor.constraint(equalTo: wrap.leadingAnchor), b.trailingAnchor.constraint(equalTo: wrap.trailingAnchor),
                 ])
-                // Small corner status dot (for overrides, log errors, live agent)
+                // Small status dot (corner in compact mode, trailing-centered in expanded mode)
                 let dot = NSView()
                 dot.wantsLayer = true
                 dot.layer?.cornerRadius = 3.5
                 dot.isHidden = true
                 dot.translatesAutoresizingMaskIntoConstraints = false
                 wrap.addSubview(dot)
-                NSLayoutConstraint.activate([
-                    dot.widthAnchor.constraint(equalToConstant: 7), dot.heightAnchor.constraint(equalToConstant: 7),
+                let dotCompact = [
                     dot.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 2),
                     dot.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -2),
-                ])
+                ]
+                let dotExpanded = [
+                    dot.centerYAnchor.constraint(equalTo: wrap.centerYAnchor),
+                    dot.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -10),
+                ]
+                railDotCompactConstraints += dotCompact
+                railDotExpandedConstraints += dotExpanded
+                NSLayoutConstraint.activate([
+                    dot.widthAnchor.constraint(equalToConstant: 7), dot.heightAnchor.constraint(equalToConstant: 7),
+                ] + dotCompact)
                 railDots[id] = dot
-                // Compact count pill (for active mock rules, etc.)
+                // Compact count pill (corner in compact mode, trailing-centered in expanded mode)
                 let badge = NSTextField(labelWithString: "")
                 badge.font = .systemFont(ofSize: 9, weight: .bold)
                 badge.alignment = .center
@@ -1168,22 +1284,49 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 badge.isHidden = true
                 badge.translatesAutoresizingMaskIntoConstraints = false
                 wrap.addSubview(badge)
+                let badgeCompact = [
+                    badge.topAnchor.constraint(equalTo: wrap.topAnchor, constant: -2),
+                    badge.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: 3),
+                ]
+                let badgeExpanded = [
+                    badge.centerYAnchor.constraint(equalTo: wrap.centerYAnchor),
+                    badge.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -8),
+                ]
+                railBadgeCompactConstraints += badgeCompact
+                railBadgeExpandedConstraints += badgeExpanded
                 NSLayoutConstraint.activate([
                     badge.heightAnchor.constraint(equalToConstant: 14),
                     badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 14),
-                    badge.topAnchor.constraint(equalTo: wrap.topAnchor, constant: -2),
-                    badge.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: 3),
-                ])
+                ] + badgeCompact)
                 railBadges[id] = badge
                 railViews.append(wrap)
             }
         }
+        // Subtle expand / collapse toggle at the bottom of the rail (outside `railOrder` so pane checks ignore it).
+        railViews.append(makeRailDivider())
+        let toggle = GlassButton(symbol: "chevron.left.2", label: "Expand toolbar to show labels", target: self, action: #selector(toggleRailExpanded(_:)))
+        toggle.font = .systemFont(ofSize: 11.5, weight: .medium)
+        toggle.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        let toggleWrap = NSView()
+        toggleWrap.translatesAutoresizingMaskIntoConstraints = false
+        toggleWrap.addSubview(toggle)
+        let tw = toggleWrap.widthAnchor.constraint(equalToConstant: 32)
+        tw.isActive = true
+        railButtonWidths.append(tw)
+        NSLayoutConstraint.activate([
+            toggle.topAnchor.constraint(equalTo: toggleWrap.topAnchor), toggle.bottomAnchor.constraint(equalTo: toggleWrap.bottomAnchor),
+            toggle.leadingAnchor.constraint(equalTo: toggleWrap.leadingAnchor), toggle.trailingAnchor.constraint(equalTo: toggleWrap.trailingAnchor),
+        ])
+        railToggleButton = toggle
+        railViews.append(toggleWrap)
+
         let column = NSStackView(views: railViews)
         column.orientation = .vertical
         column.alignment = .centerX
         column.spacing = 4
-        column.edgeInsets = NSEdgeInsets(top: 6, left: 5, bottom: 6, right: 5)
+        column.edgeInsets = NSEdgeInsets(top: 10, left: 6, bottom: 10, right: 6)
         column.translatesAutoresizingMaskIntoConstraints = false
+        railColumn = column
         rail.addSubview(column)
 
         // The agent pane, then the bar and rail over it, then the palette's veil and the palette on top. The other
@@ -1209,6 +1352,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             guard let self, let sim = note.object as? Simulator else { return }
             self.devicePaneIfBuilt?.audioChanged(sim)
             if sim === self.selected { self.refreshMute() }
+            self.refreshTileBadges()
+            self.reloadSidebar()
         }
         NotificationCenter.default.addObserver(forName: Simulator.packageRead, object: nil, queue: .main) { [weak self] note in
             guard let self, (note.object as AnyObject?) === self.selected else { return }
@@ -1219,6 +1364,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         NotificationCenter.default.addObserver(forName: Activity.requestsArrived, object: nil, queue: .main) { [weak self] note in
             guard let self, let sim = self.selected, (note.object as AnyObject?) === sim.activity else { return }
             if self.currentUnreachable(for: sim) != self.unreachable { self.refreshOverrides() }
+        }
+        host.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: host, queue: .main) { [weak self] _ in
+            self?.updateRailExpansion(animated: false)
+            self?.fitRightSlot()
         }
         mount(agentHost, as: .agent, width: Self.agentWidth)
         NSLayoutConstraint.activate([
@@ -1241,6 +1391,67 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             column.leadingAnchor.constraint(equalTo: rail.leadingAnchor),
             column.trailingAnchor.constraint(equalTo: rail.trailingAnchor),
         ])
+        updateRailExpansion(animated: false)
+    }
+
+    @objc func toggleRailExpanded(_ sender: Any?) {
+        let next = !railExpanded
+        UserDefaults.standard.set(next, forKey: Self.railExpandedKey)
+        setRailExpanded(next, animated: true)
+    }
+
+    private func desiredRailExpanded() -> Bool {
+        if let saved = UserDefaults.standard.object(forKey: Self.railExpandedKey) as? Bool { return saved }
+        guard let host = paneHost, host.bounds.width > 0 else { return false }
+        return host.bounds.width >= Self.railAutoExpandWidth
+    }
+
+    private func updateRailExpansion(animated: Bool) {
+        let want = desiredRailExpanded()
+        guard want != railExpanded else { return }
+        setRailExpanded(want, animated: animated)
+    }
+
+    func setRailExpanded(_ expanded: Bool, animated: Bool) {
+        railExpanded = expanded
+        let width: CGFloat = expanded ? 136 : 32
+        let dividerWidth: CGFloat = expanded ? 124 : 26
+        NSLayoutConstraint.deactivate(expanded ? railDotCompactConstraints : railDotExpandedConstraints)
+        NSLayoutConstraint.activate(expanded ? railDotExpandedConstraints : railDotCompactConstraints)
+        NSLayoutConstraint.deactivate(expanded ? railBadgeCompactConstraints : railBadgeExpandedConstraints)
+        NSLayoutConstraint.activate(expanded ? railBadgeExpandedConstraints : railBadgeCompactConstraints)
+        for id in railOrder {
+            guard let b = railButtons[id] else { continue }
+            b.leadingAligned = expanded
+            b.title = expanded ? (railLabels[id] ?? "") : ""
+        }
+        if let toggle = railToggleButton {
+            toggle.leadingAligned = expanded
+            toggle.image = NSImage(systemSymbolName: expanded ? "chevron.right.2" : "chevron.left.2",
+                                   accessibilityDescription: expanded ? "Collapse toolbar" : "Expand toolbar")?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .semibold))
+            toggle.title = expanded ? "Collapse" : ""
+            toggle.toolTip = expanded ? "Collapse toolbar to icons only" : "Expand toolbar to show labels"
+            toggle.setAccessibilityLabel(toggle.toolTip ?? "Toggle toolbar width")
+        }
+        for lbl in railSectionLabels {
+            lbl.alignment = expanded ? .left : .center
+            lbl.font = .systemFont(ofSize: expanded ? 9 : 8, weight: .bold)
+        }
+        railColumn?.alignment = expanded ? .leading : .centerX
+        railColumn?.edgeInsets = expanded ? NSEdgeInsets(top: 10, left: 6, bottom: 10, right: 6)
+                                          : NSEdgeInsets(top: 10, left: 6, bottom: 10, right: 6)
+        let apply = {
+            for c in self.railButtonWidths { c.constant = width }
+            for c in self.railDividerWidths { c.constant = dividerWidth }
+            self.syncRightSlotLayout()
+            self.paneHost?.layoutSubtreeIfNeeded()
+        }
+        if animated && !Design.reduceMotion {
+            Design.animate(Design.snap, apply)
+        } else {
+            apply()
+        }
     }
 
     private func refreshOverrides() {
@@ -1899,6 +2110,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             setting("unmute", "Unmute", "speaker.wave.2", "audio on", keywords: "sound audio volume")
             setting("dark", "Dark appearance", "moon", "appearance dark", keywords: "dark mode night theme")
             setting("light", "Light appearance", "sun.max", "appearance light", keywords: "light mode day theme")
+            setting("skin.off", "Skin: None (off)", "iphone", "skin off", keywords: "frame bezel device skin remove clear")
+            for s in LaunchSettings.cachedSkins {
+                setting("skin.\(s.name)", "Skin: \(s.label)", "iphone.gen3", "skin \(s.name)", keywords: "frame bezel device skin \(s.name) \(s.device ?? "")")
+            }
             for (d, _) in [("phone", 0), ("foldable", 0), ("pixel-10-pro-fold", 0), ("watch", 0), ("tablet", 0), ("desktop", 0), ("tv", 0)] {
                 setting("device." + d, "Switch to \(Self.title(d))", "iphone.gen3", "device \(d)", keywords: "device size form factor")
                 add("beside." + d, "Open beside as \(Self.title(d))", "Device", "rectangle.split.2x1", keywords: "another second") { [weak self] in
@@ -1944,6 +2159,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         // Layout and panes.
         add("layout.one", "Show one device", "View", "iphone") { [weak self] in self?.setSideBySide(false) }
         add("layout.all", "Show every device side by side", "View", "rectangle.split.2x1", "⌘\\") { [weak self] in self?.showAll(nil) }
+        add("view.rail", railExpanded ? "Collapse canvas toolbar to icons" : "Expand canvas toolbar to show labels", "View", railExpanded ? "chevron.right.2" : "chevron.left.2",
+            keywords: "rail toolbar labels sidebar right") { [weak self] in self?.toggleRailExpanded(nil) }
         add("compare", comparing ? "Stop comparing" : "Compare the devices", "View", "square.on.square.dashed", "⇧⌘D") { [weak self] in self?.toggleCompare(nil) }
         add("mirror", mirror ? "Stop mirroring input" : "Mirror input to every device", "View", "dot.radiowaves.left.and.right", "⇧⌘M") { [weak self] in self?.toggleMirror(nil) }
         add("pane.device", showingDevice ? "Hide device controls" : "Show device controls", "Panes", "slider.horizontal.3") { [weak self] in self?.toggleDevicePane(nil) }
@@ -2205,23 +2422,19 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     /// The width a pane gets: the one it likes, or what the window has beside the rail when that is less. A pane
     /// never asks the window to grow.
     private func fitted(_ width: CGFloat, in host: NSView) -> CGFloat {
-        min(width, max(200, host.bounds.width - 68 - Design.margin))
+        min(width, max(200, host.bounds.width - railReservedWidth - Design.margin))
     }
 
     private func layoutRightSlot() {
         guard let host = paneHost else { return }
-        if !host.postsFrameChangedNotifications {
-            // The window (or the library) resized: the pane that is open fits the new room.
-            host.postsFrameChangedNotifications = true
-            NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: host, queue: .main) { [weak self] _ in self?.fitRightSlot() }
-        }
+        let reserved = railReservedWidth
         let panes = slot
         for (p, view, _, _) in panes where p == rightPane { view.isHidden = false }
         let width = panes.first { $0.0 == rightPane }.map { fitted($0.3, in: host) } ?? 0
         if let pane = rightPane { paneWidths[pane]?.constant = width }
         Design.animate(Design.move, {
-            for (p, _, leading, _) in panes { leading.animator().constant = p == self.rightPane ? -(width + 68) : 20 }
-            self.gridTrailing.animator().constant = width > 0 ? -(width + 80) : -68
+            for (p, _, leading, _) in panes { leading.animator().constant = p == self.rightPane ? -(width + reserved) : 20 }
+            self.gridTrailing.animator().constant = width > 0 ? -(width + reserved + Design.margin) : -reserved
             host.layoutSubtreeIfNeeded()
         }, done: {
             for (p, view, _, w) in self.slot where p != self.rightPane {
@@ -2232,13 +2445,26 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         updateChrome()
     }
 
+    private func syncRightSlotLayout() {
+        guard let host = paneHost else { return }
+        let reserved = railReservedWidth
+        if let pane = rightPane, let (_, _, leading, w) = slot.first(where: { $0.0 == pane }) {
+            let width = fitted(w, in: host)
+            paneWidths[pane]?.constant = width
+            leading.constant = -(width + reserved)
+            gridTrailing.constant = -(width + reserved + Design.margin)
+        } else {
+            gridTrailing.constant = -reserved
+        }
+    }
+
     private func fitRightSlot() {
         guard let pane = rightPane, let host = paneHost, let (_, _, leading, w) = slot.first(where: { $0.0 == pane }) else { return }
+        let reserved = railReservedWidth
         let width = fitted(w, in: host)
-        guard paneWidths[pane]?.constant != width else { return }
         paneWidths[pane]?.constant = width
-        leading.constant = -(width + 68)
-        gridTrailing.constant = -(width + 80)
+        leading.constant = -(width + reserved)
+        gridTrailing.constant = -(width + reserved + Design.margin)
     }
 
     @objc func toggleBottomDock(_ sender: Any?) {
@@ -2374,13 +2600,57 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         if let sim = sender.representedObject as? Simulator { select(sim) }
     }
 
+    /// Applies a stored skin (or removes the skin when nil/empty) to the given simulators.
+    func applySkin(_ skin: String?, to sims: [Simulator]) {
+        let name = skin?.trimmingCharacters(in: .whitespaces)
+        let off = name == nil || name!.isEmpty || name == "off"
+        let cmd = off ? "skin off" : "skin \(name!)"
+        let done = off ? "Removed skin" : "Skin: \(name!)"
+        run(cmd, done, on: sims)
+    }
+
+    @objc private func pickSkin(_ sender: NSMenuItem) {
+        applySkin(sender.representedObject as? String, to: targets)
+    }
+
+    @objc private func addSkinFromMenu(_ sender: Any?) {
+        LaunchSettings.chooseAndAddSkin(for: window) { [weak self] name in
+            guard let self, let name else { return }
+            self.applySkin(name, to: self.targets)
+        }
+    }
+
     @objc private func showDeviceMenu(_ sender: NSButton) {
+        if LaunchSettings.cachedSkins.isEmpty { LaunchSettings.loadSkins() }
         let menu = NSMenu()
         for d in Self.devices {
             let m = menu.addItem(withTitle: Self.title(d), action: #selector(device(_:)), keyEquivalent: "")
             m.target = self
             m.representedObject = d
         }
+        menu.addItem(.separator())
+        let skinItem = NSMenuItem(title: "Skin", action: nil, keyEquivalent: "")
+        let skinMenu = NSMenu()
+        let currentSkin = live?.activeSkin
+        let none = skinMenu.addItem(withTitle: "None", action: #selector(pickSkin(_:)), keyEquivalent: "")
+        none.target = self
+        none.representedObject = nil
+        none.state = currentSkin == nil ? .on : .off
+        let skins = LaunchSettings.cachedSkins
+        if !skins.isEmpty {
+            skinMenu.addItem(.separator())
+            for s in skins {
+                let m = skinMenu.addItem(withTitle: s.label, action: #selector(pickSkin(_:)), keyEquivalent: "")
+                m.target = self
+                m.representedObject = s.name
+                m.state = currentSkin == s.name ? .on : .off
+            }
+        }
+        skinMenu.addItem(.separator())
+        let addSkin = skinMenu.addItem(withTitle: "Add Skin…", action: #selector(addSkinFromMenu(_:)), keyEquivalent: "")
+        addSkin.target = self
+        skinItem.submenu = skinMenu
+        menu.addItem(skinItem)
         menu.addItem(.separator())
         let again = NSMenuItem(title: "Open Beside As", action: nil, keyEquivalent: "")
         again.submenu = NSMenu()
@@ -2601,7 +2871,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             return sessions.pullCell(pull)
         case .simulator(let sim):
             let kind = sim.options.firstIndex(of: "--device").flatMap { i in i + 1 < sim.options.count ? Self.title(sim.options[i + 1]) : nil } ?? "Phone"
-            let detail: String
+            var detail: String
             let symbol: String
             switch sim.state {
             case .starting: detail = "\(kind) · Starting…"; symbol = "circle.dotted"
@@ -2612,6 +2882,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 symbol = "play.circle.fill"
             case .ended(let code): detail = code == 0 ? "\(kind) · Quit" : "\(kind) · Ended (exit \(code))"; symbol = "stop.circle"
             }
+            if sim.audio == .mute || sim.audio == .off { detail += sim.audio == .off ? " · Audio off" : " · Muted" }
             let title = sim.effectiveLabel
             let rowView = cell(symbol: symbol, tint: sim.state == .running ? .systemGreen : .secondaryLabelColor, title: title, detail: detail)
             rowView.toolTip = (sim.apk.path as NSString).abbreviatingWithTildeInPath
@@ -3375,6 +3646,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         agentPanel?.refresh()
         reloadReview()
         updateAgentHud()
+        refreshTileBadges()
         updateChrome()
     }
 

@@ -1611,14 +1611,17 @@ final class SessionsController {
         let p = presentation(for: s)
         let job = buildQueue.job(for: s)
         let jobKey = job.map { "\($0.id)|\($0.state == .queued)|\($0.isActive)|\($0.lastLine ?? "")|\($0.failure ?? "")" } ?? "-"
-        let sim = s.simulator.map { $0.state == .running ? "run" : "on" } ?? "off"
+        let liveSim = simulator(for: s) ?? s.simulator
+        let sim = liveSim.map { ($0.state == .running ? "run" : "on") + ($0.audio?.rawValue ?? "") } ?? "off"
+        let taken = workbench?.review.isTaken(s) == true ? "t" : ""
+        let driving = facts(for: s).calls ? "d" : ""
         let agentKey = p.agent.map {
             "\($0.source.rawValue)|\($0.status.rawValue)|\($0.rawStatus ?? "")|\($0.running)|\($0.archived)|\($0.settled)|\($0.title ?? "")|\($0.summary ?? "")|\($0.model ?? "")"
         } ?? "-"
         let prKey = "\(p.prNumber ?? 0)|\(p.prBadge ?? "")|\(p.prTitle ?? "")|\(p.prAdditions ?? -1)|\(p.prDeletions ?? -1)"
         let shortcut = shortcutIndex(for: s).map(String.init) ?? ""
         return [
-            p.branchLabel, p.metadataKey, prKey, sim, agentKey, "\(p.extraActiveAgents)", "\(s.ahead)",
+            p.branchLabel, p.metadataKey, prKey, sim, taken, driving, agentKey, "\(p.extraActiveAgents)", "\(s.ahead)",
             jobKey, evidence.badgeKey(for: s), workspace(of: s)?.defaultRecipeName ?? "",
             p.isSelected ? "sel" : "", p.showMeta ? "meta" : "", shortcut
         ].joined(separator: "\u{1f}")
@@ -1876,14 +1879,18 @@ final class SessionsController {
 
     func cell(for s: Session) -> NSView {
         let p = presentation(for: s)
-        let sim = s.simulator
+        let sim = simulator(for: s) ?? s.simulator
         let running = sim?.state == .running
+        let isTaken = workbench?.review.isTaken(s) ?? false
+        let isDriving = facts(for: s).calls
+        let hasAgent = isTaken || isDriving || s.displayAgent != nil
 
-        // Simulator status indicator (green = simulator running; agent status is separated into its own labeled box).
+        // Simulator status indicator (green = running, purple = agent driving, amber = taken over).
         let simDot = NSImageView(image: NSImage(systemSymbolName: sim == nil ? "circle" : (running ? "circle.fill" : "circle.dotted"), accessibilityDescription: running ? "Simulator running" : "Simulator stopped") ?? NSImage())
-        simDot.contentTintColor = running ? Design.accent : .tertiaryLabelColor
+        simDot.contentTintColor = !running ? .tertiaryLabelColor : (isTaken ? Design.warning : (isDriving ? Design.agent : Design.accent))
         simDot.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 8.5, weight: .regular)
-        simDot.toolTip = running ? "Simulator running" : (sim != nil ? "Simulator starting" : "Click to launch simulator")
+        simDot.toolTip = !running ? (sim != nil ? "Simulator starting" : "Click to launch simulator")
+                       : (isTaken ? "Simulator running — You have control (agent paused)" : (isDriving ? "Simulator running — Agent is driving" : "Simulator running"))
         simDot.setContentHuggingPriority(.required, for: .horizontal)
         simDot.setContentCompressionResistancePriority(.required, for: .horizontal)
         simDot.widthAnchor.constraint(equalToConstant: 10).isActive = true
@@ -1956,6 +1963,25 @@ final class SessionsController {
                 headerViews.append(v)
             } else {
                 overlayButtons.append(v)
+            }
+        }
+        if let sim, sim.isAlive {
+            if sim.audio == .on || sim.audio == .mute {
+                let muted = sim.audio == .mute
+                let mute = ClosureButton(symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                         tip: muted ? "Unmute simulator audio" : "Mute simulator audio") { [weak self] in
+                    self?.workbench?.toggleAudioMute(for: sim)
+                }
+                mute.contentTintColor = muted ? Design.warning : .secondaryLabelColor
+                overlayButtons.append(mute)
+            }
+            if hasAgent {
+                let take = ClosureButton(symbol: isTaken ? "play.fill" : "hand.raised.fill",
+                                         tip: isTaken ? "Hand Back: let the agent act on this simulator again" : "Take Over: pause this session's agent") { [weak self] in
+                    self?.workbench?.review.toggleTakeOver(for: s)
+                }
+                take.contentTintColor = isTaken ? Design.warning : (isDriving ? Design.agent : .secondaryLabelColor)
+                overlayButtons.append(take)
             }
         }
         let remove = ClosureButton(symbol: "xmark", tip: "Remove from the sidebar (the + menu brings it back)") { [weak self] in self?.remove(s) }

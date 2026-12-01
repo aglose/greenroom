@@ -201,8 +201,28 @@ enum LaunchSettings {
 
     // MARK: Skins
 
+    /// Posted on the main thread whenever the list of stored skins changes.
+    static let skinsChanged = Notification.Name("GreenroomSkinsChanged")
     /// The skins listed last (empty until `loadSkins` has run once).
     private(set) static var cachedSkins: [Skin] = []
+
+    /// Parameters for creating and saving a new device skin from a frame image.
+    struct SkinSpec {
+        var name: String
+        var frame: URL
+        var screen: String?          // "X,Y,W,H" or "auto"
+        var cornerRadius: Int?
+        var device: String?          // NAME or WxH@D
+        var kind: String?            // phone | tablet | watch | foldable | desktop | tv
+        var title: String?
+        var cutout: String?          // hole:X,Y,R
+        var mask: URL?
+        var frameLand: URL?
+    }
+
+    static func isSkinName(_ name: String) -> Bool {
+        name.range(of: "^[a-z0-9][a-z0-9-]{0,63}$", options: .regularExpression) != nil
+    }
 
     /// Lists the engine's stored skins (its built-in ones and any added to Greenroom's engine state), off the main
     /// thread; `done` gets them on the main thread.
@@ -211,10 +231,83 @@ enum LaunchSettings {
             let (status, out) = runSkin(["list", "--json"])
             let skins = status == 0 ? ((try? JSONDecoder().decode([Skin].self, from: Data(out.utf8))) ?? []) : []
             DispatchQueue.main.async {
-                if status == 0 { cachedSkins = skins }
+                if status == 0 {
+                    let changed = cachedSkins != skins
+                    cachedSkins = skins
+                    if changed { NotificationCenter.default.post(name: skinsChanged, object: nil) }
+                }
                 done?(status == 0 ? skins : cachedSkins)
             }
         }
+    }
+
+    /// Synchronously reloads the stored skins list (never on the main thread).
+    static func loadSkinsSync() -> [Skin] {
+        precondition(!Thread.isMainThread)
+        let (status, out) = runSkin(["list", "--json"])
+        let skins = status == 0 ? ((try? JSONDecoder().decode([Skin].self, from: Data(out.utf8))) ?? []) : []
+        return DispatchQueue.main.sync {
+            if status == 0 {
+                let changed = cachedSkins != skins
+                cachedSkins = skins
+                if changed { NotificationCenter.default.post(name: skinsChanged, object: nil) }
+                return skins
+            }
+            return cachedSkins
+        }
+    }
+
+    /// Creates and saves a skin from a local frame PNG and geometry (never on the main thread). Returns nil on success
+    /// or the engine's error message.
+    static func saveSkinSync(_ spec: SkinSpec) -> String? {
+        precondition(!Thread.isMainThread)
+        guard isSkinName(spec.name) else { return "skin name must be 1 to 64 of a-z, 0-9 and - (not starting with -)" }
+        guard FileManager.default.fileExists(atPath: spec.frame.path) else { return "frame image not found: \(spec.frame.path)" }
+        var args = ["add", spec.name, "--frame", spec.frame.path]
+        if let screen = spec.screen, !screen.isEmpty { args += ["--screen", screen] }
+        if let r = spec.cornerRadius { args += ["--corner-radius", "\(r)"] }
+        if let d = spec.device, !d.isEmpty { args += ["--device", d] }
+        if let k = spec.kind, !k.isEmpty { args += ["--kind", k] }
+        if let t = spec.title, !t.isEmpty { args += ["--title", t] }
+        if let c = spec.cutout, !c.isEmpty { args += ["--cutout", c] }
+        if let m = spec.mask {
+            guard FileManager.default.fileExists(atPath: m.path) else { return "mask image not found: \(m.path)" }
+            args += ["--mask", m.path]
+        }
+        if let fl = spec.frameLand {
+            guard FileManager.default.fileExists(atPath: fl.path) else { return "landscape frame image not found: \(fl.path)" }
+            args += ["--frame-land", fl.path]
+        }
+        args.append("--force")
+        let (status, out) = runSkin(args)
+        if status == 0 { _ = loadSkinsSync(); return nil }
+        return trimSkinError(out)
+    }
+
+    /// Adds a skin from a local folder (skin.json and images) or zip (never on the main thread). Returns nil on success
+    /// or the engine's error message.
+    static func addSkinSync(from url: URL) -> String? {
+        precondition(!Thread.isMainThread)
+        guard url.isFileURL, FileManager.default.fileExists(atPath: url.path) else {
+            return "skin source must be an existing local folder or zip file: \(url.path)"
+        }
+        let (status, out) = runSkin(["add", "--from", url.path, "--force"])
+        if status == 0 { _ = loadSkinsSync(); return nil }
+        return trimSkinError(out)
+    }
+
+    /// Removes a stored skin by name (never on the main thread). Returns nil on success or the engine's error message.
+    static func removeSkinSync(name: String) -> String? {
+        precondition(!Thread.isMainThread)
+        guard isSkinName(name) else { return "skin name must be 1 to 64 of a-z, 0-9 and - (not starting with -)" }
+        let (status, out) = runSkin(["remove", name])
+        if status == 0 { _ = loadSkinsSync(); return nil }
+        return trimSkinError(out)
+    }
+
+    private static func trimSkinError(_ out: String) -> String {
+        let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "the engine could not save the skin" : trimmed.split(whereSeparator: \.isNewline).suffix(3).joined(separator: "\n")
     }
 
     /// Adds a skin from a folder (skin.json and its images) or a zip of one, replacing one of the same name. `done`
