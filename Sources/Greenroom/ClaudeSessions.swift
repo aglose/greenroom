@@ -160,8 +160,8 @@ enum ClaudeReader {
     /// Transcripts not touched for this long are not opened at all.
     static let window: TimeInterval = 30 * 86_400
 
-    private static func cached(_ file: URL, _ cache: Cache?, seen: inout Set<String>, make: (URL) -> Record?) -> Record? {
-        let v = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+    private static func cached(_ file: URL, _ cache: Cache?, seen: inout Set<String>, values: URLResourceValues? = nil, make: (URL) -> Record?) -> Record? {
+        let v = values ?? (try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]))
         seen.insert(file.path)
         if let hit = cache?.get(file.path, v?.contentModificationDate, v?.fileSize) { return hit.record }
         let r = make(file)
@@ -197,9 +197,11 @@ enum ClaudeReader {
         for folder in folders {
             for file in files(in: folder, ext: "jsonl", depth: 1) {
                 result.seen += 1
-                // Old transcripts are not opened: their modified time says they are out of the window.
-                if let m = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, Date().timeIntervalSince(m) > window { continue }
-                guard let r = cached(file, cache, seen: &seenPaths, make: { f in
+                // Old transcripts are not opened: their modified time says they are out of the window. (The file is
+                // asked once for its time and its size, which the cache then goes by.)
+                let v = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                if let m = v?.contentModificationDate, Date().timeIntervalSince(m) > window { continue }
+                guard let r = cached(file, cache, seen: &seenPaths, values: v, make: { f in
                     Record(transcript: f).map { var r = $0; r.ids.insert(f.deletingPathExtension().lastPathComponent); return r }
                 }) else { continue }
                 result.parsed += 1
@@ -211,20 +213,36 @@ enum ClaudeReader {
     }
 
     /// Records that share an id (the CLI's session id, the desktop app's) are one session.
-    private static func join(_ records: [Record]) -> [AgentSession] {
-        var groups: [Record] = []
+    private static func join(_ records: [Record]) -> [AgentSession] { sessions(of: group(records)) }
+
+    /// The records gathered into groups that share no id, in the order each group's first record came. A record joins
+    /// the earliest group it shares an id with; the later groups it also touches (it bridged them) are folded into
+    /// that one, in their order. Each id names the group that holds it, so a record costs its own ids and not a look
+    /// at every group: with a thousand transcripts, and a read at every write Claude Code makes, looking at every
+    /// group was a second of processor time a read (ClaudeScaleCheck holds this to a straight line).
+    static func group(_ records: [Record]) -> [Record] {
+        var groups: [Record?] = []      // a folded group leaves nil, so the others keep their place
+        var holder: [String: Int] = [:] // id -> the index of the group that holds it
         for r in records {
-            if let i = groups.firstIndex(where: { !$0.ids.isDisjoint(with: r.ids) }) {
-                groups[i] = merge(groups[i], r)
-                // A record may have bridged two earlier groups.
-                var j = i + 1
-                while j < groups.count {
-                    if !groups[i].ids.isDisjoint(with: groups[j].ids) { groups[i] = merge(groups[i], groups[j]); groups.remove(at: j) } else { j += 1 }
-                }
-            } else {
+            var hits: [Int] = []
+            for id in r.ids { if let g = holder[id], !hits.contains(g) { hits.append(g) } }
+            guard let first = hits.min() else {
+                for id in r.ids { holder[id] = groups.count }
                 groups.append(r)
+                continue
             }
+            var merged = merge(groups[first]!, r)
+            for g in hits.sorted() where g != first {
+                merged = merge(merged, groups[g]!)
+                groups[g] = nil
+            }
+            if hits.count > 1 { for id in merged.ids { holder[id] = first } } else { for id in r.ids { holder[id] = first } }
+            groups[first] = merged
         }
+        return groups.compactMap { $0 }
+    }
+
+    static func sessions(of groups: [Record]) -> [AgentSession] {
         var resolved: [String: URL] = [:]   // many sessions share a folder: each is resolved once
         func res(_ p: String) -> URL { if let u = resolved[p] { return u }; let u = resolve(p); resolved[p] = u; return u }
         return groups.compactMap { g in
@@ -241,7 +259,7 @@ enum ClaudeReader {
 
     /// The first record's fields win where it has them (the desktop app's title over a transcript's, say); the
     /// order the sources are read in is the order of trust.
-    private static func merge(_ a: Record, _ b: Record) -> Record {
+    static func merge(_ a: Record, _ b: Record) -> Record {
         var r = a
         r.ids.formUnion(b.ids)
         // The desktop app's own title is what the person sees there.
@@ -264,17 +282,25 @@ enum ClaudeReader {
 
     // MARK: Files
 
+    /// The files with this extension under `dir`, `depth` folders down, in the order of their paths. Each path is
+    /// made once, as a string of this language: asking the URL again at every comparison compared Foundation's
+    /// strings, a character at a time.
     private static func files(in dir: URL, ext: String, depth: Int) -> [URL] {
-        guard depth > 0, let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { return [] }
-        var out: [URL] = []
-        for item in items {
-            if (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                out += files(in: item, ext: ext, depth: depth - 1)
-            } else if item.pathExtension == ext {
-                out.append(item)
+        var found: [(path: String, url: URL)] = []
+        func look(_ dir: URL, _ depth: Int) {
+            guard depth > 0, let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+            for item in items {
+                if (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
+                    look(item, depth - 1)
+                } else if item.pathExtension == ext {
+                    var path = item.path
+                    path.makeContiguousUTF8()
+                    found.append((path, item))
+                }
             }
         }
-        return out.sorted { $0.path < $1.path }
+        look(dir, depth)
+        return found.sorted { $0.path < $1.path }.map(\.url)
     }
 
     /// A whole small file as a JSON object, or nil (unreadable, empty, truncated, not an object, or very large).
