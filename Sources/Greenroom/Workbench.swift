@@ -3152,6 +3152,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         grid.view(for: sim)?.flashTouch(deviceX: x, deviceY: y)
     }
 
+    /// Whether the person can see this simulator now: the devices have the stage and it is one of them.
+    func isOnStage(_ sim: Simulator) -> Bool { !showingAPK && !showingConnect && grid.view(for: sim) != nil }
+
     @objc func showAgent(_ sender: Any?) {
         guard agentPanel != nil else { return }
         show(showingAgent ? nil : .agent, closing: .agent)

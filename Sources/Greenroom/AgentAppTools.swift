@@ -59,6 +59,7 @@ extension AgentTools {
         case "tests": return args["test_apk"] == nil && args["stop"] == nil
         case "clipboard": return args["text"] == nil
         case "background": return args["run_job"] == nil
+        case "highlight": return highlightReads(args)
         default: return false
         }
     }

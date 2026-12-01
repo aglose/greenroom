@@ -72,6 +72,8 @@ final class Simulator {
     private(set) var asksToMoveSharedData = false
     /// Every input a person makes on this simulator, as it is sent ("Sign In Once" records it).
     var onPerform: ((SimulatorInput) -> Void)?
+    /// What an agent is pointing out on this screen for the person (main thread only); nil until one first does.
+    var highlights: Highlights?
     var onSize: ((CGSize) -> Void)?
 
     private let process = Process()

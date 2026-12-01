@@ -143,7 +143,8 @@ final class AgentTools {
         + "launch an APK, then tap/type/key/swipe: each action answers with the nodes that changed (+ added, - removed, "
         + "~ changed; refs like e3 stay the same while a node is on screen), or on another screen its main nodes "
         + "(changes none, summary or full answers less or more), so call screen or screenshot only when you "
-        + "need all of it. check verifies texts in one call; sequence runs steps that must follow each other at once. In a worktree: spec says what you set out to do, check with "
+        + "need all of it. check verifies texts in one call; sequence runs steps that must follow each other at once; highlight points a node out "
+        + "to the person, or lays out steps for them to repeat what you verified. In a worktree: spec says what you set out to do, check with "
         + "criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block "
         + "that begins \"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
         + "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed "
@@ -217,7 +218,7 @@ final class AgentTools {
 
     /// The tools that act on a simulator and so are recorded (launch is noted when it has made one).
     static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
-                                       "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "sequence"]
+                                       "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "sequence", "highlight"]
 
     /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
     static func drives(_ name: String, _ args: [String: Any]) -> Bool { driving.contains(name) && !(name == "screenshot" && args["screen"] != nil) }
@@ -337,6 +338,7 @@ final class AgentTools {
                  "timeout_s": ["type": "integer", "description": "10-300 s (default 120); the script is stopped after it"]], required: ["name"])),
         proposeTool,
         sequenceTool,
+        highlightTool,
         ("logs", "The app's log lines since the last call (android.util.Log and the engine's own).",
          schema(["filter": ["type": "string", "description": "keep lines containing this"], "lines": int])),
     ]
@@ -448,6 +450,7 @@ final class AgentTools {
         case "run_script": return text(try runScript(args).answer)
         case "propose_script": return text(try proposeScript(args, connection))
         case "sequence": return try sequence(args, connection)
+        case "highlight": return text(try highlight(args, connection))
         case "compare": return try compare(args)
         default:
             guard let extra = try reviewCall(name, args, connection) ?? debugCall(name, args, connection) ?? appCall(name, args, connection) else { throw Failure(message: "unknown tool \(name)") }
