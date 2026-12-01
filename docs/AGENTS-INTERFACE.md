@@ -291,7 +291,7 @@ The answers are built to be cheap to read:
 
 | Tool | |
 | --- | --- |
-| `app` | the version, the engine's, the state folder, what the person sees on the stage (the devices, waiting for an agent, the Connect screen, the APK screen), and every app setting with its value. `setting` and `value` change `sessions_warm`, `complete_on_merge`, `jobs_at_once`, `evidence_cap_gb`, `build_timeout_minutes`, `reopen_last`, `app_icon`, `update_checks`. `crash_reports`, `usage_reports`, `claude_sessions`, `t3_sessions`, `watch_ci` and `agents_paused` are answered and never set |
+| `app` | the version, the engine's, the state folder, what the person sees on the stage (the devices, waiting for an agent, the Connect screen, the APK screen), and every app setting with its value. `setting` and `value` change `sessions_warm`, `complete_on_merge`, `jobs_at_once`, `evidence_cap_gb`, `build_timeout_minutes`, `reopen_last`, `app_icon`, `update_checks`. `crash_reports`, `usage_reports`, `claude_sessions`, `t3_sessions`, `watch_ci`, `post_verdict` and `agents_paused` are answered and never set |
 | `workspace` | a repository's settings (default: the connection's; `repo` names another by folder name or path, so an agent outside every worktree can use it). Settable: `base_ref`, `module`, `variant`, `default_recipe`, `auto`, `walk_with_data`, `quick_walk`, `keep_main`, `unsigned_baseline`, `skip_local_apk_scan`, `disable_local_builds`, `ci_workflow`, `ci_artifact`, `ci_apk`. The skin, options and default launch profile are `launch_settings`. `base_ref` is followed by a note when there is no such branch here, or when the remote's default branch is another |
 | `sessions` | every repository with its sessions (branch, title, build and whether it is stale, simulator, pull request, the walk of its newest build, and where the sidebar files it when that is not Quiet: `ready for review: 5 of 5 checks passed`, `needs you: Codex is waiting for you`, `working: …`), its main build and the pull requests Greenroom holds |
 | `session_action` | by `session` (a branch, title or worktree path; default the connection's): `open`, `close`, `build` (queued, not waited for), `cancel_build`, `walk`, `stop_walk`, `show`, `hide`; and `add_repository` with `path` |
@@ -427,12 +427,31 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
   it in the session panel, beside the simulator. Calling it again replaces it: a criterion whose words did not
   change keeps its tick, so a spec can be refined mid-task. With no arguments it answers the spec as it stands,
   each criterion `[ ]`, `[passed]` or `[FAILED]` (and "on an older build" when the build has changed since).
+  A criterion that was checked and is then left out is not gone unseen: the person is shown it as taken out, with
+  how it stood, and if its words come back it stands as it stood.
+- **`spec` with `file`** reads the spec from a Markdown file of the worktree (`specs/HS-12.md`) in place of
+  `title`, `text` and `criteria`: the spec the people who own the task wrote or accepted, in the repository
+  beside the code. The first heading is the title, what stands before the first section the text, a line such as
+  `Ticket: https://...` (or `Link:`, `Issue:`, `Jira:`, also in front matter) the link, and the criteria are the
+  list under a heading that says "criteria" (or "acceptance", "done when", "definition of done"; a line that is
+  only bold counts as a heading, as tickets pasted from a tracker have them). With no such heading, a list of
+  boxes to tick (`- [ ]`) is the criteria. A file outside the worktree is refused. The answer and the panel say
+  the file and whether it is `committed`, `with uncommitted changes` or `not committed yet`. The file is read
+  again when it has changed: before `check` ticks a criterion, before `review` asks, and when `spec` is asked
+  about. While the file is there, `title`, `text` and `criteria` are refused for that session (`link` is not):
+  the criteria are changed in the file, where the person sees the diff. A spec holds 40 criteria; a file that
+  names more gives the first 40 and says so.
 - **`check`** takes `criterion`: the criterion's number (1 is the first; `"2,3"` for several) or its words. A
   `PASS` ticks it and a `FAIL` marks it failed with what was wrong, at that second of the session's recording, so
   the person can play the moment. A criterion the spec does not have adds a line to the answer and fails nothing.
   For what texts cannot show, `check` with `criterion`, `passed` and `note` (and no `visible` or `absent`) records
   the agent's own judgement: its answer reads `PASS | Activity | the agent's word: ...`, and the person is shown
   it as the agent's word.
+  Who ticked is kept too. An agent is told from another by its process, which is what Greenroom can see: a
+  second session or another harness is another agent, subagents of one harness are one. A criterion ticked by an
+  agent that neither built the session's app (`build`) nor declared its spec, while one that did still runs, is
+  shown as checked "by a second agent". So a verifier that is to count as one runs as a session of its own and
+  only launches, drives and checks.
 - **`review`** (`summary`, `timeout_s` 10 to 1800, default 200) says the agent is done. The session is filed as
   Ready for review at once, whatever else is true of it, and the call waits. It answers `approved`, or
   `changes requested:` followed by the person's comments, one a line; a pinned comment adds
@@ -459,6 +478,16 @@ What the person writes reaches the agent by the first of these, once:
 
 An agent with no hooks and no `review` call still hears, by 3. Approve given while nobody waits is kept and
 delivered the same way. `spec`, `review` and `feedback` work while agents are paused: they act on no simulator.
+
+**On the pull request.** What was checked can be said where the rest of the team reads it: the session panel's
+**Post What Was Checked** adds a comment to the session's pull request, as the person's GitHub account (`gh pr
+comment`), for the commit the session is at. It holds the spec's title and text, its file linked at that commit
+when it is committed, each criterion with how it stands (seen on screen, the agent's word, on an older build),
+which were checked by a second agent, what was taken out of the spec after it was checked, and whether the
+person approved that commit. It never holds what the person told the agent, a recording, a picture or a path of
+the Mac. With Settings > Agents > "Post what was checked to the pull request" on (off unless turned on), Approve
+posts it and Merge posts it first when what stands is more than was posted. The same is never posted twice. No
+tool posts it: an agent cannot write its own verdict on the pull request through Greenroom.
 
 Nothing here approves or merges. Approve, Request Changes and Merge are buttons in the session panel; Merge runs
 `gh pr merge NUMBER --squash|--merge|--rebase --match-head-commit SHA` as the person's own GitHub account, for the
@@ -634,7 +663,8 @@ reason, never the value. The agent's view is unchanged: names only, output maske
   session's agent goes on. `session` has a `device:` line meanwhile, and the session is filed under Needs you so
   the person does not forget it. After **Hand Back** an agent that was refused is told with its next call's answer:
   `--- from Greenroom` / `The person handed the device back: you can act on it again.`
-- Approve its own work or merge: see "Spec, review, and what the person says".
+- Approve its own work, merge, or post what was checked to the pull request: see "Spec, review, and what the
+  person says".
 
 ## Who can reach it
 

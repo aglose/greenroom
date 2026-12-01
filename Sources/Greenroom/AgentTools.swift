@@ -38,6 +38,16 @@ final class AgentTools {
         var asked = false
         /// The worktrees (paths) this connection's calls have named: a call that drives one's simulator is that session's.
         var worktrees: Set<String> = []
+
+        /// The agent behind the connection, as far as Greenroom can tell one from another: its process. Subagents
+        /// of one harness share it; a second session, or another harness, has its own. Nil: an older shim said none.
+        var agent: String? { parent.map(String.init) }
+    }
+
+    /// Whether an agent's process still runs.
+    static func alive(_ agent: String) -> Bool {
+        guard let pid = Int32(agent), pid > 0 else { return false }
+        return kill(pid, 0) == 0 || errno == EPERM
     }
 
     /// The person at the Mac paused the agent: actions are refused until it is lifted. Set on the main thread and

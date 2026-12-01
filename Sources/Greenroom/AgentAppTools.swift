@@ -143,6 +143,7 @@ extension AgentTools {
             AppSetting(key: "claude_sessions", about: "read Claude Code's session titles (the owner's choice)", get: { ClaudeSessions.shared.enabled ? "on" : "off" }, set: nil),
             AppSetting(key: "t3_sessions", about: "read T3 Code's sessions (the owner's choice)", get: { T3Sessions.shared.enabled ? "on" : "off" }, set: nil),
             AppSetting(key: "watch_ci", about: "watch CI for sessions whose commit is pushed, and fetch what it built (the owner's choice)", get: { CIWatch.enabled ? "on" : "off" }, set: nil),
+            AppSetting(key: "post_verdict", about: "post what was checked to the session's pull request when the owner approves or merges (the owner's choice)", get: { PullVerdict.auto ? "on" : "off" }, set: nil),
             AppSetting(key: "agents_paused", about: "agents' actions are refused (the owner's switch in the Agent popover)", get: { self.paused || AgentCheckHooks.pausedByCheck ? "on" : "off" }, set: nil),
         ]
     }

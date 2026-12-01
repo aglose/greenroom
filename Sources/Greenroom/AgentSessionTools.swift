@@ -252,6 +252,8 @@ extension AgentTools {
         var running = job
         if running == nil, why.contains("already building") { running = mainSync { wb.sessions.buildQueue.job(for: s) } }   // join it
         guard let j = running else { throw Failure(message: why.isEmpty ? "the build could not be started" : why) }
+        // The agent that builds the app is the one that works on it: a criterion it ticks is not a second agent's.
+        mainSync { WorkStore.shared.noteAuthor(s.worktree.path, connection.agent) }
         let started = Date()
         let end = started.addingTimeInterval(timeout)
         while true {
