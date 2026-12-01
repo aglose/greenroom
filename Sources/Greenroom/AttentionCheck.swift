@@ -325,6 +325,24 @@ enum AttentionCheck {
             WorkStore.shared.reset()
             expect(!kept.checks.isEmpty && WorkStore.shared.work(path) == kept, "a session's checks and its turn's end are read back from the state folder")
 
+            // Recent: an APK run from a worktree is named by its pull request, or as built here and by its branch, and
+            // one of no repository by its file. Each worktree's is the same file name in the same folders. (Last: the
+            // files are new in the worktrees, and nothing after this reads their rows.)
+            let output = "app/build/outputs/apk/debug/app-debug.apk"
+            let recent = [wt("total-rounding").appendingPathComponent(output), wt("empty-inbox").appendingPathComponent(output), base.appendingPathComponent("loose/riders.apk")]
+            for apk in recent.reversed() {
+                try? fm.createDirectory(at: apk.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? Data("only a file to name".utf8).write(to: apk)
+                Recents.add(apk)
+            }
+            sessions.onChange?()
+            await settle()
+            let named = wb.recentOutline
+            expect(named.count == 3 && named.prefix(2) == ["#42 Round totals | Built here · feat/total-rounding · homesafe · total-rounding · app-debug.apk", "Local · feat/empty-inbox | homesafe · empty-inbox · app-debug.apk"],
+                   "Recent names a worktree's APK by its pull request, or as built here on its branch: \(named.prefix(2))")
+            expect(named.last?.hasPrefix("riders.apk | ") == true && named.last?.hasSuffix("/loose") == true, "... and an APK of no repository by its file and folder: \(named.last ?? "-")")
+            capture(dir.appendingPathComponent("recent.png"))
+
             Notifier.deliver = nil
             if failures == 0 { try? fm.removeItem(at: base) }
             finish()

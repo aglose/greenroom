@@ -160,6 +160,8 @@ if [[ -n "$CHECK" ]]; then
   "$C/MacOS/Greenroom" --unreachable-check | tail -1
   # The body a screen is drawn in: fixed landscape displays keep their corners, a turned phone stays a phone.
   "$C/MacOS/Greenroom" --device-shape-check | tail -1
+  # The sidebar's Recent rows: a pull request first, then built here or fetched and the branch; a redraw reads no file.
+  "$C/MacOS/Greenroom" --recent-labels-check | tail -1
   # Git's turns: a caller's call beside a scan of every worktree, and a timeout that holds with the thread pool full.
   "$C/MacOS/Greenroom" --git-check | tail -1
   # Claude Code's sessions, thousands of them: joining them and reading them again cost in step with their number.

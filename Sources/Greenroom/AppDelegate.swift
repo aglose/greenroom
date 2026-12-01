@@ -592,11 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RecorderCheck.run(workbench: workbench, dir: URL(fileURLWithPath: args[i + 1]), apk: URL(fileURLWithPath: args[i + 2]))
     }
 
-    private func defaults_forgetRecent(_ apk: URL) {
-        var paths = UserDefaults.standard.stringArray(forKey: "recentApks") ?? []
-        paths.removeAll { $0 == apk.path }
-        UserDefaults.standard.set(paths, forKey: "recentApks")
-    }
+    private func defaults_forgetRecent(_ apk: URL) { Recents.forget(apk) }
 
     /// The window as it is on screen. CGWindowListCreateImage is gone from the SDK's headers but still there, and
     /// needs no screen-recording permission for the process's own window.

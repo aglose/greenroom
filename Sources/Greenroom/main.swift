@@ -41,6 +41,8 @@ if arguments.contains("--answers-check") { AnswersCheck.run() }
 if arguments.contains("--unreachable-check") { UnreachableCheck.run() }
 // `Greenroom --device-shape-check`: which body a screen is drawn in, from made-up launches and sizes (DeviceShapeCheck).
 if arguments.contains("--device-shape-check") { DeviceShapeCheck.run() }
+// `Greenroom --recent-labels-check`: what the sidebar's Recent rows say of an APK, from made-up worktrees and builds (RecentLabelsCheck).
+if arguments.contains("--recent-labels-check") { RecentLabelsCheck.run() }
 // `Greenroom --git-check`: git's turns beside a scan of every worktree, and a timeout with the thread pool full (GitCheck).
 if arguments.contains("--git-check") { GitCheck.run() }
 // `Greenroom --claude-scale-check`: joining Claude Code's sessions costs in step with their number (ClaudeScaleCheck).
