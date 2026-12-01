@@ -74,7 +74,27 @@ if let i = arguments.firstIndex(of: "--jobs-check") {
 }
 // `Greenroom --feedback-check`: Report Feedback formatting, URL truncation, and screenshot staging (FeedbackCheck).
 if arguments.contains("--feedback-check") { FeedbackCheck.run() }
+/// A build that is not inside an app bundle (`swift build`'s product) does not run on the person's own state
+/// folder. What gets this far would start the engine there, or open as the app itself: the person's sessions shown,
+/// git run in their repositories, and the agent endpoint of the Greenroom they have open taken from it. That
+/// happened: a stale build was given a check's flag it did not know, and so opened as the app. A check has a state
+/// folder of its own (GREENROOM_STATE with --agent-check, or its DIR), and the app is the bundle.
+func refuseThePersonsStateOutsideABundle() {
+    guard !Bundle.main.bundlePath.hasSuffix(".app"), Engine.shared.stateIsThePersons,
+          ProcessInfo.processInfo.environment["GREENROOM_OWN_STATE"] != "1" else { return }
+    FileHandle.standardError.write(Data("""
+        greenroom: this is a build outside an app bundle, and it would run on your own state folder
+        (\(Engine.shared.state.path)).
+        A check runs as: GREENROOM_STATE=<empty folder> GREENROOM_ENGINE=<engine> Greenroom --background --agent-check --<name>-check ...
+        (a flag this build does not know is not a check: it would open the app). To run the app, build the debug
+        copy (scripts/bundle.sh --variant debug). To run this build on your own state all the same, set GREENROOM_OWN_STATE=1.
+
+        """.utf8))
+    exit(2)
+}
+
 if let i = arguments.firstIndex(of: "--smoke"), i + 1 < arguments.count {
+    refuseThePersonsStateOutsideABundle()
     let apk = URL(fileURLWithPath: arguments[i + 1])
     do {
         var status: Int32 = 1
@@ -95,6 +115,7 @@ if let i = arguments.firstIndex(of: "--smoke"), i + 1 < arguments.count {
 // `Greenroom --smoke-stream APK`: the workbench's path without a window. Starts the APK headless, connects the
 // control channel and the screen stream, decodes frames for a few seconds while tapping and typing, and reports.
 if let i = arguments.firstIndex(of: "--smoke-stream"), i + 1 < arguments.count {
+    refuseThePersonsStateOutsideABundle()
     do {
         let sim = try Engine.shared.open(apk: URL(fileURLWithPath: arguments[i + 1]))
         // Counted on the frame reader's thread and read by the timer on the main thread, so under a lock.
@@ -144,6 +165,7 @@ if let i = arguments.firstIndex(of: "--smoke-stream"), i + 1 < arguments.count {
     }
 }
 
+refuseThePersonsStateOutsideABundle()
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

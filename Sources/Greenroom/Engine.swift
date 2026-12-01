@@ -12,6 +12,8 @@ final class Engine {
     let root: URL
     /// Everything the engine writes (caches, app data, logs). Private to the user.
     let state: URL
+    /// Whether `state` is the person's own folder (the app's, or the debug copy's) and not one a check was given.
+    let stateIsThePersons: Bool
 
     private(set) var running: [Instance] = []
     /// The simulators shown in the workbench, oldest first. Ended ones stay until closed.
@@ -56,6 +58,7 @@ final class Engine {
         } else {
             state = support.appendingPathComponent(Variant.stateFolder, isDirectory: true)   // "Greenroom Debug" for the debug copy
         }
+        stateIsThePersons = state.path == support.appendingPathComponent(Variant.stateFolder, isDirectory: true).path
     }
 
     var launcher: URL { root.appendingPathComponent("apksim") }

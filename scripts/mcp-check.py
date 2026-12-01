@@ -700,9 +700,12 @@ def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):
     expect("... the Connect screen", code == 0 and out == "the Connect screen" and stage().startswith("stage: the Connect screen"), f"{code} {out} {err} | {stage()}")
     code, out, err, _ = cli("open", f"{scheme}://session?path=" + urllib.parse.quote(trees["a"]))
     expect("... a session Greenroom has, and its simulator", code == 0 and out.startswith("feat-a") and "its simulator" in out, f"{code} {out} {err}")
-    sessions_before, _ = a.call("sessions")
+    # The answer says how old each build is, to the second: a second can pass between the two, and adds nothing.
+    def without_ages(t):
+        return re.sub(r"\b\d+ (s|min|h|days) ago\b", "AGE ago", t)
+    sessions_before = without_ages(a.call("sessions")[0])
     code, out, err, _ = cli("open", f"{scheme}://session?path=" + urllib.parse.quote(root + "/nowhere"))
-    sessions_after, _ = a.call("sessions")
+    sessions_after = without_ages(a.call("sessions")[0])
     expect("a link to a session Greenroom does not have says so, exits 1 and adds nothing",
            code == 1 and "has no session for nowhere" in err and sessions_before == sessions_after, f"{code} {out} {err}")
     code, out, err, _ = cli("open", f"{scheme}://launch?apk=" + urllib.parse.quote(apk))

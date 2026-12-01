@@ -93,14 +93,29 @@ final class AgentServer {
         self.listener = listener
     }
 
+    /// Guards the published file between the connection queue, which writes it, and `stop` on the main thread,
+    /// which takes it back: a file written after that would send agents to a copy that has quit.
+    private let fileLock = NSLock()
+    private var stopped = false
+    /// Tells when the published file is removed or moved away (`lost`).
+    private var watch: DispatchSourceFileSystemObject?
+    private let mine = Int(ProcessInfo.processInfo.processIdentifier)
+
+    /// The process the published file names, if there is a file.
+    private func holder() -> Int? {
+        guard let data = try? Data(contentsOf: AgentServer.file) else { return nil }
+        return ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["pid"] as? Int
+    }
+
     /// `updating`: the app quits for an update to be installed (Updates).
     func stop(updating: Bool = false) {
         listener?.cancel()
+        fileLock.lock(); defer { fileLock.unlock() }
+        stopped = true
+        watch?.cancel(); watch = nil
         // Only this copy's own word is taken back: another copy on the same state folder may have published since,
         // and agents reach that one.
-        if let data = try? Data(contentsOf: AgentServer.file),
-           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let pid = json["pid"] as? Int, pid != Int(ProcessInfo.processInfo.processIdentifier) { return }
+        if let pid = holder(), pid != mine { return }
         // Before the endpoint goes, so that a shim that finds none finds this.
         let note: [String: Any] = ["pid": Int(ProcessInfo.processInfo.processIdentifier), "at": Date().timeIntervalSince1970, "update": updating]
         if port != 0, let data = try? JSONSerialization.data(withJSONObject: note) { try? data.write(to: AgentServer.quitFile, options: .atomic) }
@@ -112,12 +127,51 @@ final class AgentServer {
         // On the main thread, where simulators are started: `prepare` clears what an earlier run left (tokens, throwaway
         // data) only while none is on the stage, and must not look while one is being put there.
         DispatchQueue.main.sync { try? Engine.shared.prepare() }
-        let json: [String: Any] = ["port": Int(port), "token": token, "pid": Int(ProcessInfo.processInfo.processIdentifier)]
+        write()
+    }
+
+    /// Writes the file, unless the server has stopped, and watches it. On the connection queue.
+    private func write() {
+        fileLock.lock(); defer { fileLock.unlock() }
+        guard !stopped else { return }
+        watch?.cancel(); watch = nil   // before the file it watches is replaced: that is not a loss
+        let json: [String: Any] = ["port": Int(port), "token": token, "pid": mine]
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
-        let file = AgentServer.file
-        try? FileManager.default.removeItem(at: file)
-        FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600])
+        // Written beside it and moved into place, so that no one reads half of it: another copy that watches the
+        // file (`lost`) would take a half-written one for none, and publish over this.
+        let file = AgentServer.file, beside = file.appendingPathExtension("\(mine)")
+        try? FileManager.default.removeItem(at: beside)
+        guard FileManager.default.createFile(atPath: beside.path, contents: data, attributes: [.posixPermissions: 0o600]),
+              rename(beside.path, file.path) == 0 else { try? FileManager.default.removeItem(at: beside); return }
         try? FileManager.default.removeItem(at: AgentServer.quitFile)
+        watchFile()
+    }
+
+    /// Watches the file that is there now, this copy's or another's. With `fileLock` held.
+    private func watchFile() {
+        let fd = open(AgentServer.file.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.delete, .rename], queue: queue)
+        source.setEventHandler { [weak self] in self?.lost() }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        watch = source
+    }
+
+    /// The published file went while this copy still listens. The token is only in this process, so no one else can
+    /// put it back, and until it is back no agent finds the app: that lasted until the app was opened again when
+    /// a second copy on the same state folder published over this one and removed the file as it quit. So it is
+    /// published again; unless another copy that is running has put its own there, which agents reach until it
+    /// quits, and then this is called again.
+    private func lost() {
+        if let other = holder(), other != mine, kill(pid_t(other), 0) == 0 {
+            fileLock.lock(); defer { fileLock.unlock() }
+            guard !stopped else { return }
+            watch?.cancel(); watch = nil
+            watchFile()
+            return
+        }
+        write()
     }
 
     // MARK: HTTP

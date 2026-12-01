@@ -45,6 +45,9 @@ before the app starts; the others from `AppDelegate.swift`.
   `GREENROOM_STATE=<empty folder> GREENROOM_ENGINE=<engine> .build/debug/Greenroom --background --agent-check --<name>-check ...`
   A few checks keep their state in a DIR argument instead (`Engine.swift` lists them). A new check that opens a
   window refuses to run otherwise.
+- The bare executable refuses the owner's state folder (`main.swift`): with a flag it does not know, or with no
+  isolation, it would open as the app itself. Make sure the build you run is of the revision that has the flag.
+  `GREENROOM_OWN_STATE=1` is for the owner, not for a check.
 - A check reads made-up files it wrote itself, never `~/.claude` or anything else of the person's.
 - A copy of the app that is running is the owner's: do not quit it, relaunch it or drive it for a test.
 
