@@ -190,6 +190,7 @@ trusted() {
   if [[ -z "${GREENROOM_BIN:-}" ]]; then
     (cd "$ROOT" && swift build >/dev/null 2>&1) || { echo "error: swift build failed: run it to see why" >&2; return 1; }
   fi
+  [[ -x "$BIN" ]] || return 0   # said by the caller
   PROBE_HOME=$(mktemp -d /tmp/grcheck-home.XXXXXX)
   CFFIXED_USER_HOME="$PROBE_HOME" "$BIN" --background --no-such-check >/dev/null 2>&1 &
   pid=$!
@@ -246,8 +247,8 @@ for row in $CHECKS; do
     continue
   fi
   if [[ -n "$skip" ]]; then printf 'skip  %-14s %s\n' "$name" "$skip"; SKIPPED=$((SKIPPED + 1)); continue; fi
-  [[ -x "$BIN" ]] || { echo "error: $BIN is not there: run swift build, or set GREENROOM_BIN" >&2; exit 2; }
-  trusted || exit 2
+  trusted || exit 2   # builds it, when it is this checkout's
+  [[ -x "$BIN" ]] || { echo "error: $BIN is not there: set GREENROOM_BIN to a program that is" >&2; exit 2; }
   [[ -n "$LOGS" ]] || LOGS=$(mktemp -d /tmp/greenroom-checks.XXXXXX)
   # Made before the check starts, and under /tmp as bundle.sh's are: a check resolves its DIR once, and a path under
   # /private that is not there yet resolves differently from the files made in it later (docs/CHECKS.md).
@@ -296,7 +297,7 @@ for row in $CHECKS; do
       [[ "$others" == 0 ]] || echo "        (another Greenroom was walking on this Mac meanwhile: run it again when none is, docs/CHECKS.md)" ;;
     esac
   fi
-  cleanup; SCRATCH=; log=
+  log=; cleanup; SCRATCH=   # `log` first: `cleanup` can wait ten seconds for engines, and Ctrl-C there must not take a failed check's log
 done
 
 [[ -n "$LIST" ]] && exit 0
