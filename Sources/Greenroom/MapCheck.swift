@@ -331,7 +331,7 @@ extension AppDelegate {
             let first = d?.screens.first
             say(String(format: "signed-in walk: %d screens in %.0f s; first screen: %@", d?.screens.count ?? 0, t, first?.texts.joined(separator: " | ") ?? "none"))
             say(String(format: "the sign-in's engine let go of its slot %.2f s after the device's process exited", MapSignIn.lastRelease))
-            expect(d != nil, "the signed-in walk finished with a map")
+            expect(d != nil, "the signed-in walk finished with a map\(d == nil ? " (\(map.statusText))" : "")")
             expect(first?.texts.contains { $0.contains("at app start: setting=written") } == true, "the walk saw what the script did, from app start on")
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
                 expect(Set(walkSlots()).subtracting(before).isEmpty, "the walk's slot is removed afterwards")

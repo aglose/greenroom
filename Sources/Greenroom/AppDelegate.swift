@@ -7,6 +7,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var scriptsMenu = ScriptsMenu { [weak self] in self?.workbench }
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        // First of all: a check with no state folder of its own is refused where the folder is chosen (Engine.init),
+        // and that must happen before the window shows the person's sessions and the agent endpoint is published.
+        _ = Engine.shared
         AppIcon.apply()
         Updates.shared.start()
         Reports.shared.start()

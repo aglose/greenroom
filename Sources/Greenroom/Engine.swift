@@ -56,18 +56,52 @@ final class Engine {
         // with --agent-check on the command line (scripts/mcp-check.py passes it): never from the environment alone.
         if Engine.agentCheck, let other = ProcessInfo.processInfo.environment["GREENROOM_STATE"], other.hasPrefix("/") {
             state = URL(fileURLWithPath: other, isDirectory: true)
-        } else if let (flag, i) = ["--evidence-check", "--changes-check", "--scripts-check", "--map-impact-check", "--map-signin-check"].compactMap({ f in CommandLine.arguments.firstIndex(of: f).map { (f, $0) } }).first,
-                  i + 2 < CommandLine.arguments.count {
-            // `--evidence-check DIR APK` (and `--changes-check`, `--scripts-check`, `--map-signin-check`...) keep their whole state
-            // (store, engine, app data, kept sign-ins) in DIR/evidence-check/engine-state (DIR/changes-check/engine-state...).
-            state = URL(fileURLWithPath: CommandLine.arguments[i + 1], isDirectory: true).resolvingSymlinksInPath()
+        } else if let (flag, i) = Engine.checksWithFolder.compactMap({ f in Engine.ownArguments.firstIndex(of: f).map { (f, $0) } }).first,
+                  i + 1 < Engine.ownArguments.count {
+            // `--evidence-check DIR APK` (and the others of the list) keep their whole state (store, engine, app data,
+            // kept sign-ins, the agent endpoint) in DIR/evidence-check/engine-state (DIR/changes-check/engine-state...).
+            state = URL(fileURLWithPath: Engine.ownArguments[i + 1], isDirectory: true).resolvingSymlinksInPath()
                 .appendingPathComponent(flag.dropFirst(2).replacingOccurrences(of: "-check", with: "") + "-check/engine-state", isDirectory: true)
         } else {
+            // A check never gets the person's own state folder. On it, the check's copy of the app published its agent
+            // endpoint over theirs (their agents then called the check), cleared the tokens of the simulators they had
+            // running and showed their sessions. One that reaches here has no folder of its own (above) and stops,
+            // before anything is read or written. docs/CHECKS.md says how each is started.
+            if let flag = Engine.checkWithoutState { Engine.refuse(flag) }
             state = support.appendingPathComponent(Variant.stateFolder, isDirectory: true)   // "Greenroom Debug" for the debug copy
         }
         // The app's folder or the debug copy's, by whatever path it was named (a link to it is it).
         let given = state.resolvingSymlinksInPath().path
         stateIsThePersons = ["Greenroom", "Greenroom Debug"].contains { given == support.appendingPathComponent($0, isDirectory: true).resolvingSymlinksInPath().path }
+    }
+
+    /// The checks whose first argument is a folder of their own, DIR: started as their headers say, their state is in
+    /// it. Every check that opens the window and takes a DIR is here; the others are refused without `--agent-check`
+    /// and `GREENROOM_STATE` (below, and their own guards in AppDelegate).
+    private static let checksWithFolder = [
+        "--evidence-check", "--changes-check", "--scripts-check", "--map-impact-check", "--map-signin-check",
+        "--sign-in-check", "--map-check", "--map-history-live", "--sessions-check", "--builds-check", "--main-check",
+        "--recipes-check", "--claude-check", "--recorder-check", "--replay-check", "--snapshots-check", "--tests-check",
+        "--devhooks-check", "--arrange-check", "--resize-check", "--matrix-check", "--extras-check", "--mock-check",
+        "--palette-check", "--motion-check", "--network-check", "--stage-check", "--visual-check", "--compare-check",
+        "--inspect-check", "--record-check",
+    ]
+
+    /// The `--<name>-check` on the command line, if this run is one. Not `--agent-check`, which only says the run is a
+    /// check's; and not `--privacy-check`, which must run on the folder a customer's copy uses: scripts/network-check.sh
+    /// moves the person's aside first and refuses while a Greenroom is running.
+    private static var checkWithoutState: String? {
+        ownArguments.first { ($0.hasPrefix("--") && $0.hasSuffix("-check") && $0 != "--agent-check" && $0 != "--privacy-check") || $0 == "--map-history-live" }
+    }
+
+    /// The command line up to `--cli`: what follows is the `greenroom` command's, typed by a person or an agent, and
+    /// a word of theirs that is a check's flag (`greenroom type --text --network-check`) is not a check.
+    private static let ownArguments = Array(CommandLine.arguments.prefix { $0 != "--cli" })
+
+    private static func refuse(_ flag: String) -> Never {
+        let name = flag.dropFirst(2).replacingOccurrences(of: "-check", with: "")
+        print("[greenroom] \(name): FAIL it has no state folder of its own: give it its DIR, or --agent-check and GREENROOM_STATE set to an empty folder, never your own state (docs/CHECKS.md says how each is started)")
+        exit(2)
     }
 
     var launcher: URL { root.appendingPathComponent("apksim") }
@@ -76,6 +110,8 @@ final class Engine {
         let v = try? String(contentsOf: root.appendingPathComponent("work/release"), encoding: .utf8)
         return v?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "unknown"
     }
+
+    private var clearedOldTokens = false
 
     /// Creates the state folder readable by the user alone, and puts the bundled training app where the engine
     /// looks for it, so the engine's first run downloads nothing. On the main thread only, where simulators are
@@ -88,8 +124,16 @@ final class Engine {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         }
-        if simulators.isEmpty {   // tokens of simulators from an earlier run of the app: nothing answers to them now
-            try? fm.removeItem(at: engineState.appendingPathComponent("tokens", isDirectory: true))
+        if simulators.isEmpty {
+            // Tokens of simulators from an earlier run of the app: nothing answers to them now. Once a run, at the
+            // first call, which comes before this run has written any. Cleared at every call with nothing on the
+            // stage, a device that is never on the stage (a walk's sign-in, a tour's two) lost the token it had just
+            // written to the next call, before its engine had read it, and ended at once ("did not start (no first
+            // frame)"): the agent endpoint's call at launch did that to --map-signin-check's first sign-in every time.
+            if !clearedOldTokens {
+                clearedOldTokens = true
+                try? fm.removeItem(at: engineState.appendingPathComponent("tokens", isDirectory: true))
+            }
             DeviceData.sweep(in: engineState.appendingPathComponent("cache/data", isDirectory: true))   // copies an earlier run left
         }
         let bundled = root.deletingLastPathComponent().appendingPathComponent("engine-testapp.apk")

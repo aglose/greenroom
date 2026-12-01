@@ -217,7 +217,16 @@ enum EvidenceCheck {
             sessions.walkAgain(a)
             var sawCopy = false
             var instanceCopies = Set<String>()   // apksim 0.60 clones the walk's copy once per simulator: k<token><i>-0
+            // The simulators the walk was given, from its crawler's command line (`-j`). It asks for two and gets one
+            // when other walks run on this Mac, another Greenroom's among them (CrawlRun.share counts them all): with
+            // two walks of another check going, this step saw one copy and failed for asking for two.
+            var given: Int?
             let again = await wait("the repeated walk", 420) {
+                if given == nil, let list = run("/bin/ps", ["-axo", "command="]),
+                   let line = list.split(separator: "\n").first(where: { $0.contains("scripts/crawl.py") && $0.contains(base.path + "/state") }) {
+                    let words = line.split(separator: " ")
+                    given = words.firstIndex(of: "-j").flatMap { $0 + 1 < words.count ? Int(words[$0 + 1]) : nil }
+                }
                 if clones().contains(where: { fm.fileExists(atPath: $0.appendingPathComponent(marker).path) }) { sawCopy = true }
                 for pkg in (try? fm.contentsOfDirectory(at: data, includingPropertiesForKeys: nil)) ?? [] {
                     for f in (try? fm.contentsOfDirectory(at: pkg, includingPropertiesForKeys: nil)) ?? []
@@ -228,7 +237,7 @@ enum EvidenceCheck {
             }
             expect(again, "\"Walk again\" walks a cached build once more")
             expect(sawCopy, "the walk ran on a copy of the data, which held the marker")
-            expect(instanceCopies.count >= 2, "the signed-in walk ran on more than one simulator, each on its own copy (\(instanceCopies.count) copies seen)")
+            expect(instanceCopies.count >= min(2, given ?? 2), "the signed-in walk ran on every simulator it was given (\(given.map(String.init) ?? "an unknown number") of the 2 asked for), each on its own copy (\(instanceCopies.count) copies seen)")
             let after = slotFolders(a.slot).filter { fm.fileExists(atPath: $0.appendingPathComponent(marker).path) }
             expect(!after.isEmpty && after.allSatisfy { (try? String(contentsOf: $0.appendingPathComponent(marker), encoding: .utf8)) == "kept" },
                    "the marker in the session's data is unchanged after the walk")
@@ -236,6 +245,13 @@ enum EvidenceCheck {
             expect(ev.entry(of: a.worktree.path)?.note?.contains("copies of this session's data") == true, "the row's detail says it walked copies")
 
             // 4. A new build cancels a running walk, and the newer one is walked.
+            // Both builds are made with an uncommitted change in the worktree. Since map history gives a build the
+            // stored map of its commit (#66), two more builds of a's clean commit took that map, nothing was walked
+            // and there was no walk to cancel. A build with uncommitted changes is none of the history's: it is walked.
+            let edit = worktree("a").appendingPathComponent("edited.txt")
+            try? "an uncommitted change\n".write(to: edit, atomically: true, encoding: .utf8)
+            sessions.refresh()
+            expect(await wait("a's uncommitted change to show", 30) { row("a")?.dirty == true }, "a has an uncommitted change, so its next builds are walked and not answered from the stored map")
             let cancelledBefore = ev.cancelledRuns
             guard let v3 = variant(), let v4 = variant(), let key3 = place("a", v3) else { failures += 1; finish() }
             let key4 = SessionStore.key(of: v4) ?? "none"
@@ -249,6 +265,9 @@ enum EvidenceCheck {
             expect(ev.cancelledRuns > cancelledBefore && !hasMap(key3), "the older build's walk was cancelled and left no map (\(ev.cancelledRuns - cancelledBefore) cancelled)")
             expect(!fm.fileExists(atPath: mapDir(key3).deletingLastPathComponent().appendingPathComponent("map.part").path), "its half-made map is gone")
             expect(await wait("the data copies to be removed", 20) { clones().isEmpty }, "the cancelled walk's data copy is gone")
+            try? fm.removeItem(at: edit)
+            sessions.refresh()
+            _ = await wait("a's worktree to be clean again", 30) { row("a")?.dirty == false }
 
             // 4b. Two builds filed in the opposite order of their dates: the newer one is walked, not the older.
             let startedReversed = ev.started
@@ -284,7 +303,7 @@ enum EvidenceCheck {
                 switch ended {
                 case .success(let r)?:
                     expect(r.summary.differing == 0 && r.summary.same > 0 && r.map.screens.count > 0,
-                           "a build against itself differs on no screen (same \(r.summary.same), changed \(r.summary.changed), new \(r.summary.new), gone \(r.summary.gone))")
+                           "a build against itself differs on no screen (same \(r.summary.same), changed \(r.summary.changed), new \(r.summary.new), gone \(r.summary.gone)\(r.map.incomplete.isEmpty ? "" : "; cut short: \(r.map.incomplete)"))")
                     expect(fm.fileExists(atPath: store.root.appendingPathComponent("changes/\(key4)-\(key4)/crawl.json").path), "it is kept in changes/<head>-<base>")
                 case .failure(let f)?: expect(false, "the comparison ran: \(f)")
                 case nil: expect(false, "the comparison ended")

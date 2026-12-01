@@ -4,8 +4,8 @@ extension AppDelegate {
     /// `Greenroom --arrange-check DIR APK`: three devices side by side, then arranged by hand through the views' own
     /// mouse handling: one moved by its body, one shrunk past its minimum and grown past the stage, one snapped beside
     /// another, one closed with its button, and Tidy Up. Prints one `[greenroom] arrange:` line per step, with `FAIL`
-    /// where a rule does not hold, and captures the window at each stage. `GREENROOM_MEMORY_LABEL_MB=1` shows the
-    /// memory label whatever the reading.
+    /// where a rule does not hold, and captures the window at each stage. The memory label is shown whatever the
+    /// reading (`GREENROOM_MEMORY_LABEL_MB`, which the check sets to 1 unless it is set).
     func arrangeCheckIfAsked() {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--arrange-check"), i + 2 < args.count else { return }
@@ -13,6 +13,9 @@ extension AppDelegate {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let apk = URL(fileURLWithPath: args[i + 2])
         let wb = workbench!
+        // Four of the test app take less than the label waits for (2 GB, or a fifth of the Mac's memory), so started
+        // without this the "memory label shown" step failed on any Mac. Not replaced when the caller set one.
+        setenv("GREENROOM_MEMORY_LABEL_MB", "1", 0)
         UserDefaults.standard.removeObject(forKey: "stageArrangement")   // start tiled, whatever an earlier run saved
         wb.window.setContentSize(NSSize(width: 1500, height: 1000))
         wb.window.center()

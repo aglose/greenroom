@@ -387,6 +387,11 @@ final class CrawlRun {
 
     func start() {
         _ = CrawlRun.quitObserver
+        // Running from here, not from the launch at the end: counting the other walks (below) waits for pgrep, and
+        // that wait runs the main run loop, so timers fire in the middle of this function. A walk that had left
+        // "starting" and was not yet "running" was then taken for one that had ended: --map-signin-check's poll hit
+        // that twice in some fifteen walks.
+        isRunning = true
         // The device count is settled now, not when the walk was queued: what else runs on the Mac is known only here.
         if var a = process.arguments, let i = a.firstIndex(of: "-j"), i + 1 < a.count, let asked = Int(a[i + 1]) {
             let open = Engine.shared.simulators.filter { $0.isProcessRunning }.count, others = CrawlRun.runningWalks()
@@ -429,7 +434,6 @@ final class CrawlRun {
                 DispatchQueue.main.async { self.finish(code: code, stderr: stderr, cancelled: was) }
             }
         }
-        isRunning = true
         do { try process.run() } catch {
             DispatchQueue.main.async { self.finish(code: -1, stderr: error.localizedDescription, cancelled: false) }
         }

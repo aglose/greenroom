@@ -509,8 +509,23 @@ enum MapImpactCheck {
         for i in plain.screens.indices { plain.screens[i].carriedFrom = nil; plain.screens[i].deps?.classes = [] }
         for i in ref.screens.indices { ref.screens[i].deps?.classes = [] }
         plain.seconds = a.seconds
+        /// Which parts of a screen differ, so a failure says what moved and not only where.
+        func parts(_ x: MapSnapshot.Screen, _ y: MapSnapshot.Screen?) -> String {
+            guard let y else { return "not in the full walk" }
+            var f: [String] = []
+            if x.title != y.title || x.activity != y.activity || x.lineage != y.lineage { f.append("title") }
+            if x.depth != y.depth || x.parent != y.parent || x.start != y.start || x.steps != y.steps { f.append("route") }
+            if x.captures != y.captures { f.append("captures") }
+            if x.texts != y.texts { f.append("texts") }
+            if x.settled != y.settled || x.flaky != y.flaky { f.append("settled") }
+            if x.deps?.sources != y.deps?.sources { f.append("sources \(Set(x.deps?.sources ?? []).symmetricDifference(y.deps?.sources ?? []).sorted())") }
+            if x.deps?.resources != y.deps?.resources { f.append("resources \(Set(x.deps?.resources ?? []).symmetricDifference(y.deps?.resources ?? []).sorted())") }
+            if x.actions != y.actions { f.append("controls") }
+            if x.overlay != y.overlay { f.append("overlay") }
+            return f.isEmpty ? "something else" : f.joined(separator: ", ")
+        }
         var differ: [String] = []
-        for s in plain.screens { if s != ref.screen(s.id) { differ.append(s.id) } }
+        for s in plain.screens { if s != ref.screen(s.id) { differ.append("\(s.id) (\(parts(s, ref.screen(s.id))))") } }
         expect(plain == ref, "live: the seeded walk's result equals the full walk's apart from origin (screens, routes, captures, texts, sources, resources, unfinished)\(differ.isEmpty ? "" : "; differ: " + differ.joined(separator: ", "))")
         let classDiff = b.screens.filter { s in s.carriedFrom == nil && s.deps?.classes != a.screen(s.id)?.deps?.classes }
         if !classDiff.isEmpty {
