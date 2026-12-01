@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Checks the agent interface as an agent uses it: `Greenroom --mcp` on stdin/stdout, against the bundled test app.
-Usage: scripts/mcp-check.py GREENROOM_EXECUTABLE APK [--sessions | --tools | --history]
+Usage: scripts/mcp-check.py GREENROOM_EXECUTABLE APK [--sessions | --tools | --history | --restart]
 --tools: the --sessions setup, then only the tools for the rest of Greenroom (more_tools), not the session tools.
 --history: `changes` and `history` from stored maps, with no walk and no simulator (a temporary repository whose store is seeded
 from MapFixtures' golden pair `mixed` by GREENROOM_CHECK_HISTORY_SEED; APK is not used).
+--restart: one shim across the app's quitting, its files being replaced and its next start (also the end of --sessions).
 --sessions: the agent tied to its worktree's session (a temporary git repository with two worktrees, a state folder
 of its own), and the session tools: session, build (a stand-in recipe), changes (against the same build and against
 a base that differs through crawl.py's --base-option), screenshot's screen, and the recording of the agent's session;
@@ -262,6 +263,8 @@ cp "{built_apk}" "$GREENROOM_OUT"
         adoption(repo3, repo4, state_dir, Shim, expect)
         default_base(fresh, bases, Shim, wait, expect)
         default_profile(repo, root, state_dir, apk, git, wait, expect, Shim)
+        if "--tools" not in sys.argv:
+            restarts(expect)
     finally:
         for s in shims:
             try:
@@ -1560,6 +1563,195 @@ def session_tools(a, b, away, trees, repo2, state_dir, root, recipe, built_apk, 
     expect("... once", err and "the profiles are other" in t, t)
     away.call("launch_settings", profile="other", remove=True)
 
+def restarts(expect):
+    """One shim, while the app quits, is moved aside, put back and started again, in a state folder of its own."""
+    import http.server, select
+    root = os.path.realpath(tempfile.mkdtemp(prefix="grrestart-", dir="/tmp"))
+    state_dir, started = root + "/state", root + "/started.txt"
+    os.makedirs(state_dir)
+    program, bundled = exe, "/Contents/MacOS/" in exe
+    if bundled:   # a copy of the bundle, to take away (a clone where the disk can: the engine is large)
+        old = root + "/Greenroom.app"
+        if subprocess.run(["cp", "-Rc", exe.split("/Contents/MacOS/")[0], old], stderr=subprocess.DEVNULL).returncode:
+            subprocess.run(["ditto", exe.split("/Contents/MacOS/")[0], old], check=True)
+        program = old + "/Contents/MacOS/" + os.path.basename(exe)
+    starter = root + "/start.sh"   # what the shim runs in place of opening the app
+    open(starter, "w").write(f"#!/bin/sh\necho started >> '{started}'\nexec '{program}' --background --agent-check\n")
+    os.chmod(starter, 0o755)
+    env = dict(os.environ, GREENROOM_STATE=state_dir, GREENROOM_CHECK_START=starter)
+    agent, gone = state_dir + "/agent.json", state_dir + "/agent-quit.json"
+    def app_pid():
+        try:
+            pid = json.load(open(agent))["pid"]; os.kill(pid, 0); return pid
+        except Exception:
+            return None
+    def starts():
+        return open(started).read().count("started") if os.path.exists(started) else 0
+    class Shim:
+        def __init__(self, of=program, env=env):
+            self.p = subprocess.Popen([of, "--mcp", "--agent-check"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=root, env=env)
+            self.n, self.notes, self.buffer = 0, [], b""
+        def line(self, seconds):
+            end = time.time() + seconds
+            while b"\n" not in self.buffer:
+                left = end - time.time()
+                if left <= 0 or not select.select([self.p.stdout], [], [], left)[0]:
+                    return None
+                got = os.read(self.p.stdout.fileno(), 1 << 20)
+                if not got:
+                    return None
+                self.buffer += got
+            one, self.buffer = self.buffer.split(b"\n", 1)
+            return json.loads(one)
+        def rpc(self, method, params=None, seconds=90):
+            self.n += 1
+            try:
+                self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params or {}}) + "\n").encode()); self.p.stdin.flush()
+            except OSError:
+                return {}
+            while True:
+                m = self.line(seconds)
+                if m is None or "id" in m:
+                    return m or {}
+                self.notes.append(m.get("method"))
+        def hello(self):
+            return self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mcp-check", "version": "1"}})
+        def call(self, tool, **args):
+            r = self.rpc("tools/call", {"name": tool, "arguments": args}).get("result", {})
+            return "\n".join(c["text"] for c in r.get("content", []) if c["type"] == "text"), bool(r.get("isError"))
+    def until_up(shim):
+        """The call as an agent would make it: again when told to."""
+        end = time.time() + 90
+        while True:
+            t, err = shim.call("simulators")
+            if not (err and "try again" in t) or time.time() > end:
+                return t, err
+            time.sleep(1)
+    def quit_app(pid):
+        os.kill(pid, signal.SIGTERM)
+        for _ in range(300):
+            try:
+                app.poll()   # a child that ended is still there until it is asked after
+                os.kill(pid, 0)
+            except OSError:
+                return
+            time.sleep(0.1)
+    shims, app = [], subprocess.Popen([program, "--background", "--agent-check"], stdout=open(root + "/app.log", "w"), stderr=subprocess.STDOUT, env=env)
+    try:
+        for _ in range(600):
+            if app_pid():
+                break
+            time.sleep(0.1)
+        else:
+            sys.exit("mcp-check: Greenroom did not start its agent endpoint within 60 s")
+        a = Shim(); shims.append(a)
+        hi = a.hello()
+        tools = len(a.rpc("tools/list").get("result", {}).get("tools", []))
+        t, err = a.call("simulators")
+        expect("restart: a shim with the app open", not err and tools > 10 and hi.get("result", {}).get("capabilities") == {"tools": {"listChanged": True}} and not a.notes, f"{hi} {tools} {t} {a.notes}")
+        quit_app(app_pid())
+        expect("the app leaves word that it quit", os.path.exists(gone) and not os.path.exists(agent) and json.load(open(gone)).get("update") is False, os.listdir(state_dir))
+        if bundled:
+            os.rename(old, root + "/aside.app")
+            began = time.time()
+            t, err = a.call("simulators")
+            took = time.time() - began
+            expect("a call while the app is gone is answered that it is restarting", err and "is restarting, try again in 10 s" in t and took < 30, f"{took:.1f} s: {t}")
+            began = time.time()
+            t, err = a.call("simulators")
+            expect("... one made with it does not wait as long again", err and "try again in 10 s" in t and time.time() - began < 4, f"{time.time() - began:.1f} s: {t}")
+            expect("... and nothing is started where the app is not", starts() == 0, str(starts()))
+            aside = root + "/aside.app/Contents/MacOS/" + os.path.basename(exe)
+            b = Shim(aside, dict(env, GREENROOM_CHECK_START="/usr/bin/true")); shims.append(b)   # (its own copy is whole: it would start it)
+            began = time.time()
+            hi = b.hello()
+            names = [x["name"] for x in b.rpc("tools/list").get("result", {}).get("tools", [])]
+            took = time.time() - began
+            expect("a harness connecting meanwhile gets its handshake and the tools, well inside its patience",
+                   "instructions" in hi.get("result", {}) and len(names) == tools and b.rpc("ping").get("result") == {} and took < 15, f"{took:.1f} s: {hi} {len(names)} of {tools}")
+            bad = b.rpc("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "1999-01-01"}})
+            expect("... and a protocol version nobody speaks is refused as the app does", bad.get("error", {}).get("code") == -32022, str(bad))
+            os.rename(root + "/aside.app", root + "/old.app")
+            if subprocess.run(["cp", "-Rc", root + "/old.app", old], stderr=subprocess.DEVNULL).returncode:
+                subprocess.run(["ditto", root + "/old.app", old], check=True)
+        t, err = until_up(a)
+        first = app_pid()
+        expect("with the app's files back, the same shim starts it, once, and its call is answered", not err and a.p.poll() is None and first and starts() == 1, f"{err} {t} {a.p.poll()} {first} {starts()}")
+        a.rpc("ping")
+        expect("... and the agent is told once that the tools may have changed", a.notes == ["notifications/tools/list_changed"], str(a.notes))
+        expect("... the note of the quitting is gone", not os.path.exists(gone))
+        # Quit for an update: the old copy must not be started under the installer.
+        quit_app(first)
+        os.path.exists(gone) and os.remove(gone)
+        nobody = subprocess.Popen(["/usr/bin/true"]); nobody.wait()
+        def left(ago):
+            json.dump({"pid": nobody.pid, "at": time.time() - ago, "update": True}, open(gone, "w"))
+        left(0)
+        t, err = a.call("simulators")
+        expect("an app that quit for an update is not started while it is installed", err and "is restarting" in t and starts() == 1, f"{starts()} {t}")
+        left(61)
+        t, err = until_up(a)
+        expect("... but is when no new one has come of it", not err and starts() == 2 and a.p.poll() is None, f"{starts()} {t}")
+        quit_app(app_pid())
+        # What a killed copy leaves, its process id by now another program's, and a note from before the clock was set back.
+        left(-3600)
+        json.dump({"port": 1, "token": "x", "pid": os.getpid()}, open(agent, "w"))
+        t, err = until_up(a)
+        expect("an endpoint nothing listens at, or a note from the future, keeps no app from starting", not err and starts() == 3, f"{starts()} {t}")
+        quit_app(app_pid())
+        # An app that quits under a call: what it had is not given to the next one, unless it only reads.
+        seen = []
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if body["method"] != "tools/call":   # the shim saying to a new app who the agent is
+                    out = json.dumps({"jsonrpc": "2.0", "id": body.get("id"), "result": {}}).encode()
+                    self.send_response(200); self.send_header("Content-Length", str(len(out))); self.end_headers(); self.wfile.write(out)
+                    return
+                seen.append(body["params"]["name"])
+                os.path.exists(agent) and os.remove(agent)
+                self.close_connection = True
+            def log_message(self, *a):
+                pass
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        json.dump({"pid": os.getpid(), "at": time.time(), "update": True}, open(gone, "w"))   # no other is started meanwhile
+        def stand_in():
+            json.dump({"port": server.server_port, "token": "x", "pid": os.getpid()}, open(agent, "w"))
+        stand_in()
+        t, err = a.call("tap", text="Pay")
+        expect("a call that acts and was cut off is not made again, and says it may have been done", err and "may or may not have been done" in t and seen == ["tap"], f"{seen} {t}")
+        stand_in()
+        threading.Timer(3, stand_in).start()
+        seen.clear()
+        t, err = a.call("simulators")
+        expect("... one that only reads is", seen == ["simulators", "simulators"], f"{seen} {t}")
+        server.shutdown()
+        expect("the shim is there to the end", a.p.poll() is None, str(a.p.poll()))
+        a.p.stdin.close()
+        expect("... which its agent's closing it is", a.p.wait(timeout=10) == 0, str(a.p.poll()))
+    finally:
+        for s in shims:
+            s.p.kill()
+        pid = app_pid()
+        if pid and pid != os.getpid():
+            quit_app(pid)
+        if app.poll() is None:
+            app.kill()
+        remove(root)
+
+
+def restart_mode():
+    failures = []
+    def expect(what, ok, got=""):
+        print(("ok   " if ok else "FAIL ") + what + ("" if ok else "\n     got: " + str(got)[:600].replace("\n", "\n          ")))
+        if not ok:
+            failures.append(what)
+    restarts(expect)
+    print(f"mcp-check --restart: {len(failures)} failed" if failures else "mcp-check --restart: all passed")
+    sys.exit(1 if failures else 0)
+
+
 def history_mode():
     """One worktree of a temporary repository with two commits; the store holds the fixtures' `mixed` base at the first and its
     head at the second (the session's). `changes` base snapshot:FIRST and `history` answer from it; nothing is walked."""
@@ -1672,6 +1864,8 @@ def history_mode():
     print(f"mcp-check --history: {len(failures)} failed" if failures else "mcp-check --history: all passed")
     sys.exit(1 if failures else 0)
 
+if "--restart" in sys.argv:
+    restart_mode()
 if "--history" in sys.argv:
     history_mode()
 if "--sessions" in sys.argv or "--tools" in sys.argv:
@@ -1743,7 +1937,7 @@ try:
                      "Working in another worktree than you were started in: pass its path as worktree to each tool that has it.")
     # In an app, where its own greenroom command is: nothing has to be on the PATH for a script.
     contents = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
-    script = re.search(r' In scripts, the same tools are the command "(/[^"]*)" \(its help says how\): run it from your worktree\.$', words)
+    script = re.search(r' In scripts, the same tools are the command "(/[^"]*)" \(its help says how\): run it from your worktree\. They work there too if this connection is lost\.$', words)
     if os.path.isfile(contents + "/Resources/bin/greenroom"):
         expect("the instructions say where the app's greenroom command is", script is not None and os.path.realpath(script.group(1)) == contents + "/Resources/bin/greenroom", words[-300:])
     words = words[:script.start()] if script else words
