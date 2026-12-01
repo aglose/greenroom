@@ -97,12 +97,20 @@ if let i = arguments.firstIndex(of: "--smoke"), i + 1 < arguments.count {
 if let i = arguments.firstIndex(of: "--smoke-stream"), i + 1 < arguments.count {
     do {
         let sim = try Engine.shared.open(apk: URL(fileURLWithPath: arguments[i + 1]))
-        var samples = 0, firstFrame: Double?
+        // Counted on the frame reader's thread and read by the timer on the main thread, so under a lock.
+        let counted = NSLock()
+        var count = 0, first: Double?
         let started = Date()
-        sim.onSample = { _ in samples += 1; if firstFrame == nil { firstFrame = Date().timeIntervalSince(started) } }
+        sim.onSample = { _ in
+            counted.lock(); defer { counted.unlock() }
+            count += 1
+            if first == nil { first = Date().timeIntervalSince(started) }
+        }
+        func decoded() -> (samples: Int, firstFrame: Double?) { counted.lock(); defer { counted.unlock() }; return (count, first) }
         var stats = "", activity = ""
         func finish() {
             let size = sim.deviceSize
+            let (samples, firstFrame) = decoded()
             print("[greenroom] smoke-stream: \(samples) frames decoded, first after \(String(format: "%.2f", firstFrame ?? -1)) s, device \(Int(size.width))x\(Int(size.height)), state \(sim.state)")
             print("[greenroom] activity: \(activity)")
             print("[greenroom] control channel: \(sim.isPrivate ? "token required" : "open to local programs (this engine has no --control-token-file)")")
@@ -119,9 +127,10 @@ if let i = arguments.firstIndex(of: "--smoke-stream"), i + 1 < arguments.count {
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { timer in
             waited += 0.25
             let ended: Bool = { if case .ended = sim.state { return true }; return false }()
-            guard firstFrame != nil || waited >= 120 || ended else { return }
+            let shown = decoded().firstFrame != nil
+            guard shown || waited >= 120 || ended else { return }
             timer.invalidate()
-            guard firstFrame != nil else { finish(); return }
+            guard shown else { finish(); return }
             sim.send("tap 411 600")
             sim.type("hi there")
             sim.send("activity") { activity = $0 }

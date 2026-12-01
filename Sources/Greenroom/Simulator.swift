@@ -41,8 +41,14 @@ final class Simulator {
     }
     private var tap: ((CMSampleBuffer) -> Void)?
     /// Guards what the frame reader's thread, the reader of the engine's output and agents' calls share with the main
-    /// thread: the picture's size, the count of frames, both listeners, the control port and the log's offset.
+    /// thread: the picture's size, the count of frames, both listeners, the screen stream, the control port and the
+    /// log's offset.
     private let lock = NSLock()
+    /// Guards the engine's output on its way in: the log file from when it is opened to when it is closed, and the
+    /// text kept between two reads (`pendingOutput`, `partialLine`). The reader of the output and the engine's exit
+    /// are two threads, and writing to a file handle the other has closed raises an exception that ends the app.
+    /// A lock of its own: this one is held across a write to the disk, and the main thread takes `lock` to draw.
+    private let outputLock = NSLock()
     /// Posted (main thread) when `state` changes; the object is the simulator.
     static let stateChanged = Notification.Name("GreenroomSimulatorStateChanged")
     /// Called on the main thread.
@@ -69,8 +75,15 @@ final class Simulator {
     var onSize: ((CGSize) -> Void)?
 
     private let process = Process()
-    private var frames: FrameChannel?
+    /// The screen stream, set on the main thread once it is connected. `requestKeyframe` reads it wherever a viewer
+    /// finds its decoder lost: on the frame reader's thread, or the one a renderer's notice is posted on (SimulatorView).
+    private var frames: FrameChannel? {
+        get { lock.lock(); defer { lock.unlock() }; return stream }
+        set { lock.lock(); stream = newValue; lock.unlock() }
+    }
+    private var stream: FrameChannel?
     private let decoder = VideoDecoder()
+    /// The log file while it can be written: nil before the engine starts, and again once it has exited.
     private var logHandle: FileHandle?
     private var pendingOutput = Data()
     /// The control port, set by the reader of the engine's output once the engine names it.
@@ -124,7 +137,8 @@ final class Simulator {
     /// Starts the engine headless with a control port of its choosing, and connects once it names the port.
     func start(launcher: URL, stateDir: URL, options: [String], controlToken: Bool = false) throws {
         FileManager.default.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        logHandle = try FileHandle(forWritingTo: log)
+        let opened = try FileHandle(forWritingTo: log)
+        outputLock.lock(); logHandle = opened; outputLock.unlock()
 
         let pipe = Pipe()
         process.executableURL = launcher
@@ -160,19 +174,21 @@ final class Simulator {
         process.standardError = pipe
         process.standardInput = FileHandle.nullDevice
 
-        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-            let data = handle.availableData
-            guard !data.isEmpty, let self else { return }
-            self.logHandle?.write(data)
-            self.activity.logged(data)
-            self.scan(data)
-            self.watchPermissions(data)
+        // Reads of the pipe never wait: the engine's exit takes what is left in it, and a program the engine started
+        // can keep the pipe's other end open long after, so "until its end" could be a wait without one.
+        let output = pipe.fileHandleForReading
+        _ = fcntl(output.fileDescriptor, F_SETFL, fcntl(output.fileDescriptor, F_GETFL) | O_NONBLOCK)
+        output.readabilityHandler = { [weak self] handle in
+            guard let self else { _ = Simulator.available(in: handle); return }
+            self.takeOutput(from: handle, last: false)
         }
         process.terminationHandler = { [weak self] proc in
-            pipe.fileHandleForReading.readabilityHandler = nil
+            output.readabilityHandler = nil
+            // Before the main thread hears of the exit: what the engine said last is in the log, and what it means
+            // (a permission asked, `asksToMoveSharedData`) is ahead of the exit in the main thread's queue.
+            self?.takeOutput(from: output, last: true)
             DispatchQueue.main.async {
                 guard let self else { return }
-                try? self.logHandle?.close()
                 if let file = self.tokenFile { try? FileManager.default.removeItem(at: file) }
                 self.frames?.close()
                 self.control?.close()
@@ -184,8 +200,41 @@ final class Simulator {
         try process.run()
     }
 
+    /// What the engine has printed since the last read goes to the log, the timeline, and the watch for its control
+    /// port and its permission requests. Called by the reader of the engine's output as it arrives and once, with
+    /// `last`, by the engine's exit, which closes the log. A read that was already on its way when the engine exited
+    /// finds the log closed and leaves the pipe alone: what a program the engine left behind prints is not kept.
+    private func takeOutput(from pipe: FileHandle, last: Bool) {
+        outputLock.lock(); defer { outputLock.unlock() }
+        guard let logHandle else { return }
+        let data = Simulator.available(in: pipe)
+        if !data.isEmpty {
+            try? logHandle.write(contentsOf: data)
+            activity.logged(data)
+            scan(data)
+            watchPermissions(data)
+        }
+        guard last else { return }
+        try? logHandle.close()
+        self.logHandle = nil
+    }
+
+    /// What a pipe that does not block holds now, up to 1 MB. A pipe holds 64 KB, so that is all of it unless a program
+    /// prints without pause: the rest is then read at the next call, and at the engine's exit it is not kept.
+    private static func available(in pipe: FileHandle) -> Data {
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 1 << 16)
+        while data.count < 1 << 20 {
+            let n = read(pipe.fileDescriptor, &buffer, buffer.count)
+            if n > 0 { data.append(buffer, count: n) }
+            else if n < 0, errno == EINTR { continue }
+            else { break }   // nothing more for now (EAGAIN), or the other end is closed
+        }
+        return data
+    }
+
     /// The engine says `[apksim] permission request waiting: A, B (…)` when an app asks, and `permission allowed|denied: …`
-    /// once it is answered (here, by an agent, or by a script).
+    /// once it is answered (here, by an agent, or by a script). Called with `outputLock` held (`partialLine`).
     private func watchPermissions(_ data: Data) {
         guard let text = String(data: data, encoding: .utf8) else { return }
         var lines = (partialLine + text).components(separatedBy: "\n")
@@ -240,7 +289,8 @@ final class Simulator {
         return unique.count <= 1 ? (unique.first ?? "a permission") : unique.dropLast().joined(separator: ", ") + " and " + unique.last!
     }
 
-    /// The engine prints `[apksim] control port N` on stderr once the channel is open.
+    /// The engine prints `[apksim] control port N` on stderr once the channel is open. Called with `outputLock` held
+    /// (`pendingOutput`).
     private func scan(_ data: Data) {
         guard port == nil else { return }
         pendingOutput.append(data)

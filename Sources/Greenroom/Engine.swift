@@ -66,7 +66,9 @@ final class Engine {
     }
 
     /// Creates the state folder readable by the user alone, and puts the bundled training app where the engine
-    /// looks for it, so the engine's first run downloads nothing.
+    /// looks for it, so the engine's first run downloads nothing. On the main thread only, where simulators are
+    /// started: it reads `simulators`, and two calls at once would both copy the app, one failing on the other's file.
+    /// Calling it again is harmless.
     func prepare() throws {
         let fm = FileManager.default
         guard fm.isExecutableFile(atPath: launcher.path) else { throw Failure.engineMissing(launcher) }
