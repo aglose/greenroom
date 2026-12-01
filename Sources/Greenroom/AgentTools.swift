@@ -216,7 +216,7 @@ final class AgentTools {
     }
 
     /// The tools that act on a simulator and so are recorded (launch is noted when it has made one).
-    static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
+    static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
                                        "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "sequence"]
 
     /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
@@ -241,7 +241,7 @@ final class AgentTools {
             "data": ["type": "string", "description": "start on the app data saved as this checkpoint (checkpoint list), for any build of the same package and signer. It runs on a throwaway copy, in a worktree beside the session's simulator: the checkpoint and the app's other data are not changed. Not with fresh"],
             "skin": ["type": "string", "description": "a stored device skin for this launch (launch_settings lists them); in a worktree the repository's own skin is used without it"],
             "profile": ["type": "string", "description": "a saved launch profile's name (launch_settings saves and lists them): its options come after the repository's own and before this call's"],
-            "options": ["type": "string", "description": "further apksim launch options for this launch, as one shell-style line (--network-profile 3g --timezone Europe/Berlin); added after the repository's own and the profile's. --headless, --window, --control and --data-slots are Greenroom's and left out"],
+            "options": ["type": "string", "description": "further apksim launch options for this launch, as one shell-style line (--network-profile 3g --timezone Europe/Berlin, --broadcast 'ACTION;es:KEY=VALUE;ez:KEY=true' to send the app a broadcast before its first screen); repeatable ones may be given more than once; added after the repository's own and the profile's. --headless, --window, --control and --data-slots are Greenroom's and left out"],
             "worktree": worktree,
         ], sim: false)),
         ("launch_settings", "This worktree's repository's simulator skin and custom apksim launch options, which every simulator Greenroom starts "
@@ -273,6 +273,7 @@ final class AgentTools {
             "x1": int, "y1": int, "x2": int, "y2": int, "ms": int])),
         ("back", "Press Back.", acting()),
         ("open_url", "Open a deep link in the app.", acting(["url": str], required: ["url"])),
+        broadcastTool,
         ("set", "Change the device or app state: appearance dark|light, locale fr-FR, fontscale 1.3, rotate left|right|portrait|"
             + "landscape, network online|offline|3g|lossy, device phone|tablet|..., timezone, animscale, permission allow|deny|"
             + "grant NAME|revoke NAME|reset, "
@@ -436,6 +437,7 @@ final class AgentTools {
         case "swipe": return text(try swipe(args))
         case "back": return text(try act(try sim(args), "back", head: "back", size: try listing(args)))
         case "open_url": return text(try openURL(args))
+        case "broadcast": return text(try sendBroadcast(args))
         case "set": return text(try set(args))
         case "screen": return text(try screen(args))
         case "check": return text(try check(args))

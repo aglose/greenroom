@@ -233,6 +233,7 @@ The answers are built to be cheap to read:
 | `tap` | by `ref`, by `text`, or at `x`,`y` |
 | `type` | `text`, into the field named by `ref` or `tap_text`; `enter` |
 | `key`, `back`, `swipe`, `open_url` | keys, Back, a swipe by `direction` or coordinates, a deep link |
+| `broadcast` | a broadcast intent to the running app, without a restart (below) |
 | `set` | appearance, locale, font scale, rotation, network, device, time zone, animation scale, permissions, GPS location (`"LAT LON"` or a moving route `run`/`bike`/`drive`, `none` clears it), `skin NAME` or `off` (this simulator only); home, resume, lock, unlock, recreate, restart, process-death |
 | `screen`, `check`, `wait_for`, `screenshot`, `logs` | reading and verifying |
 | `sequence` | `steps`, run in order on one simulator (below) |
@@ -244,6 +245,23 @@ The answers are built to be cheap to read:
 | `history` | the maps stored for the session's repository and profile, newest first: commit, date, screens, and what changed against the one before. With `screen` (a title or id): that screen's lineage, a line per commit that changed it (`visual`, `structure`, routes, texts). `screenshot` with `screen` and `commit` answers the stored picture. It only reads |
 | `compare` | how two simulators' screens differ: `-` only on the base, `+` only on the other, `>` moved, and the share of pixels that differ; `map` adds a picture of where |
 
+### A broadcast to the app
+
+```json
+{"action": "com.example.app.SET_FLAG", "extras": ["es:user=Ann Lee", "ez:debug=true"]}
+```
+
+- `broadcast` does what `adb shell am broadcast` does, with no adb on the device, so the app is not restarted for it. An
+  extra is `TYPE:KEY=VALUE`, the type `es` (string), `ez` (`true` or `false`), `ei` (int), `el` (long) or `ef` (float);
+  a value is taken as it is, whatever is in it. `component` (`PACKAGE/CLASS`) names one receiver. It goes to the app
+  alone: the engine refuses another package's component.
+- It answers when the receivers are done, with the result they set (`result=7, data="..."`) and what changed on screen.
+  `result=0` is also what a broadcast nobody hears has, so it does not say whether one did: the screen or `logs` does. A
+  receiver that is not done after 10 s is no longer waited for.
+- At launch: `launch` with `options` `--broadcast 'ACTION;es:KEY=VALUE;ez:KEY=true'` (repeatable, also in a
+  repository's options or a profile) sends one after the app's `Application.onCreate` and before its first screen. A value there has
+  no `;` in it and the action only letters, digits, `.`, `_` and `$`; the engine's `broadcast ACTION: result=N` line in `logs` says the result.
+
 ### Several steps in one call
 
 ```json
@@ -253,8 +271,8 @@ The answers are built to be cheap to read:
            {"tool": "check", "absent": ["Code expired"]}]}
 ```
 
-- A step is a tool and its arguments beside it: `tap`, `type`, `key`, `swipe`, `back`, `open_url`, `set`, `wait_for`,
-  `check` or `run_script`, and nothing else. No step runs a command: `run_script` runs a script the owner allowed, as
+- A step is a tool and its arguments beside it: `tap`, `type`, `key`, `swipe`, `back`, `open_url`, `broadcast`, `set`,
+  `wait_for`, `check` or `run_script`, and nothing else. No step runs a command: `run_script` runs a script the owner allowed, as
   ever. The sequence takes `sim` and `changes`, its steps do not, and `check`'s own judgement (`passed`) is not a step.
 - Every step is checked before the first one runs, so a wrong name or argument, or a script that is not allowed, is
   answered with `nothing was run`. A script is checked again when its turn comes.
@@ -564,7 +582,7 @@ beside it (one line per call: time, seconds into the video, tool, a short descri
 
 What is written about a call is its shape, never its content: `type` is "typed 14 characters"; `open_url` is the
 scheme alone for an app's own link and, for an http(s) link, host and path without query or fragment (a long or
-token-looking path segment becomes "…"); `set` is the setting's name (only if it is one of the known settings) without
+token-looking path segment becomes "…"); `broadcast` is its action without the extras; `set` is the setting's name (only if it is one of the known settings) without
 the value; `swipe` is its direction; a tapped or awaited text is "text of N characters"; `check` is how many texts it
 looked for. Typed text, query strings and values are not in `steps.jsonl` or the chapter names. The video itself is
 the screen as it was, so what was on screen is in it.

@@ -399,6 +399,19 @@ final class Simulator {
         return answer
     }
 
+    /// The same on a connection of its own, closed after it: for a command the engine answers late, behind which the
+    /// person's touches would wait (a connection's commands are answered in order).
+    func sendAside(_ command: String, timeout: TimeInterval) -> String {
+        precondition(!Thread.isMainThread)
+        guard let port = controlPort, let channel = ControlChannel(port: port, token: token, patience: 10) else { return "error: the simulator has gone, or does not answer" }
+        defer { channel.close() }
+        let done = DispatchSemaphore(value: 0)
+        var answer = ""
+        channel.send(command) { answer = $0; done.signal() }
+        guard done.wait(timeout: .now() + timeout) == .success else { return "error: no answer within \(Int(timeout)) s" }
+        return answer
+    }
+
     /// Text as typed, spaces and all.
     func type(_ text: String) {
         send("type64 " + Data(text.utf8).base64EncodedString())
