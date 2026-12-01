@@ -2005,6 +2005,27 @@ try:
         sys.exit(1)
     tools = listed["result"]["tools"]
     expect("tools are listed", {"launch", "tap", "type", "screen", "check", "screenshot", "logs"} <= {t["name"] for t in tools}, str([t["name"] for t in tools]))
+    # The published endpoint is lost while the app runs (removed, or put aside for one that names no process): the
+    # token is only in the app, so it writes the file again. Only on a state folder of the check's own.
+    if os.environ.get("GREENROOM_STATE"):
+        def published(by, seconds=8):
+            end = time.time() + seconds
+            while time.time() < end:
+                if running_pid() == by:
+                    return True
+                time.sleep(0.1)
+            return False
+        app_pid = running_pid()
+        os.remove(state)
+        again = published(app_pid)
+        with open(state + ".check", "w") as f:
+            f.write('{"pid": 0, "port": -5, "token": "none"}')
+        os.rename(state + ".check", state)
+        once_more = published(app_pid)
+        mode = oct(os.stat(state).st_mode & 0o777) if os.path.exists(state) else "none"
+        t, err, _ = call("app")
+        expect("the endpoint's file, removed and then replaced by one that names no process, is written again each time, for the user alone, and calls go on",
+               app_pid is not None and again and once_more and mode == "0o600" and not err, f"app {app_pid}, after removal {again}, after replacement {once_more}, mode {mode}, {t[:200]}")
     r = rpc("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "1999-01-01"}})
     expect("an unknown protocol version is refused", r.get("error", {}).get("code") == -32022, json.dumps(r))
 

@@ -647,8 +647,8 @@ enum AgentShim {
     static func endpoint() -> Endpoint? {
         guard let data = try? Data(contentsOf: AgentServer.file),
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let port = json["port"] as? Int, let token = json["token"] as? String,
-              let pid = (json["pid"] as? Int).flatMap({ Int32(exactly: $0) }), pid > 0,   // a number no process has must not end the shim
+              let port = json["port"] as? Int, (1...65_535).contains(port), let token = json["token"] as? String,
+              let pid = (json["pid"] as? Int).flatMap({ Int32(exactly: $0) }), pid > 0,   // a number no process or port has must not end the shim
               kill(pid, 0) == 0 else { return nil }
         return Endpoint(port: port, token: token, pid: pid)
     }
