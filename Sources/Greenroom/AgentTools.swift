@@ -39,15 +39,27 @@ final class AgentTools {
         /// The worktrees (paths) this connection's calls have named: a call that drives one's simulator is that session's.
         var worktrees: Set<String> = []
 
-        /// The agent behind the connection, as far as Greenroom can tell one from another: its process. Subagents
-        /// of one harness share it; a second session, or another harness, has its own. Nil: an older shim said none.
-        var agent: String? { parent.map(String.init) }
+        /// The agent behind the connection, as far as Greenroom can tell one from another: its process, named by
+        /// its id and when it started (an id alone is given to another process in time). Subagents of one harness
+        /// share it; a second session, or another harness, has its own. Nil: an older shim said none.
+        var agent: String? { parent.map { pid in AgentTools.started(pid).map { "\(pid)@\($0)" } ?? String(pid) } }
     }
 
-    /// Whether an agent's process still runs.
+    /// The second a process started in, as the system has it. Nil: there is no such process.
+    static func started(_ pid: Int32) -> Int? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard pid > 0, sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+        return Int(info.kp_proc.p_un.__p_starttime.tv_sec)
+    }
+
+    /// Whether an agent's process still runs: that process, not a later one with its id.
     static func alive(_ agent: String) -> Bool {
-        guard let pid = Int32(agent), pid > 0 else { return false }
-        return kill(pid, 0) == 0 || errno == EPERM
+        let parts = agent.split(separator: "@")
+        guard let pid = parts.first.flatMap({ Int32($0) }), pid > 0 else { return false }
+        guard parts.count == 2, let start = Int(parts[1]) else { return kill(pid, 0) == 0 || errno == EPERM }
+        return started(pid) == start
     }
 
     /// The person at the Mac paused the agent: actions are refused until it is lifted. Set on the main thread and

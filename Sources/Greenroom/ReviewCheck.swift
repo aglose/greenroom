@@ -145,6 +145,11 @@ enum ReviewCheck {
             w0.authors.append("200")
             expect(!w0.checkedByAnother(k1) && !PullVerdict.markdown(w0, head: "abc1234def", build: "k1", repository: nil).contains("second agent"), "an agent that builds the app is no longer a second one")
             expect(!PullVerdict.auto, "nothing is posted to a pull request unasked: the switch starts off")
+            let me = AgentTools.Connection(cwd: nil, parent: ProcessInfo.processInfo.processIdentifier).agent ?? ""
+            let stamp = me.split(separator: "@").last.flatMap { Int($0) } ?? 0
+            expect(me.hasPrefix("\(ProcessInfo.processInfo.processIdentifier)@") && abs(Date().timeIntervalSince1970 - Double(stamp)) < 3600 && AgentTools.alive(me)
+                   && !AgentTools.alive("\(ProcessInfo.processInfo.processIdentifier)@\(stamp - 5)") && !AgentTools.alive("0") && AgentTools.Connection().agent == nil,
+                   "an agent is its process and when that started: a later process with the same id is not it (\(me))")
 
             // Taking one session's device over, and the lanes calls run in.
             expect(AttentionState.judge(AttentionFacts(working: "Codex", taken: true)) == AttentionState(group: .needs, line: "You have the device: hand it back", tone: .warn),
@@ -477,7 +482,7 @@ enum ReviewCheck {
                    && said.contains("from https://example.invalid/browse/HS-12") && said.hasSuffix("tick each with check: criterion is its number"),
                    "spec with file reads the spec from the repository's own file: \(said)")
             var held = store.work(claimsPath)
-            expect(held.spec?.file == "specs/HS-12.md" && held.spec?.fileState == .untracked && held.spec?.criteria.count == 3 && held.authors == [String(author)], "it is kept with where it is from, and who declared it")
+            expect(held.spec?.file == "specs/HS-12.md" && held.spec?.fileState == .untracked && held.spec?.criteria.count == 3 && held.authors == [connection(author, claims).agent ?? "-"] && held.authors.first?.contains("@") == true, "it is kept with where it is from, and who declared it")
             choose(claims)
             await settle()
             expect(state()?.specSource == "From specs/HS-12.md · not committed yet" && state()?.specSourceWarns == true && state()?.specTitle == "Claims status self-service",
@@ -499,7 +504,7 @@ enum ReviewCheck {
             expect(said.contains("criterion 1 passed: The status shows on the claim's screen") && said.contains("the spec's file specs/HS-12.md changed: it has 2 criteria now")
                    && held.spec?.criteria.count == 2 && held.spec?.dropped?.map(\.text) == ["The next step is named, with its expected date"],
                    "a file that changed is read again before a criterion is ticked, and what it lost after failing is remembered: \(said)")
-            expect(held.checkedByAnother(held.spec!.criteria[0]) && held.spec?.criteria[0].by == String(second), "a criterion ticked by another agent than the one that declared or built is a second agent's")
+            expect(held.checkedByAnother(held.spec!.criteria[0]) && held.spec?.criteria[0].by == connection(second, claims).agent, "a criterion ticked by another agent than the one that declared or built is a second agent's")
             said = await ticked("PASS | ClaimActivity | the agent's word: no sign-in screen came", ["criterion": "2", "passed": true, "note": "no sign-in screen came"], as: author, in: claims)
             wb.reloadReview()
             let cs = state()?.criteria ?? []

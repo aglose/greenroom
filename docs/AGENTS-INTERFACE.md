@@ -447,7 +447,7 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
   For what texts cannot show, `check` with `criterion`, `passed` and `note` (and no `visible` or `absent`) records
   the agent's own judgement: its answer reads `PASS | Activity | the agent's word: ...`, and the person is shown
   it as the agent's word.
-  Who ticked is kept too. An agent is told from another by its process, which is what Greenroom can see: a
+  Who ticked is kept too. An agent is told from another by its process (its id and when it started), which is what Greenroom can see: a
   second session or another harness is another agent, subagents of one harness are one. A criterion ticked by an
   agent that neither built the session's app (`build`) nor declared its spec, while one that did still runs, is
   shown as checked "by a second agent". So a verifier that is to count as one runs as a session of its own and
