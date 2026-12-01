@@ -19,14 +19,16 @@ enum Surfaces {
     final class Watch {
         private let queue = DispatchQueue(label: "greenroom.surfaces.watch")
         private let timer: DispatchSourceTimer
-        private var most = 0.0
+        private var most = 0.0, least = Double.infinity
 
         init() {
             timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now(), repeating: 0.05)
             timer.setEventHandler { [weak self] in
                 guard let self else { return }
-                self.most = max(self.most, Surfaces.graphicsMB())
+                let now = Surfaces.graphicsMB()
+                self.most = max(self.most, now)
+                self.least = min(self.least, now)
             }
             timer.resume()
         }
@@ -34,11 +36,17 @@ enum Surfaces {
         deinit { timer.cancel() }
 
         /// The most it was since the last call, and starts over.
-        func takePeak() -> Double {
+        func takePeak() -> Double { take().most }
+
+        /// The most and the least it was since the last call, and starts over. The least is what is held all the
+        /// while: what comes for a second when a slider is drawn is not in it.
+        func take() -> (most: Double, least: Double) {
             queue.sync {
-                let peak = max(most, Surfaces.graphicsMB())
+                let now = Surfaces.graphicsMB()
+                let both = (max(most, now), min(least, now))
                 most = 0
-                return peak
+                least = .infinity
+                return both
             }
         }
     }
@@ -64,6 +72,18 @@ enum Surfaces {
         }
         walk(view)
         return out
+    }
+
+    /// How many views Tab goes through from the window's first before it is back at one it has been to, or nil when
+    /// the chain ends at a view that leads nowhere (Tab then stays where it is).
+    static func tabLoop(of window: NSWindow) -> Int? {
+        var seen = Set<ObjectIdentifier>(), at: NSView? = window.contentView, count = 0
+        while let view = at, count < 20_000 {
+            if !seen.insert(ObjectIdentifier(view)).inserted { return count }
+            at = view.nextKeyView
+            count += 1
+        }
+        return nil
     }
 
     struct Row {
@@ -137,7 +157,7 @@ enum Surfaces {
 /// has the story). So the check asks: was any of it taken when the window first showed; is a slider or a switch
 /// in the window while hidden; and, after each pane that has one was opened and closed, is any taken when the
 /// system says the screens changed (the check says so itself, and first proves with a hidden slider of its own
-/// that saying so is answered). It prints `[greenroom] surface: ok|FAIL|note ...` a step and ends `surface check:
+/// that saying so is answered), and does Tab still come round the window. It prints `[greenroom] surface: ok|FAIL|note ...` a step and ends `surface check:
 /// PASS|FAIL`; DIR gets `layers.txt` (every layer with a picture of its own or drawn apart) and a still of each
 /// state. Run it with `--background --agent-check` and `GREENROOM_STATE` set to an empty folder.
 enum SurfaceCheck {
@@ -192,7 +212,12 @@ enum SurfaceCheck {
                 say(nil, "\(name) open: graphics memory \(mb(watch.takePeak())) for a moment")
                 app.captureWindow(to: dir.appendingPathComponent(name.replacingOccurrences(of: " ", with: "-") + ".png"))
                 close()
-                after(2.5) { change("\(name) opened and closed", then: then) }
+                after(2.5) {
+                    // A view taken out of the window takes its link in Tab's chain with it (WhileShown mends it).
+                    let round = Surfaces.tabLoop(of: window)
+                    say(round != nil, "\(name) opened and closed: Tab still comes round the window" + (round.map { " (\($0) views)" } ?? ": the chain ends"))
+                    change("\(name) opened and closed", then: then)
+                }
             }
         }
 
@@ -269,8 +294,12 @@ enum SurfaceCheck {
                             visit("device pane", open: { wb.setShowingDevice(true) }, close: { wb.setShowingDevice(false) }) {
                                 visit("screenshot tests", open: { wb.toggleSnapshots(nil) }, close: { wb.toggleSnapshots(nil) }) {
                                     visit("screen map", open: { wb.toggleMap(nil) }, close: { wb.toggleMap(nil) }) {
-                                        visit("connect screen", open: { wb.connectAgents(nil) }, close: { connectStage(frame)?.cancelOperation(nil) }) {
+                                        // Its switch is on the last step: on the first there is none to draw.
+                                        visit("connect screen", open: { wb.connectAgents(nil); connectStage(frame)?.flow.step = ConnectFlow.steps }, close: { connectStage(frame)?.cancelOperation(nil) }) {
                                             visit("settings", open: { SettingsWindow.shared.show(tab: .general, activate: false) }, close: { SettingsWindow.shared.window?.close() }) {
+                                                // Asked again now that the panes are built: before any was, none could be found.
+                                                let left = Surfaces.knobs(under: frame).filter(\.hidden)
+                                                say(left.isEmpty, "\(left.count) sliders or switches in the window while hidden, after each was opened and closed" + (left.isEmpty ? "" : ": " + left.prefix(6).map(\.place).joined(separator: "; ")))
                                                 visibility()
                                             }
                                         }

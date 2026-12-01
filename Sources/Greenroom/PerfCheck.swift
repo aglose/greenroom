@@ -96,11 +96,14 @@ enum PerfCheck {
             let c0 = cpuSeconds(), t0 = Date()
             after(seconds) {
                 let pct = (cpuSeconds() - c0) / Date().timeIntervalSince(t0) * 100
-                let mb = footprintMB() - Surfaces.graphicsMB(), held = graphics.takePeak()
-                let allowed = still ? String(format: " (%.0f allowed)", graphicsBudgetMB) : ""
-                say(pct <= budget && mb <= footprintBudgetMB && (!still || held <= graphicsBudgetMB),
-                    String(format: "%@: app CPU %.1f%% of a core (at most %.0f), footprint %.0f MB without graphics (at most %.0f), graphics memory %.0f MB at most%@",
-                           label, pct, budget, mb, footprintBudgetMB, held, allowed))
+                let mb = footprintMB() - Surfaces.graphicsMB(), (held, kept) = graphics.take()
+                // With a slider on screen the most it was is the second one takes to draw, which no budget is put
+                // on; the least it was is what the step kept all the while, and a pane that kept its pictures
+                // would show there and nowhere else.
+                let allowed = String(format: " (%.0f allowed)", graphicsBudgetMB)
+                say(pct <= budget && mb <= footprintBudgetMB && kept <= graphicsBudgetMB && (!still || held <= graphicsBudgetMB),
+                    String(format: "%@: app CPU %.1f%% of a core (at most %.0f), footprint %.0f MB without graphics (at most %.0f), graphics memory %.0f MB kept%@ and %.0f MB at most%@",
+                           label, pct, budget, mb, footprintBudgetMB, kept, allowed, held, still ? allowed : ""))
                 then()
             }
         }

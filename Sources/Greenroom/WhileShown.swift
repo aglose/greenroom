@@ -44,7 +44,13 @@ final class WhileShown: NSView {
             NSLayoutConstraint.activate(edges)
         } else if !shown, content.superview === self {
             content.removeFromSuperview()   // its constraints to this view go with it, and come back when it does
+        } else {
+            return
         }
+        // Tab goes from view to view along a chain AppKit works out once. A view taken out takes its link with
+        // it, and the chain ended there: after the Connect screen was left, Tab no longer came round the window.
+        // This asks for the chain to be worked out again, which AppKit does at the next Tab and not here.
+        window?.recalculateKeyViewLoop()
     }
 
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); settle() }
