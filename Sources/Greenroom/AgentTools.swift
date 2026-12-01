@@ -287,7 +287,7 @@ final class AgentTools {
          schema(["text": str, "bounds": bool])),
         ("check", "Verify the screen in one call: every text in visible must be on screen, none in absent. Answers PASS or FAIL with what is wrong. "
             + "criterion says which of the spec's criteria this check is about: a pass ticks it for the person, a fail marks it failed, "
-            + "with the moment in the recording. For a criterion texts cannot show (a colour, a layout you looked at in a screenshot) "
+            + "with the moment in the recording. With worktree and the sim of an APK launched beside the session it ticks too, and says which APK it was seen on. For a criterion texts cannot show (a colour, a layout you looked at in a screenshot) "
             + "give criterion with passed and note instead of visible and absent: it is shown as your word.",
          schema(["visible": strings, "absent": strings,
                  "criterion": ["type": "string", "description": "the criterion's number in the spec (1 is the first; several as \"2,3\") or its text"],
@@ -363,7 +363,7 @@ final class AgentTools {
                 // The named worktree's own simulator, not whichever one runs.
                 if args["sim"] == nil {
                     guard let s = simulator(ofSession: mine) else {
-                        let why = "\(mine.branch ?? mine.shortHead) has no simulator running: launch with worktree starts it"
+                        let why = "\(mine.branch ?? mine.shortHead) has no simulator running: launch with worktree starts it (link_apk makes an APK its build), and sim names one that runs beside it"
                         report(name, why, failed: true, connection)
                         throw Failure(message: why)
                     }

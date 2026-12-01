@@ -31,10 +31,11 @@ enum PullVerdict {
         var parts = [head, answer(work, head: head)?.rawValue ?? "-"]
         if let spec = work.spec {
             parts.append(spec.title)
-            for c in spec.criteria { parts.append("\(c.state.rawValue)|\(c.said == nil ? "seen" : "said")|\(work.checkedByAnother(c))|\(c.text)") }
-            for d in spec.dropped ?? [] { parts.append("dropped|\(d.state.rawValue)|\(d.text)") }
+            for c in spec.criteria { parts.append("\(c.state.rawValue)|\(c.said == nil ? "seen" : "said")|\(work.checkedByAnother(c))|\(c.text)" + (c.beside.map { "|beside \($0)" } ?? "")) }
+            for d in spec.dropped ?? [] { parts.append("dropped|\(d.state.rawValue)|\(d.text)" + (d.beside.map { "|beside \($0)" } ?? "")) }
         } else {
-            parts.append("checks \(work.checks.filter(\.passed).count)/\(work.checks.count)")
+            let known = work.checks.filter { $0.beside == nil }
+            parts.append("checks \(known.filter(\.passed).count)/\(known.count)")
         }
         return SHA256.hash(data: Data(parts.joined(separator: "\n").utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
@@ -98,7 +99,7 @@ enum PullVerdict {
             } else {
                 out.append("| # | Criterion | Result |")
                 out.append("| --- | --- | --- |")
-                var others: [Int] = [], words: [Int] = []
+                var others: [Int] = [], words: [Int] = [], beside: [Int] = []
                 for (i, c) in spec.criteria.enumerated() {
                     var result: String
                     switch c.state {
@@ -109,7 +110,10 @@ enum PullVerdict {
                         result = "**FAILED**" + (c.note.map { ": " + plain($0, cell: true) } ?? "")
                     }
                     if c.state != .none {
-                        if build != nil, c.build != build { result += " (on an older build)" }
+                        if let on = c.on(build) {
+                            result += " (\(plain(on, cell: true)))"
+                            if c.beside != nil { beside.append(i + 1) }
+                        }
                         if c.said != nil { words.append(i + 1) }
                         if work.checkedByAnother(c) { others.append(i + 1) }
                     }
@@ -124,12 +128,15 @@ enum PullVerdict {
                 if !others.isEmpty {
                     notes.append("\(others.count == spec.criteria.count ? "Every criterion was" : "Criteri\(others.count == 1 ? "on" : "a") \(list(others)) \(others.count == 1 ? "was" : "were")") checked by a second agent, not the one that built the app.")
                 }
+                if !beside.isEmpty {
+                    notes.append("Criteri\(beside.count == 1 ? "on" : "a") \(list(beside)) \(beside.count == 1 ? "was" : "were") checked on an APK that ran beside the session, which Greenroom does not take for a build of this commit.")
+                }
                 if !words.isEmpty {
                     notes.append("Criteri\(words.count == 1 ? "on" : "a") \(list(words)) \(words.count == 1 ? "is" : "are") the agent's own judgement, which Greenroom did not see for itself.")
                 }
             }
             for d in spec.dropped ?? [] {
-                notes.append("Taken out of the spec after it had \(d.state == .failed ? "**failed**" : "passed"): \u{201C}\(plain(d.text))\u{201D}")
+                notes.append("Taken out of the spec after it had \(d.state == .failed ? "**failed**" : "passed")\(d.beside.map { " on \(plain($0)), beside the session" } ?? ""): \u{201C}\(plain(d.text))\u{201D}")
             }
         } else {
             let mine = work.checks(on: build)

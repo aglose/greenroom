@@ -98,7 +98,7 @@ extension AgentTools {
         // What was taken out since the spec was last said: the agent is told the person sees it.
         let before = Set((old?.dropped ?? []).map(\.text))
         for d in spec.dropped ?? [] where !before.contains(d.text) {
-            lines.append("taken out after it had \(d.state == .failed ? "failed" : "passed"), which the person is shown: \(d.text)")
+            lines.append("taken out after it had \(d.how), which the person is shown: \(d.text)")
         }
         return (lines + notes).joined(separator: "\n")
     }
@@ -153,8 +153,8 @@ extension AgentTools {
         switch c.state {
         case .none: return "[ ]"
         // With no build known (after a restart, before the session's simulator runs) nothing says the tick is old.
-        case .passed: return build == nil || c.build == build ? "[passed]" : "[passed on an older build]"
-        case .failed: return build == nil || c.build == build ? "[FAILED]" : "[failed on an older build]"
+        case .passed: return c.on(build).map { "[passed \($0)]" } ?? "[passed]"
+        case .failed: return c.on(build).map { "[failed \($0)]" } ?? "[FAILED]"
         }
     }
 
@@ -162,7 +162,8 @@ extension AgentTools {
 
     /// `check` answered: it counts for the session whose simulator it looked at, else the caller's (WorkStore), and
     /// ticks the criteria it named. Answers the lines to add to the tool's answer about those. A call that names its
-    /// worktree ticks that session's: its own word, or texts seen on a simulator of that session.
+    /// worktree ticks that session's: its own word, or texts seen on a simulator of that session or of none (an APK
+    /// launched beside it, which is said with the tick). Never texts seen on another session's simulator.
     func noteCheck(_ line: String, _ args: [String: Any], _ connection: Connection) -> String? {
         let sim = currentSim ?? (try? self.sim(args))
         let named: String? = (args["criterion"] as? String) ?? (args["criterion"] as? Int).map(String.init)
@@ -180,15 +181,25 @@ extension AgentTools {
             let path = s.worktree.path
             let passed = line.hasPrefix("PASS")
             var lines: [String] = [], found: [Int] = []
-            if connection.asked, !word, let mine = connection.session, owner?.worktree.path != mine.worktree.path {
-                let whose = owner.map { "\($0.branch ?? $0.shortHead)'s" } ?? "no session's"
-                if named != nil { lines.append("criterion: this simulator is \(whose), not \(mine.branch ?? mine.shortHead)'s, so nothing was ticked (leave sim out for its own)") }
-                if owner == nil { return lines.first }   // seen on no session's app: it counts for none
+            // Seen on a simulator that is not the session's: it is not claimed to be of the session's build, unless it
+            // runs the stored file of that very one, and what it was seen on is kept.
+            let current = sessions.currentBuild(of: s)?.key
+            let strange = sim.flatMap { owner?.worktree.path == path ? nil : $0.apk }
+            let beside: String? = strange.flatMap { apk in
+                guard let stored = sessions.store.key(ofStored: apk) else { return String(apk.lastPathComponent.filter { !$0.isNewline }.prefix(100)) }
+                return stored == current ? nil : "build \(stored.prefix(8))"
+            }
+            if connection.asked, !word, let mine = connection.session, let owner, owner.worktree.path != mine.worktree.path {
+                let whose = owner.branch ?? owner.shortHead
+                if named != nil { lines.append("criterion: this simulator is \(whose)'s, not \(mine.branch ?? mine.shortHead)'s, so nothing was ticked (leave sim out for its own)") }
             } else if let named, !named.trimmingCharacters(in: .whitespaces).isEmpty {
                 if let spec = WorkStore.shared.work(path).spec {
                     let r = spec.indices(named)
                     found = r.found
                     for i in r.found { lines.append("criterion \(i + 1) \(passed ? "passed" : "FAILED"): \(spec.criteria[i].text)") }
+                    if let beside, !r.found.isEmpty {
+                        lines.append("the person is told it was on \(beside), beside the session (link_apk, then launch with no apk, makes an APK the session's build)")
+                    }
                     for u in r.unknown { lines.append("no criterion \(ScreenNode.quote(u)): the spec has \(spec.criteria.count) (call spec)") }
                 } else {
                     lines.append("criterion: this session has no spec yet (call spec first)")
@@ -199,15 +210,16 @@ extension AgentTools {
             // those still runs (an agent that was restarted has a new process too, and is not a second one).
             let authors = WorkStore.shared.work(path).authors
             let other = connection.agent.map { me in !authors.contains(me) && authors.contains(where: Self.alive) } ?? false
-            WorkStore.shared.noteCheck(path, passed: passed, summary: line, build: sessions.currentBuild(of: s)?.key, criteria: found,
-                                       why: (why?.isEmpty ?? true) ? nil : why, moment: self.recording.moment(for: path),
-                                       said: said, by: connection.agent, other: other)
+            WorkStore.shared.noteCheck(path, passed: passed, summary: line, build: beside == nil ? current : nil, criteria: found,
+                                       why: (why?.isEmpty ?? true) ? nil : why, moment: strange == nil ? sim.flatMap { self.recording.moment(of: $0) } : nil,
+                                       said: said, by: connection.agent, other: other, beside: beside)
             if let changed { lines.append(changed) }
             if !found.isEmpty, let spec = WorkStore.shared.work(path).spec {
-                let left = spec.criteria.filter { $0.state == .none }.count
-                let failed = spec.criteria.filter { $0.state == .failed }.count
-                if left == 0, failed == 0 { lines.append("every criterion has passed: call review when you are done") }
-                else { lines.append("\(left) not checked yet" + (failed > 0 ? ", \(failed) failed" : "")) }
+                // By their numbers: a count ("2 not checked yet") reads as one.
+                func numbers(_ state: Work.Spec.Criterion.State) -> String { spec.criteria.indices.filter { spec.criteria[$0].state == state }.map { String($0 + 1) }.joined(separator: ", ") }
+                let left = numbers(.none), failed = numbers(.failed)
+                if left.isEmpty, failed.isEmpty { lines.append("every criterion has passed: call review when you are done") }
+                else { lines.append([left.isEmpty ? nil : "not checked yet: " + left, failed.isEmpty ? nil : "failed: " + failed].compactMap { $0 }.joined(separator: "; ")) }
             }
             return lines.isEmpty ? nil : lines.joined(separator: "\n")
         }

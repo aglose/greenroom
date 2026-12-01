@@ -47,9 +47,10 @@ final class AgentRecording {
         return newest[worktree].map { ($0, false) }
     }
 
-    /// Where a session's recording is now: the file and the second in it (for a check's moment). Nil: none is being taken.
-    func moment(for worktree: String) -> (recording: String, second: Double)? {
-        guard let t = takes.values.first(where: { $0.session == worktree && ScreenRecording.shared.recorder(for: $0.sim) != nil }) else { return nil }
+    /// Where a simulator's recording is now: the file and the second in it (for a check's moment). Nil: none is being
+    /// taken. Of the simulator and not of a session, which can have another one recorded at the same time.
+    func moment(of sim: Simulator) -> (recording: String, second: Double)? {
+        guard let t = takes[ObjectIdentifier(sim)], ScreenRecording.shared.recorder(for: sim) != nil else { return nil }
         return (t.file.path, max(0, Date().timeIntervalSince(t.started)))
     }
 

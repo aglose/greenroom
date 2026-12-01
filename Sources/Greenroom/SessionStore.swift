@@ -91,6 +91,13 @@ final class SessionStore {
         return hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// The key of the build a file is, when it is a stored one (`builds/<key>/app.apk`, whose bytes are the key's).
+    func key(ofStored apk: URL) -> String? {
+        let builds = self.builds.resolvingSymlinksInPath().path + "/", path = apk.resolvingSymlinksInPath().path
+        guard path.hasPrefix(builds), apk.lastPathComponent == "app.apk" else { return nil }
+        return path.dropFirst(builds.count).split(separator: "/").first.map(String.init)
+    }
+
     /// Files `apk` as a build: `builds/<key>/app.apk` (cloned, else copied) and `build.json`. A build already stored
     /// under its key is not written again; the existing record stays, as the first source of a build is its source.
     /// If `prNumber` is supplied for an already-stored build that lacked one, its metadata is updated with that PR link.
