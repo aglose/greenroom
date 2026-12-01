@@ -137,17 +137,31 @@ def clean(data, name):
     die(f"{name} is cut short")
 
 
+FOOT = re.compile(r"(?:^|\n)(🤖 Generated with [^\n]*)\s*$")
+
+
+def foot_of(body):
+    m = FOOT.search(body)
+    return m.group(1) if m else ""
+
+
+def before_foot(body):
+    body = FOOT.sub("", body).rstrip()
+    return body + "\n\n" if body else ""
+
+
 def with_pictures(body, text, replace):
     lines, found = body.split("\n"), section(body)
     if not found:
-        return (body.rstrip() + "\n\n" if body.strip() else "") + f"## Screenshots\n\n{text}\n"
+        # An empty section at the end is filled as one that was there.
+        return with_pictures(f"{before_foot(body)}## Screenshots\n\n{foot_of(body)}", text, replace)
     start, end = found
     kept = "" if replace else "\n".join(lines[start:end]).strip()
     # The attribution a description ends with belongs to the description and not to its last section.
     tail = "\n".join(lines[end:]).strip()
-    if m := re.search(r"(?:^|\n)(🤖 Generated with [^\n]*)\s*$", "\n".join(lines[start:end])):
-        kept = kept.replace(m.group(1), "").strip()
-        tail = (tail + "\n\n" + m.group(1)).strip()
+    if foot := foot_of("\n".join(lines[start:end])):
+        kept = FOOT.sub("", kept).strip()
+        tail = (tail + "\n\n" + foot).strip()
     parts = ["\n".join(lines[:start]).rstrip(), kept, text, tail]
     return "\n\n".join(p for p in parts if p) + "\n"
 
@@ -232,9 +246,11 @@ def self_test():
     expect(not passes(f"## Screenshots\n![x](https://raw.githubusercontent.com/{REPO}/main/x.png)"), "one by branch fails")
     foot = "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
     one = with_pictures(f"What\n\n{foot}\n", f"![x]({raw})", False)
-    expect(passes(one) and one.startswith("What"), "a description without the section gets it")
+    expect(passes(one) and one.startswith("What") and one.endswith(foot + "\n") and one.count("🤖") == 1,
+           "a description without the section gets it, above the attribution")
+    expect(with_pictures("", "x", False) == "## Screenshots\n\nx\n", "so does an empty one")
     two = with_pictures(f"What\n\n## Screenshots\n\n![x]({raw})\n\n{foot}", f"![y]({own})", False)
-    expect(len(pictures(two)[0]) == 2 and two.endswith(foot + "\n"), "more are added, and the attribution stays last")
+    expect(len(pictures(two)[0]) == 2 and two.count("🤖") == 1 and two.endswith(foot + "\n"), "more are added, and the attribution stays last")
     three = with_pictures(f"## Screenshots\n\n![x]({raw})\n\n## Verified\n\nyes", f"![y]({own})", True)
     expect(pictures(three)[0] == [own] and three.endswith("## Verified\n\nyes\n"), "--replace changes that section only")
     chunk = lambda k, d: struct.pack(">I", len(d)) + k + d + b"0000"
