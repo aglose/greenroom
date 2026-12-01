@@ -86,6 +86,8 @@ enum UnreachableCheck {
         expect(notes == ["api.example.test:443 offers h2 alone: carried as a tunnel, so no inspector rule applies to it",
                          "cdn.example.test:443 connected directly by okhttp3.Factory (it makes only connected sockets): no rule, mapping or condition reaches it"],
                "the engine's lines about connections no rule reaches, each once: \(notes)")
+        expect(AgentTools.ruleNotes(log: "[apksim] network: api.example.com:443 offers h2 alone and no inspector rule concerns it: carried as a tunnel\n").isEmpty,
+               "an HTTP/2 client's tunnel is no note: a rule reaches it")
         expect(AgentTools.ruleNotes(log: "[apksim] network: reset GET https://a/b (flaky)\n").isEmpty, "other network lines are no note")
 
         print(ok ? "[greenroom] unreachable: all ok" : "[greenroom] unreachable: FAILED")

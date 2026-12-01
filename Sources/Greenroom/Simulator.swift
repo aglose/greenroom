@@ -157,6 +157,10 @@ final class Simulator {
         let pipe = Pipe()
         process.executableURL = launcher
         var control = ["--headless", "--control", "auto"]
+        // An app that restarts its own process ends its simulator, as it always has here. The engine (0.73.0 on) would
+        // launch it again behind the same process and port, with every connection closed: this simulator connects once,
+        // so it would go on as running with a still picture and a control channel that answers nothing.
+        if Engine.shared.supportsNoRelaunch { control.append("--no-relaunch-on-exit") }
         if controlToken {
             // A token only this app and the engine know: no other program on this Mac can drive the simulator.
             var bytes = [UInt8](repeating: 0, count: 24)

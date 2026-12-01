@@ -146,8 +146,14 @@ final class Engine {
     /// Whether this engine has `--control-token-file` (apksim after 0.53.0): its control channel then answers
     /// only this app. Older engines answer any program on this Mac.
     private(set) lazy var supportsControlToken: Bool = {
-        (try? String(contentsOf: launcher, encoding: .utf8))?.contains("--control-token-file") ?? false
+        launcherText.contains("--control-token-file")
     }()
+
+    /// Whether this engine has `--no-relaunch-on-exit` (apksim 0.73.0 and later, which by default launches an app again
+    /// when it restarts its own process).
+    private(set) lazy var supportsNoRelaunch: Bool = launcherText.contains("--no-relaunch-on-exit")
+
+    private lazy var launcherText = (try? String(contentsOf: launcher, encoding: .utf8)) ?? ""
 
     var engineState: URL { state.appendingPathComponent("engine", isDirectory: true) }
     var logs: URL { state.appendingPathComponent("logs", isDirectory: true) }

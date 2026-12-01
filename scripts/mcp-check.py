@@ -1284,6 +1284,15 @@ def hook_restarts(a, sim, state_dir, expect):
                 expect("... but not for ever, and says that the app runs on other data", sim is not None and took > 20 and "on OTHER data of its slot" in t, f"{took:.1f} s {t}")
     sim = sim or last
     if sim:
+        # An app that restarts its own process: the engine would launch it again (0.73.0 on) with every connection closed.
+        a.call("open_url", sim=sim, url="apksim://exit?kind=restart")
+        line, end = "", time.time() + 30
+        while time.time() < end:
+            line = next((l for l in a.call("simulators")[0].split("\n") if l.split()[:1] == [sim]), "")
+            if " running " not in line:
+                break
+            time.sleep(0.5)
+        expect("an app that restarts its own process ends its simulator, rather than leave it running on a still picture", " running " not in line, line)
         a.call("close", sim=sim)
 
 def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, expect):
