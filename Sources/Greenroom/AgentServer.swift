@@ -102,7 +102,9 @@ final class AgentServer {
 
     /// Where the server is and the token it wants, for the shim: a file only the user can read.
     private func publish() {
-        try? Engine.shared.prepare()
+        // On the main thread, where simulators are started: `prepare` clears what an earlier run left (tokens, throwaway
+        // data) only while none is on the stage, and must not look while one is being put there.
+        DispatchQueue.main.sync { try? Engine.shared.prepare() }
         let json: [String: Any] = ["port": Int(port), "token": token, "pid": Int(ProcessInfo.processInfo.processIdentifier)]
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
         let file = AgentServer.file

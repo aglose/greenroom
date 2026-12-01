@@ -2,10 +2,12 @@ import Foundation
 
 /// A blocking TCP socket to the engine on this Mac's loopback interface.
 final class LoopbackSocket {
-    private(set) var fd: Int32 = -1
+    /// The descriptor, this object's for as long as it lives: a reader's thread reads it while another thread closes
+    /// the connection, and a number given back to the system could by then be another file's.
+    let fd: Int32
 
     init?(port: Int) {
-        fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         var one: Int32 = 1
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -18,14 +20,14 @@ final class LoopbackSocket {
         let ok = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
         }
-        if ok != 0 { Darwin.close(fd); fd = -1; return nil }
+        if ok != 0 { Darwin.close(fd); return nil }
+        self.fd = fd
     }
 
-    deinit { close() }
+    deinit { Darwin.close(fd) }
 
-    func close() {
-        if fd >= 0 { shutdown(fd, SHUT_RDWR); Darwin.close(fd); fd = -1 }
-    }
+    /// Ends the connection: a read that waits on it returns, and every later read and write fails. From any thread.
+    func close() { shutdown(fd, SHUT_RDWR) }
 
     @discardableResult
     func write(_ data: [UInt8]) -> Bool {

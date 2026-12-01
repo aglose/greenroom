@@ -120,8 +120,12 @@ struct ScreenNode {
 /// reference means the same node for as long as it is on screen. A node keeps its reference when its text is the
 /// same (it may have moved: a scroll) or when other text is in the same place (a counter).
 final class ScreenTree {
-    private(set) var nodes: [ScreenNode] = []
+    var nodes: [ScreenNode] { lock.lock(); defer { lock.unlock() }; return held }
+    private var held: [ScreenNode] = []
     private var sequence = 0
+    /// Calls on one simulator run one at a time, each in that simulator's lane, but not every reader is in it: a launch
+    /// that finds the session's simulator running reads its screen from the launch's own lane (AgentServer).
+    private let lock = NSLock()
 
     /// How much of a change an answer lists (an action's `changes`): nothing but the counts; a few lines; what fits
     /// (30 changes, or the new screen); or every change.
@@ -204,7 +208,8 @@ final class ScreenTree {
 
     @discardableResult
     func update(_ fresh: [ScreenNode]) -> Change {
-        let old = nodes
+        lock.lock(); defer { lock.unlock() }
+        let old = held
         var new = fresh
         var free = Array(old.indices)
         func take(_ i: Int, for n: inout ScreenNode) {
@@ -237,7 +242,7 @@ final class ScreenTree {
             sequence += 1
             new[k].ref = "e\(sequence)"
         }
-        nodes = new
+        held = new
         return Change(added: new.filter(\.isNew), removed: free.map { old[$0] },
                       changed: new.filter { !$0.isNew && ($0.oldLabel != $0.label || $0.oldClick != $0.click) }, now: new, before: old.count)
     }
