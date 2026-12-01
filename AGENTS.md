@@ -1,0 +1,71 @@
+# Working on Greenroom
+
+Greenroom is a Mac app that runs Android APKs in simulators (the bundled apksim engine) and lets coding agents drive
+them over the Model Context Protocol, beside the person at the Mac. This file is for an agent changing Greenroom
+itself. README.md says what the app does; docs/PLAN.md what is built and what was measured on the way.
+
+## The shape of it
+
+- One Swift Package Manager target, `Sources/Greenroom`, one flat folder. No Xcode project, no `swift test`.
+- AppKit, not SwiftUI (a handful of screens are SwiftUI; new work follows the file it is in). Runs on macOS 14 and
+  later: check an API's availability in Apple's documentation, do not guess.
+- One dependency, Sparkle, pinned exactly. Add none without the owner's say.
+- The app makes no network connection of its own (PRIVACY.md; `scripts/network-check.sh` holds it to that). Add no
+  networking, telemetry or logging of what is the person's.
+- `main.swift` reads the flags; `AppDelegate.swift` starts the app; `Workbench.swift` is the main window;
+  `SessionsController.swift` the sidebar; `Engine.swift` the only place that starts the engine; `Agent*.swift` the
+  agent interface (docs/AGENTS-INTERFACE.md); `plugin/` the Claude Code plugin.
+
+## Building
+
+```bash
+swift build                               # .build/debug/Greenroom, the bare executable (about 40 s from clean)
+scripts/bundle.sh --variant debug         # build/Greenroom Debug.app, with the engine inside
+scripts/bundle.sh --check                 # the release build and every check CI runs: 6 to 35 minutes
+```
+
+- CI builds with the runner image's default Xcode, which can be older than yours (`.github/workflows/ci.yml`): use
+  no language feature newer than the package's tools version asks for.
+- Every debug build shares one bundle id and one state folder. Quit the Greenroom Debug that is running before
+  opening another, and open the new one yourself.
+- Run `scripts/bundle.sh --check` on a commit in a throwaway `git clone --local`, never in the checkout being
+  edited: a source that changes during the build fails it.
+
+## Checks
+
+There are no unit tests. A check is a flag, `Greenroom --<name>-check`, and its code a `*Check.swift` file: it prints
+`[greenroom] <name>: ok|FAIL <what>` a step and exits 0 or 1. Ones that need no window are run from `main.swift`
+before the app starts; the others from `AppDelegate.swift`.
+
+- New behaviour comes with a check, or a step in one. A check that needs no window or state goes into
+  `scripts/bundle.sh --check` too, which is what CI runs.
+- **Never run a check on the owner's state.** `GREENROOM_STATE` counts only with `--agent-check` on the command
+  line; without it a check uses the real `~/Library/Application Support/Greenroom`, shows the owner's sessions and
+  can start fetches in their repositories. The form is:
+  `GREENROOM_STATE=<empty folder> GREENROOM_ENGINE=<engine> .build/debug/Greenroom --background --agent-check --<name>-check ...`
+  A few checks keep their state in a DIR argument instead (`Engine.swift` lists them). A new check that opens a
+  window refuses to run otherwise.
+- A check reads made-up files it wrote itself, never `~/.claude` or anything else of the person's.
+- A copy of the app that is running is the owner's: do not quit it, relaunch it or drive it for a test.
+
+## Writing the code
+
+- Comments are plain sentences that say why: what was measured, what went wrong before, which issue. Match them.
+- Threads: the package is in the Swift 5 language mode, so the compiler does not catch a data race. The window and
+  everything it shows are the main thread's; other work has a named `DispatchQueue` or a lock. Follow what the file
+  already does, and keep shared state under the lock or queue it already has.
+- Never wait on a program on the main thread. `Git.run` and `Git.exec` run one in its turn on a thread of its own;
+  use them for git, and read `Git.swift` before starting a `Process` another way.
+- The app is open all day beside working agents. Work that follows a timer or a file-system event must cost in
+  step with what changed, not with how many sessions, transcripts or worktrees there are; measure it
+  (`sample PID 20 1`, `footprint PID`, `heap PID -sortBySize`) before and after, and say what you measured.
+- Split a file when you add a type of its own to one already past a thousand lines.
+
+## Commits and pull requests
+
+- A title is a sentence that says what is now true: "Closing the last sidebar row's simulator no longer crashes".
+- `main` changes only through a pull request whose `build` check passed, squash-merged. One that changes only
+  Markdown or `docs/` needs no Mac runner and skips the build.
+- Nothing personal in anything pushed: no address but the noreply one, no hostname, no path under a home folder.
+- Leave `.github/workflows/release.yml`, signing and `engine.lock` alone unless that is the task.
+- Releases: `.claude/skills/release` and docs/RELEASING.md.
