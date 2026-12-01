@@ -73,14 +73,29 @@ enum PerfCheck {
             exit(1)
         }
         func after(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+        /// The footprint once it has settled. The system holds the window's pictures for us (about 110 MB) for a
+        /// second now and then, as it does when the window first shows: that is the peak's budget to judge, not a
+        /// step's. A reading over the budget is taken again, up to three times a second and a half apart, and the
+        /// lowest counts; `spike` is the first reading when it was passed over.
+        func settled(_ then: @escaping (_ mb: Double, _ spike: Double?) -> Void) {
+            let first = footprintMB()
+            func again(_ lowest: Double, _ left: Int) {
+                guard lowest > footprintBudgetMB, left > 0 else { then(lowest, lowest < first ? first : nil); return }
+                after(1.5) { again(min(lowest, footprintMB()), left - 1) }
+            }
+            again(first, 3)
+        }
         /// The app's CPU over `seconds`, as a percent of one core.
         func measure(_ label: String, _ seconds: Double, budget: Double = cpuBudget, then: @escaping () -> Void) {
             let c0 = cpuSeconds(), t0 = Date()
             after(seconds) {
-                let pct = (cpuSeconds() - c0) / Date().timeIntervalSince(t0) * 100, mb = footprintMB()
-                say(pct <= budget && mb <= footprintBudgetMB,
-                    String(format: "%@: app CPU %.1f%% of a core (at most %.0f), footprint %.0f MB (at most %.0f)", label, pct, budget, mb, footprintBudgetMB))
-                then()
+                let pct = (cpuSeconds() - c0) / Date().timeIntervalSince(t0) * 100
+                settled { mb, spike in
+                    let held = spike.map { String(format: "; %.0f MB for a moment", $0) } ?? ""
+                    say(pct <= budget && mb <= footprintBudgetMB,
+                        String(format: "%@: app CPU %.1f%% of a core (at most %.0f), footprint %.0f MB (at most %.0f)%@", label, pct, budget, mb, footprintBudgetMB, held))
+                    then()
+                }
             }
         }
         /// A Claude Code session at work beside 1,200 others: one transcript written to four times a second, which
