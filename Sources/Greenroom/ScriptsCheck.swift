@@ -154,6 +154,39 @@ enum ScriptsCheck {
             Scripts.approve(seen, true); Scripts.approve(later, true)
             r = await sequence([["tool": "run_script", "name": "seen.sh"], ["tool": "check", "visible": ["FAB clicks"]]])
             expect("a sequence runs an allowed script, its secrets masked", !r.failed && r.text.contains("secret=••••") && !r.text.contains(secret) && r.text.contains("2 check: PASS"), r.text)
+            // 3a''. A text that goes while a check waits for the screen to settle (#161): seen as it began, so it counts.
+            func leaving(_ steps: [[String: Any]]) async -> (text: String, failed: Bool) {
+                AgentTools.beforeCheckSettles = { s in
+                    guard let (x, y) = tools.nodes(s).first(where: { $0.label == "Trips" })?.center else { return }
+                    _ = s.sendSync("tap \(x) \(y)")
+                }
+                let r = await sequence(steps)
+                AgentTools.beforeCheckSettles = nil
+                _ = await sequence([["tool": "tap", "text": "Home"], ["tool": "wait_for", "text": "FAB clicks"]])
+                return r
+            }
+            r = await leaving([["tool": "wait_for", "text": "FAB clicks"], ["tool": "check", "visible": ["FAB clicks"]]])
+            expect("a check passes on a text that goes before the screen settles, and says so",
+                   !r.failed && r.text.contains("2 check: PASS") && r.text.contains("gone when the screen settled: \"FAB clicks\""), r.text)
+            r = await leaving([["tool": "check", "visible": ["Italian vacation"], "absent": ["FAB clicks"]]])
+            expect("... and on one that comes only then, with what must be absent asked of the settled screen",
+                   !r.failed && r.text.contains("1 check: PASS") && !r.text.contains("gone when the screen settled"), r.text)
+            r = await leaving([["tool": "check", "absent": ["Italian vacation"]]])
+            expect("... which fails when it has come by then", r.text.contains("1 check: FAIL") && r.text.contains("on screen but should not be: \"Italian vacation\""), r.text)
+            // A slowed transition (20 times) is still moving when a tap gives up settling: the wait before a check adds no settling of its own.
+            r = await sequence([["tool": "set", "setting": "animscale", "value": "20"], ["tool": "tap", "text": "Trips"], ["tool": "wait_for", "text": "Italian vacation"],
+                                ["tool": "check", "visible": ["Italian vacation"]]])
+            // Whatever it answered, the steps below are on the first screen at the usual speed.
+            _ = await sequence([["tool": "set", "setting": "animscale", "value": "1"]])
+            _ = await sequence([["tool": "tap", "text": "Home"], ["tool": "wait_for", "text": "FAB clicks"]])
+            expect("a wait_for before a check leaves the settling to it", !r.failed && r.text.contains("2 tap: ") && r.text.contains("tapped \"Trips\" (still animating)")
+                   && r.text.contains("3 wait_for: ") && !r.text.contains(" ms (still animating)") && r.text.contains("4 check: PASS"), r.text)
+            // `exact`: a label that begins with the text is not it, and neither is the text in another case.
+            r = await sequence([["tool": "check", "visible": ["fab CLICKS"]], ["tool": "check", "visible": ["Add", "Trips"], "absent": ["FAB clicks", "add", "ADD"], "exact": true],
+                                ["tool": "wait_for", "text": "Add", "exact": true], ["tool": "wait_for", "text": "add", "exact": true, "gone": true]])
+            expect("check and wait_for match part of a text in any case, and with exact the whole text as written", !r.failed && r.text.contains("all 4 steps ran"), r.text)
+            r = await sequence([["tool": "check", "visible": ["trips"], "exact": true]])
+            expect("... so one in another case is not on screen", r.text.contains("1 check: FAIL") && r.text.contains("not on screen: \"trips\""), r.text)
             let edits = agentScript("edits.sh", "echo 'echo edited' >> \"\(later.url.path)\"\n")
             Scripts.approve(edits, true)
             r = await sequence([["tool": "run_script", "name": "edits.sh"], ["tool": "run_script", "name": "later.sh"], ["tool": "back"]])

@@ -217,8 +217,14 @@ The answers are built to be cheap to read:
 - **`changes` on an action** sets how much is listed: `none` (only counts), `summary` (at most 10 lines of either
   form), `full` (every change, at most 300). Without it, a diff lists up to 30 changes.
 - **`check` verifies in one call**: texts that must be visible and texts that must not, answered `PASS` or
-  `FAIL | ... | not on screen: "Saved"`.
-- **`wait_for`** waits for a text to appear or go, instead of sleeping.
+  `FAIL | ... | not on screen: "Saved"`. It reads the screen as it begins and again once it has settled (up to 2.5 s).
+  A visible text counts in either, so one that goes meanwhile (a snackbar) passes:
+  `PASS | ... | gone when the screen settled: "Saved"`, ticked at the moment it was read. What must be absent is asked
+  of the settled screen.
+- **`wait_for`** waits for a text to appear or go, instead of sleeping. In a sequence it does not wait for the screen
+  to settle when the next step is a `check` or another `wait_for`.
+- **`exact`** on `check` and `wait_for`: a text is a node's whole text, case kept (`"exact": true, "absent": ["SAVE"]`
+  for a button that is gone). Without it, it is any part of one, in any case.
 - **`sequence`** runs up to 20 steps one right after the other and answers once, for a flow that cannot wait for the
   model between steps (a sign-in code that expires). Below.
 - **`screenshot`** is for what nodes do not show (pictures, canvases, layout). `annotate` draws each tappable
