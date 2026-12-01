@@ -230,6 +230,14 @@ final class AgentTools {
     /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
     static func drives(_ name: String, _ args: [String: Any]) -> Bool { driving.contains(name) && !(name == "screenshot" && args["screen"] != nil) }
 
+    /// Whether a `check` records the agent's own judgement and reads no texts.
+    static func word(_ args: [String: Any]) -> Bool {
+        args["passed"] is Bool && ((args["visible"] as? [String]) ?? []).isEmpty && ((args["absent"] as? [String]) ?? []).isEmpty
+    }
+
+    /// The same, with no simulator named: it needs none.
+    static func wordAlone(_ name: String, _ args: [String: Any]) -> Bool { name == "check" && args["sim"] == nil && word(args) }
+
     /// Tools that wait for builds and walks: they run on their own queue so the others still answer meanwhile.
     static let slow: Set<String> = ["build", "changes", "replay", "tests", "snapshots", "review"]
 
@@ -306,7 +314,7 @@ final class AgentTools {
             + "A visible text counts also when it goes before the screen settles (a snackbar). "
             + "criterion says which of the spec's criteria this check is about: a pass ticks it for the person, a fail marks it failed, "
             + "with the moment in the recording. With worktree and the sim of an APK launched beside the session it ticks too, and says which APK it was seen on. For a criterion texts cannot show (a colour, a layout you looked at in a screenshot) "
-            + "give criterion with passed and note instead of visible and absent: it is shown as your word.",
+            + "give criterion with passed and note instead of visible and absent: it is shown as your word, and needs no simulator (sim says which one you looked at).",
          schema(["visible": strings, "absent": strings, "exact": exact,
                  "criterion": ["type": "string", "description": "the criterion's number in the spec (1 is the first; several as \"2,3\") or its text"],
                  "passed": ["type": "boolean", "description": "with criterion and no visible or absent: your own judgement"],
@@ -379,14 +387,18 @@ final class AgentTools {
         var connection = connection, args = args
         if AgentTools.drives(name, args) || name == "label" {
             if connection.asked, let mine = connection.session {
-                // The named worktree's own simulator, not whichever one runs.
-                if args["sim"] == nil {
-                    guard let s = simulator(ofSession: mine) else {
-                        let why = "\(mine.branch ?? mine.shortHead) has no simulator running: launch with worktree starts it (link_apk makes an APK its build), and sim names one that runs beside it"
-                        report(name, why, failed: true, connection)
-                        throw Failure(message: why)
-                    }
+                // The named worktree's own simulator, not whichever one runs. (The agent's word on a criterion needs none.)
+                if let s = args["sim"] == nil ? simulator(ofSession: mine) : nil {
                     args["sim"] = id(s)
+                } else if args["sim"] == nil, !AgentTools.wordAlone(name, args) {
+                    let why = "\(mine.branch ?? mine.shortHead) has no simulator running: launch with worktree starts it (link_apk makes an APK its build), and sim names one that runs beside it"
+                    report(name, why, failed: true, connection)
+                    throw Failure(message: why)
+                }
+            } else if AgentTools.wordAlone(name, args) {
+                do { try place(word: &args, &connection) } catch let f as Failure {
+                    report(name, f.message, failed: true, connection)
+                    throw f
                 }
             } else if !connection.worktrees.isEmpty, let s = try? sim(args), let owner = sessionOf(s), connection.worktrees.contains(owner.worktree.path) {
                 connection.session = owner   // the simulator of a worktree this agent named before: that session's call
@@ -404,7 +416,8 @@ final class AgentTools {
         currentSim = nil
         defer { currentSim = nil }
         // An agent driving a session's simulator is recorded (AgentRecording): the first action starts it.
-        if recorded, AgentTools.drives(name, args), let s = try? sim(args) {
+        // (Not by the agent's word when no simulator of its session runs: `sim` would answer another's.)
+        if recorded, AgentTools.drives(name, args), !AgentTools.wordAlone(name, args), let s = try? sim(args) {
             currentSim = s
             beginRecording(s)
         }
@@ -424,6 +437,20 @@ final class AgentTools {
             report(name, name == "sequence" ? f.message.split(separator: "\n").first.map(String.init) ?? "" : f.message, failed: true, connection)
             throw f
         }
+    }
+
+    /// Whose the agent's word is when the call names neither a worktree nor a simulator, and what it was seen on: the
+    /// calling session's own running simulator, else the only one that runs when that is no session's, else none (it
+    /// was refused for want of `sim` when several ran: issue 171). Another session's simulator says nothing about it,
+    /// except that of a worktree this agent named before, whose call this is as any other on it is.
+    private func place(word args: inout [String: Any], _ connection: inout Connection) throws {
+        let only = try? sim(args), owner = only.flatMap { sessionOf($0) }
+        if let owner, connection.worktrees.contains(owner.worktree.path) { connection.session = owner }
+        guard let mine = connection.session else {
+            if args["criterion"] == nil { return }   // `check` says what is missing
+            throw Failure(message: "nothing was ticked: \(Self.noSession(connection)). Name the session's folder with worktree, or its simulator with sim")
+        }
+        if let s = simulator(ofSession: mine) ?? (owner == nil ? only : nil) { args["sim"] = id(s) }
     }
 
     /// Refuses an action while the person has paused agents, or has taken the device of the session it acts on.
@@ -1112,17 +1139,18 @@ final class AgentTools {
     static var beforeCheckSettles: ((Simulator) -> Void)?
 
     private func check(_ args: [String: Any]) throws -> String {
-        let s = try sim(args)
+        // (The agent's word with no simulator named: `call` found none of the session's.)
+        let seenOn = AgentTools.wordAlone("check", args) ? nil : try sim(args)
         let visible = args["visible"] as? [String] ?? [], absent = args["absent"] as? [String] ?? []
         let exact = args["exact"] as? Bool == true
         checkSeen = nil
         // The agent's own judgement of a criterion that texts cannot show: said as its word, never as seen on screen.
-        if visible.isEmpty, absent.isEmpty, let passed = args["passed"] as? Bool {
+        if AgentTools.word(args), let passed = args["passed"] as? Bool {
             guard args["criterion"] != nil else { throw Failure(message: "passed goes with criterion: say which of the spec's criteria you judged") }
             let note = (args["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return "\(passed ? "PASS" : "FAIL") | \(activity(s)) | the agent's word" + (note.isEmpty ? "" : ": " + String(note.prefix(300)))
+            return "\(passed ? "PASS" : "FAIL") | \(seenOn.map { activity($0) } ?? "no simulator") | the agent's word" + (note.isEmpty ? "" : ": " + String(note.prefix(300)))
         }
-        if visible.isEmpty, absent.isEmpty { throw Failure(message: "check needs visible or absent texts (or, for a criterion texts cannot show, criterion with passed)") }
+        guard let s = seenOn, !(visible.isEmpty && absent.isEmpty) else { throw Failure(message: "check needs visible or absent texts (or, for a criterion texts cannot show, criterion with passed)") }
         func labels() -> [String] { nodes(s).map(\.label).filter { !$0.isEmpty } }
         func on(_ t: String, _ labels: [String]) -> Bool { labels.contains { AgentTools.matches($0, t, exact: exact) } }
         // Read before settling as well as after: a screen with an animation on it takes all of the 2.5 s to settle, and

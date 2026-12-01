@@ -40,6 +40,11 @@ final class AgentServer {
         let args = params["arguments"] as? [String: Any] ?? [:]
         if let sim = args["sim"] as? String, !sim.isEmpty { return "sim:" + sim }
         let place = named(args, hint)
+        // The agent's word is seen on its own session's simulator, when that runs (AgentTools.place).
+        if place == nil, AgentTools.wordAlone(name, args), let cwd = hint.cwd,
+           let s = DispatchQueue.main.sync(execute: { tools.workbench?.sessions.session(containing: cwd) }), let sim = tools.simulator(ofSession: s) {
+            return "sim:" + tools.id(sim)
+        }
         if let place, AgentTools.drives(name, args) {   // that worktree's simulator
             guard let s = DispatchQueue.main.sync(execute: { tools.workbench?.sessions.session(atWorktree: place) }), let sim = tools.simulator(ofSession: s) else { return mine }
             return "sim:" + tools.id(sim)
