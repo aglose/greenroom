@@ -6,7 +6,8 @@
 #   scripts/reports-check.sh [APP] [APK]     (defaults: build/Greenroom.app and the training app inside it)
 #
 # Both kinds are turned on for these runs only (the argument domain: -reports.crashes YES), so the customer's choice in
-# the app's preferences is left as it was; the outbox is the app's own, and is emptied by the send.
+# the app's preferences is left as it was. The two launches share a state folder of their own (GREENROOM_STATE, which
+# counts with --agent-check): the crash and the outbox are in it, and the app is not started on the person's sessions.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=$(cd "${1:-$ROOT/build/Greenroom.app}" && pwd)
@@ -33,12 +34,13 @@ RECEIVER=$!
 trap 'kill $RECEIVER 2>/dev/null || true' EXIT
 ON=(-reports.crashes YES -reports.usage YES -reports.asked YES)
 export GREENROOM_REPORTS_URL="http://127.0.0.1:$PORT/report"
+export GREENROOM_STATE="$W/state"
 
 echo "== Greenroom crashes (on purpose)"
-"$BIN" --background --reports-crash "${ON[@]}" > "$W/crash.log" 2>&1 || echo "ended with status $? (expected: a crash)"
+"$BIN" --background --agent-check --reports-crash "${ON[@]}" > "$W/crash.log" 2>&1 || echo "ended with status $? (expected: a crash)"
 grep -h 'reports-check' "$W/crash.log" || true
 echo "== the next launch: the crash, an engine's end and a day of usage, checked and sent"
-"$BIN" --background --reports-check "$APK" "${ON[@]}" | grep '\[greenroom\] reports-check'
+"$BIN" --background --agent-check --reports-check "$APK" "${ON[@]}" | grep '\[greenroom\] reports-check'
 
 echo "== what the receiver got"
 ls "$W/received"/*.json >/dev/null 2>&1 || { echo "FAIL: nothing was received"; exit 1; }

@@ -74,7 +74,10 @@ enum DevHooksCheck {
             try? fm.removeItem(at: copy)
             try? fm.copyItem(at: apk, to: copy)   // a new build lands
             let t0 = Date()
-            guard await wait("the reload", 120, { wb.selected !== before && ready(wb.selected) && wb.selected?.apk.path == copy.path }), let reloaded = wb.selected else { return finish(false) }
+            // The watcher names the file as the file system does (/private/tmp/…), DIR as it was typed (/tmp/…): the
+            // two are compared resolved. Compared as they were, a DIR under /tmp timed out here though the reload happened.
+            let landed = copy.resolvingSymlinksInPath().path
+            guard await wait("the reload", 120, { wb.selected !== before && ready(wb.selected) && wb.selected?.apk.resolvingSymlinksInPath().path == landed }), let reloaded = wb.selected else { return finish(false) }
             say("reloaded after \(String(format: "%.1f", Date().timeIntervalSince(t0))) s: \(reloaded.name) from the build folder, options kept: \(reloaded.options == before.options), old ended: \(!before.isAlive), on stage: \(Engine.shared.simulators.count)")
             sim = reloaded
             try? await Task.sleep(nanoseconds: 1_200_000_000)

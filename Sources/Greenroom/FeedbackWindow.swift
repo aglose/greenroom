@@ -1054,7 +1054,9 @@ private struct FeedbackView: View {
     }
 }
 
-/// `Greenroom --feedback-check`: headless self-check for FeedbackBuilder formatting, URL truncation, and screenshot staging.
+/// `GREENROOM_STATE=EMPTY_DIR Greenroom --agent-check --feedback-check`: headless self-check for FeedbackBuilder
+/// formatting, URL truncation, and screenshot staging. The screenshots are staged in the state folder, so it runs on
+/// one of its own (Engine.swift refuses it on the person's).
 enum FeedbackCheck {
     static func run() -> Never {
         var failures: [String] = []

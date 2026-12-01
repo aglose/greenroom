@@ -90,7 +90,7 @@ func refuseThePersonsStateOutsideABundle() {
     exit(2)
 }
 
-// `Greenroom --feedback-check`: Report Feedback formatting, URL truncation, and screenshot staging (FeedbackCheck).
+// `GREENROOM_STATE=EMPTY_DIR Greenroom --agent-check --feedback-check`: Report Feedback formatting, URL truncation, and screenshot staging (FeedbackCheck).
 if arguments.contains("--feedback-check") {
     refuseThePersonsStateOutsideABundle()   // it stages screenshots under the state folder
     FeedbackCheck.run()

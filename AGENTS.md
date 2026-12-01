@@ -35,17 +35,21 @@ scripts/bundle.sh --check                 # the release build and every check CI
 
 There are no unit tests. A check is a flag, `Greenroom --<name>-check`, and its code a `*Check.swift` file: it prints
 `[greenroom] <name>: ok|FAIL <what>` a step and exits 0 or 1. Ones that need no window are run from `main.swift`
-before the app starts; the others from `AppDelegate.swift`.
+before the app starts; the others from `AppDelegate.swift`. docs/CHECKS.md lists every one: how it is started, what
+it needs, how long it takes.
 
 - New behaviour comes with a check, or a step in one. A check that needs no window or state goes into
   `scripts/bundle.sh --check` too, which is what CI runs.
-- **Never run a check on the owner's state.** `GREENROOM_STATE` counts only with `--agent-check` on the command
-  line; without it a check uses the real `~/Library/Application Support/Greenroom`, shows the owner's sessions and
-  can start fetches in their repositories. The form is:
+- CI runs about a dozen. `scripts/checks.sh` runs the others, each in a scratch folder of its own: `--quick` (no
+  window, under a minute) after a change a headless check covers, a check by name after a change to what it covers,
+  all of them (about 35 minutes, their windows on screen) before a release.
+- **Never run a check on the owner's state.** There it shows the owner's sessions, publishes its agent endpoint
+  over theirs and can start fetches in their repositories. A check keeps its state in its `DIR` argument
+  (`Engine.swift` lists which do), or in `GREENROOM_STATE`, which counts only with `--agent-check` on the command line:
   `GREENROOM_STATE=<empty folder> GREENROOM_ENGINE=<engine> .build/debug/Greenroom --background --agent-check --<name>-check ...`
-  A few checks keep their state in a DIR argument instead (`Engine.swift` lists them). A new check that opens a
-  window refuses to run otherwise.
-- The bare executable refuses the owner's state folder (`main.swift`): with a flag it does not know, or with no
+  One with neither is refused. Start a check as its header comment says, and add `--agent-check` only where that
+  does: the flag also changes what the app does. A new check that opens a window takes a `DIR` and joins the list.
+- The bare executable refuses the owner's state folder too (`main.swift`): with a flag it does not know, or with no
   isolation, it would open as the app itself. Make sure the build you run is of the revision that has the flag.
   `GREENROOM_OWN_STATE=1` is for the owner, not for a check.
 - A check reads made-up files it wrote itself, never `~/.claude` or anything else of the person's.

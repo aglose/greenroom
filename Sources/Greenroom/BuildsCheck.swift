@@ -302,7 +302,7 @@ enum BuildsCheck {
             """
             let none = project("none", buildFile: "plugins { }\n", file: "lib/build.gradle")
             let r1 = await localRun(none)
-            expect(reasonOf(r1.0).contains("no Android application module") && reasonOf(r1.0).contains("(module)"), "local.sh says plainly when there is no application module, and names the setting (\(reasonOf(r1.0)))")
+            expect(reasonOf(r1.0).contains("no Android application module") && reasonOf(r1.0).contains("Choose an Android app in the repository header"), "local.sh says plainly when there is no application module, and where to choose one (\(reasonOf(r1.0)))")
             let two = project("two", buildFile: "plugins { id 'com.android.application' }\n", file: "one/build.gradle")
             try? fm.createDirectory(at: two.appendingPathComponent("two"), withIntermediateDirectories: true)
             try? "plugins { alias(libs.plugins.androidApplication) }\n".write(to: two.appendingPathComponent("two/build.gradle.kts"), atomically: true, encoding: .utf8)
