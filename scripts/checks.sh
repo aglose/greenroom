@@ -19,7 +19,8 @@
 # No check here uses the person's state folder: each keeps its state in its scratch folder (its DIR, or
 # GREENROOM_STATE with --agent-check), and Engine.swift refuses one that has neither. That is the program's doing and
 # not this script's, and a program built before it had that would run every check on the person's state: so the
-# program must be newer than the sources, and is first asked to refuse (`trusted`). The ones with a window show it
+# program is built here first (unless GREENROOM_BIN names another), and is then asked to refuse (`trusted`). The
+# ones with a window show it
 # on this Mac while they run, behind the others (--background). The logs of the checks that failed stay in the folder
 # the last line names.
 set -uo pipefail
@@ -33,7 +34,7 @@ while [[ $# -gt 0 ]]; do case "$1" in
   --all) MODE=all; shift ;;
   --keep) KEEP=1; shift ;;
   --list) LIST=1; shift ;;
-  -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
   -*) echo "unknown option $1" >&2; exit 2 ;;
   *) NAMES+=("$1"); shift ;;
 esac; done
@@ -163,29 +164,39 @@ stop_engines() { # DIR
 other_walks() { # crawl.py processes writing a map that are not this check's
   pgrep -fl 'scripts/crawl\.py .* --out ' 2>/dev/null | grep -vc -- "${SCRATCH:-/nonexistent}" || true
 }
-pid=
-# The check itself first: one with no window names no scratch folder on its command line, and `cleanup` finds a
-# process by that.
-trap '[[ -z "$pid" ]] || kill "$pid" 2>/dev/null; cleanup; [[ -z "$LOGS" ]] || rmdir "$LOGS" 2>/dev/null; exit 130' INT TERM
+pid=; log=; PROBE_HOME=
+# The check itself first (or the program being asked to refuse): one with no window names no scratch folder on its
+# command line, and `cleanup` finds a process by that. A job started in the background does not hear Ctrl-C itself.
+# The check that was stopped said nothing worth keeping; the logs of ones that failed before it stay.
+interrupted() {
+  [[ -z "$pid" ]] || { kill "$pid" 2>/dev/null; sleep 0.5; kill -9 "$pid" 2>/dev/null; }
+  [[ -z "$PROBE_HOME" ]] || rm -rf "$PROBE_HOME"
+  cleanup
+  [[ -z "$log" ]] || rm -f "$log"
+  [[ -z "$LOGS" ]] || rmdir "$LOGS" 2>/dev/null
+  exit 130
+}
+trap interrupted INT TERM
 trap cleanup EXIT
 
-# Whether the program keeps a check off the person's state. It must be built from these sources, and it must refuse a
-# check that has no folder of its own: asked with a home folder that is made up, so that a program which opens
-# instead (one from before the refusal) opens there, and is stopped.
+# Whether the program keeps a check off the person's state. It is built from these sources here (a build with nothing
+# to do takes a few seconds; the program's own time says nothing, as a build that changes no code leaves it), and it
+# must refuse a check that has no folder of its own: asked with a home folder that is made up, so that a program
+# which opens instead (one from before the refusal) opens there, and is stopped.
 TRUSTED=
 trusted() {
   [[ -z "$TRUSTED" ]] || return 0
-  local newer home probe status=
-  newer=$(find "$ROOT/Sources" "$ROOT/Package.swift" -newer "$BIN" -print -quit 2>/dev/null)
-  if [[ -n "$newer" && -z "${GREENROOM_BIN:-}" ]]; then
-    echo "error: $BIN is older than ${newer#"$ROOT"/}: run swift build first (a program from before a check's flag opens as the app)" >&2; return 1
+  local status=
+  if [[ -z "${GREENROOM_BIN:-}" ]]; then
+    (cd "$ROOT" && swift build >/dev/null 2>&1) || { echo "error: swift build failed: run it to see why" >&2; return 1; }
   fi
-  home=$(mktemp -d /tmp/grcheck-home.XXXXXX)
-  CFFIXED_USER_HOME="$home" "$BIN" --background --no-such-check >/dev/null 2>&1 &
-  probe=$!
-  for _ in $(seq 50); do kill -0 "$probe" 2>/dev/null || break; sleep 0.2; done
-  if kill -0 "$probe" 2>/dev/null; then kill -9 "$probe" 2>/dev/null; wait "$probe" 2>/dev/null; else wait "$probe" 2>/dev/null; status=$?; fi
-  rm -rf "$home"
+  PROBE_HOME=$(mktemp -d /tmp/grcheck-home.XXXXXX)
+  CFFIXED_USER_HOME="$PROBE_HOME" "$BIN" --background --no-such-check >/dev/null 2>&1 &
+  pid=$!
+  for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+  if kill -0 "$pid" 2>/dev/null; then kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; else wait "$pid" 2>/dev/null; status=$?; fi
+  pid=
+  rm -rf "$PROBE_HOME"; PROBE_HOME=
   if [[ "$status" != 2 ]]; then
     echo "error: $BIN does not refuse a check that has no state folder of its own (it is from before that): build these sources, or set GREENROOM_BIN to a build of them" >&2; return 1
   fi
@@ -285,7 +296,7 @@ for row in $CHECKS; do
       [[ "$others" == 0 ]] || echo "        (another Greenroom was walking on this Mac meanwhile: run it again when none is, docs/CHECKS.md)" ;;
     esac
   fi
-  cleanup; SCRATCH=
+  cleanup; SCRATCH=; log=
 done
 
 [[ -n "$LIST" ]] && exit 0
