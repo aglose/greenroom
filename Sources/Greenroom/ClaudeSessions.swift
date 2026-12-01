@@ -302,7 +302,17 @@ enum ClaudeReader {
             // A volume that does not tell letter case apart answers for a name the item does not have: a transcript
             // renamed in case only answered for its old name and its new, an event named both, and it was two
             // sessions until everything was read. By a name that is its own but for the case, it is not there.
-            if let last = names.last, let name = values?.name, name != last, name.caseInsensitiveCompare(String(last)) == .orderedSame { values = nil }
+            // The item is then asked by its own name with what was just learned of it, which costs no call: an event
+            // can name a transcript by a name it does not have and never by its own (a file moved over one whose name
+            // differs in case keeps that one's name), and its row would otherwise wait for a read of everything.
+            var own: (path: String, url: URL, values: URLResourceValues)?
+            if let last = names.last, let found = values, let name = found.name, name != last, name.caseInsensitiveCompare(String(last)) == .orderedSame {
+                if file, found.isDirectory != true, (name as NSString).pathExtension == source.ext, name.hasPrefix(source.prefix) {
+                    let path = (path as NSString).deletingLastPathComponent + "/" + name
+                    own = (path, URL(fileURLWithPath: path), found)
+                }
+                values = nil
+            }
             if folder {
                 // What was under it is looked for again, unless it is a file of the source and so never was a folder.
                 var dropped: [String] = []
@@ -327,6 +337,10 @@ enum ClaudeReader {
                     let at = position(of: path, in: listing.files[kind])
                     if at.found { listing.files[kind].remove(at: at.index) }
                     cache.entries[path] = nil
+                }
+                if let own {
+                    insert(own.path, into: &listing.files[kind])
+                    ask(own.url, own.path, kind, cache, now, values: own.values)
                 }
             }
         }
@@ -889,9 +903,12 @@ final class ClaudeSessions {
                 if let r = s.repository, FileManager.default.fileExists(atPath: r.path) { repo = r }
                 else if let cached = self.mainCheckouts[key] { repo = cached }
                 else {
-                    repo = await self.mainCheckout(s.folder)?.resolvingSymlinksInPath()
-                    self.mainCheckouts[key] = .some(repo)
+                    let answer = await self.mainCheckout(s.folder)?.resolvingSymlinksInPath()
+                    // A later working out may have asked of the same folder and been answered first. That git found
+                    // nothing this time (it can run out of time) does not take away what it found then.
+                    if answer != nil || self.mainCheckouts.index(forKey: key) == nil { self.mainCheckouts[key] = .some(answer) }
                     guard mine == self.offersRun else { return }
+                    repo = self.mainCheckouts[key] ?? nil
                 }
                 guard let repo else { continue }
                 _ = done.insert(key)

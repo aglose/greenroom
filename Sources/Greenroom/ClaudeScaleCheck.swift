@@ -198,6 +198,18 @@ enum ClaudeScaleCheck {
                && recased.sessions == whole() && recased.asked == 2 && recased.listed == 0,
                "a transcript renamed in letter case only is one session, by its new name (\(recased.sessions.count) sessions, asked \(recased.asked); this volume \(blind ? "does not tell" : "tells") case apart)")
 
+        // A transcript written anew and moved over the old one under a name that differs in case: the volume keeps
+        // the old name and the event names the new, which no item has. It is read all the same, by the name it has.
+        // (Where the volume tells case apart this would be one more file, and the counts below would not hold.)
+        if blind {
+            let anew = project(15).appendingPathComponent("fixture-15-0.tmp"), shouted = project(15).appendingPathComponent("FIXTURE-15-0.jsonl")
+            try? line("fixture-15-0-anew", "/fixture/work-15").write(to: anew, atomically: false, encoding: .utf8)
+            let over = rename(anew.path, shouted.path) == 0
+            let replaced = read(heard(shouted))
+            expect(over && replaced.opened == ["fixture-15-0.jsonl"] && replaced.sessions == whole() && replaced.asked == 1 && replaced.listed == 0,
+                   "a transcript replaced under a name that differs in case only is read by the name it has (asked \(replaced.asked), opened \(replaced.opened.count))")
+        }
+
         // A transcript grows old: no event, and no file asked.
         let old = transcript(11, 0)
         try? fm.setAttributes([.modificationDate: Date().addingTimeInterval(-ClaudeReader.window + 30)], ofItemAtPath: old.path)
