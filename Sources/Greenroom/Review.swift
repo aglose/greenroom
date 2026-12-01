@@ -675,6 +675,7 @@ final class ReviewController {
                     self.workbench.say("Not merged: \(why)", problem: true)
                 } else {
                     self.workbench.say("Merged #\(info.number) into \(info.base)")
+                    SummaryStore.shared.merged(path)
                     if case .success(var done?) = self.pulls[path]?.result { done.state = "MERGED"; self.pulls[path]?.result = .success(done) }
                 }
                 self.refreshPull(s, force: true)

@@ -224,6 +224,7 @@ final class WorkStore {
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try? data.write(to: file, options: .atomic)
         }
+        SummaryStore.shared.observe(worktree, before: before, after: w)   // what the session took, kept after it is gone
         onChange?()
     }
 

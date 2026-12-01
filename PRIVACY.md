@@ -108,7 +108,13 @@ comments to the agent, recordings, pictures and paths of this Mac are never in i
 file in Greenroom's state folder for `gh` to read and removed at once. With Settings > Agents > "Post what was
 checked to the pull request" on, which it is not unless you turn it on, the same comment is posted when you
 approve and before you merge. A spec read from a file (`spec` with `file`) is read from the worktree only, never
-from outside it. For a session whose commit is pushed, Greenroom asks GitHub for that commit's CI runs through `gh` (`gh run
+from outside it. The Summary window (Window > Summary) keeps, in `summary.json` in the state folder, a line a
+session: its repository's and branch's names, the spec's title and link, counts (reviews asked for, the times you
+asked for changes, criteria passed and failed, what you say the checks missed) and the seconds the session was
+the chosen one with Greenroom in front. To leave out time you were away, Greenroom asks macOS how long ago the
+Mac was last touched (a number of seconds, nothing about what was touched), once a minute while a session is
+being counted. None of it is sent anywhere. Its Refresh button, and nothing else, runs `gh issue list` as your
+GitHub account for the issues you filed in Greenroom's own repository, to show how many are solved. For a session whose commit is pushed, Greenroom asks GitHub for that commit's CI runs through `gh` (`gh run
 list --commit`, your sign-in, every half minute while a run goes and for half an hour at most while none shows),
 and for a repository that builds its APKs on CI it fetches the APK as the `ci` recipe does. It only reads, and
 never starts a workflow. Settings > Agents > "Watch CI for pushed sessions" turns it off. If you say yes (first run's last step, or Settings >

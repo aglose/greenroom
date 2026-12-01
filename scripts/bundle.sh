@@ -173,6 +173,9 @@ if [[ -n "$CHECK" ]]; then
   # The review side: the session panel in each state, Approve and Request Changes, and Merge through a stand-in gh.
   REVIEW_DIR=$(mktemp -d /tmp/grreview.XXXXXX)
   GREENROOM_STATE="$REVIEW_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --review-check "$REVIEW_DIR" | tail -1
+  # The Summary window's record: what a session took, the person's time by a clock the check moves, issues from a stand-in gh.
+  SUMMARY_DIR=$(mktemp -d /tmp/grsummary.XXXXXX)
+  GREENROOM_STATE="$SUMMARY_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --summary-check "$SUMMARY_DIR" | tail -1
   # The agent tied to its worktree's session: two worktrees, a state folder of its own.
   "$ROOT/scripts/mcp-check.py" "$C/MacOS/Greenroom" "$C/Resources/engine-testapp.apk" --sessions
   # The Claude Code plugin: its manifests, and its launcher script serving MCP through this app.

@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         waitingCheckIfAsked()
         attentionCheckIfAsked()
         reviewCheckIfAsked()
+        summaryCheckIfAsked()
         claudeCheckIfAsked()
         recorderCheckIfAsked()
         recipesCheckIfAsked()
@@ -544,6 +545,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AttentionCheck.run(workbench: workbench, dir: URL(fileURLWithPath: args[i + 1])) { [weak self] in self?.captureWindow(to: $0) }
     }
 
+    /// `Greenroom --summary-check DIR`: see SummaryCheck. Only with a state folder of its own, as the attention check.
+    private func summaryCheckIfAsked() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--summary-check"), i + 1 < args.count else { return }
+        guard Engine.agentCheck, ProcessInfo.processInfo.environment["GREENROOM_STATE"]?.hasPrefix("/") == true else {
+            print("summary check: run it with --agent-check and GREENROOM_STATE set to an empty folder, never on your own state")
+            exit(2)
+        }
+        SummaryCheck.run(dir: URL(fileURLWithPath: args[i + 1]))
+    }
+
     /// `Greenroom --review-check DIR`: see ReviewCheck. Only with a state folder of its own, as the attention check.
     private func reviewCheckIfAsked() {
         let args = CommandLine.arguments
@@ -658,6 +670,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.prohibited)
         CATransaction.flush()
         Reports.shared.saveUsage()
+        TimeOnSession.shared.close()
+        SummaryStore.shared.flush()
         agent.stop(updating: Updates.shared.installing)
         TestRun.terminateAll()
         workbench?.sessions.buildQueue.terminateAll()   // a running recipe is not left behind
@@ -768,6 +782,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.addItem(to(workbench: #selector(Workbench.toggleInspector(_:)), "Inspector", "i", [.command, .option]))
         win.addItem(to(workbench: #selector(Workbench.toggleLog(_:)), "Log", "L", [.command, .shift]))
         win.addItem(to(workbench: #selector(Workbench.showJobs(_:)), "Jobs", "j", [.command, .option]))
+        win.addItem(item("Summary", #selector(showSummary(_:)), ""))
         win.addItem(.separator())
         win.addItem(to(workbench: #selector(Workbench.nextNeedingYou(_:)), "Next Session That Needs You", "'"))
         win.addItem(to(workbench: #selector(Workbench.showSession(_:)), "Review This Session", "'", [.command, .shift]))
@@ -813,6 +828,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showSettings(_ sender: Any?) { SettingsWindow.shared.show() }
 
     @objc private func showFeedback(_ sender: Any?) { FeedbackWindow.shared.show(workbench: workbench) }
+    @objc private func showSummary(_ sender: Any?) { SummaryWindow.shared.show() }
 
 
     /// Asked once, a few seconds after the first ordinary launch; dismissed, everything stays off.
