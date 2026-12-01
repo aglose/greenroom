@@ -93,14 +93,43 @@ final class AgentServer {
         self.listener = listener
     }
 
+    /// Guards the published file between the connection queue, which writes it, and `stop` on the main thread,
+    /// which takes it back: a file written after that would send agents to a copy that has quit.
+    private let fileLock = NSLock()
+    private var stopped = false
+    /// Tells when the published file is removed or moved away (`lost`).
+    private var watch: DispatchSourceFileSystemObject?
+    /// Tells when another copy, whose file is the one there, has gone without taking it back.
+    private var holderExit: DispatchSourceProcess?
+    private let mine = Int(ProcessInfo.processInfo.processIdentifier)
+
+    /// The process the published file names, if there is a file and it names one: a number no process can have
+    /// is none (the file is the person's, and what is read from it must not be able to end the app).
+    private func holder() -> Int? {
+        guard let data = try? Data(contentsOf: AgentServer.file),
+              let pid = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["pid"] as? Int,
+              pid > 0, pid <= Int(Int32.max) else { return nil }
+        return pid
+    }
+
+    /// Whether a process is running. One that has ended and was not yet collected by the program that started it
+    /// still answers a signal; it is not running.
+    private static func isRunning(_ pid: Int) -> Bool {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid_t(pid), PROC_PIDTBSDINFO, 0, &info, size) == size else { return false }
+        return info.pbi_status != 5   // SZOMB
+    }
+
     /// `updating`: the app quits for an update to be installed (Updates).
     func stop(updating: Bool = false) {
         listener?.cancel()
+        fileLock.lock(); defer { fileLock.unlock() }
+        stopped = true
+        unwatch()
         // Only this copy's own word is taken back: another copy on the same state folder may have published since,
         // and agents reach that one.
-        if let data = try? Data(contentsOf: AgentServer.file),
-           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-           let pid = json["pid"] as? Int, pid != Int(ProcessInfo.processInfo.processIdentifier) { return }
+        if let pid = holder(), pid != mine { return }
         // Before the endpoint goes, so that a shim that finds none finds this.
         let note: [String: Any] = ["pid": Int(ProcessInfo.processInfo.processIdentifier), "at": Date().timeIntervalSince1970, "update": updating]
         if port != 0, let data = try? JSONSerialization.data(withJSONObject: note) { try? data.write(to: AgentServer.quitFile, options: .atomic) }
@@ -112,12 +141,108 @@ final class AgentServer {
         // On the main thread, where simulators are started: `prepare` clears what an earlier run left (tokens, throwaway
         // data) only while none is on the stage, and must not look while one is being put there.
         DispatchQueue.main.sync { try? Engine.shared.prepare() }
-        let json: [String: Any] = ["port": Int(port), "token": token, "pid": Int(ProcessInfo.processInfo.processIdentifier)]
+        write()
+    }
+
+    /// Writes the file, unless the server has stopped, and watches it. On the connection queue.
+    private func write(tries: Int = 0) {
+        fileLock.lock(); defer { fileLock.unlock() }
+        guard !stopped else { return }
+        unwatch()   // before the file it watches is replaced: that is not a loss
+        let json: [String: Any] = ["port": Int(port), "token": token, "pid": mine]
         guard let data = try? JSONSerialization.data(withJSONObject: json) else { return }
-        let file = AgentServer.file
-        try? FileManager.default.removeItem(at: file)
-        FileManager.default.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600])
+        // A file that could not be written (a full disk, no descriptor to spare) is tried again a few times:
+        // nothing is watched now, so nothing else would.
+        func again() {
+            if tries < 5 { queue.asyncAfter(deadline: .now() + Double(tries + 1)) { [weak self] in self?.lost(tries: tries + 1) } }
+        }
+        // Written beside it and moved into place, so that no one reads half of it: another copy that watches the
+        // file (`lost`) would take a half-written one for none, and publish over this. It holds the token, so it
+        // is made readable by the user alone, not made and then closed to others.
+        let file = AgentServer.file, beside = file.appendingPathExtension("\(mine)")
+        unlink(beside.path)
+        let fd = open(beside.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard fd >= 0 else { again(); return }
+        let wrote = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) } == data.count
+        close(fd)
+        guard wrote, rename(beside.path, file.path) == 0 else { unlink(beside.path); again(); return }
         try? FileManager.default.removeItem(at: AgentServer.quitFile)
+        watchFile()
+    }
+
+    /// With `fileLock` held.
+    private func unwatch() {
+        watch?.cancel(); watch = nil
+        holderExit?.cancel(); holderExit = nil
+    }
+
+    /// Watches the file that is there now, this copy's or another's (`holder`: that other's process). With
+    /// `fileLock` held. `tries`: how often in a row there was no file to watch.
+    private func watchFile(of holder: Int? = nil, tries: Int = 0) {
+        let path = AgentServer.file.path
+        let fd = open(path, O_EVTONLY)
+        guard fd >= 0 else {
+            // It went between being written, or read, and being opened, and no event will tell of that: it is
+            // looked at again. Not for ever: a state folder that is being removed is left to go.
+            if tries < 5 { queue.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.lost(tries: tries + 1) } }
+            return
+        }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.delete, .rename], queue: queue)
+        source.setEventHandler { [weak self] in self?.lostSoon() }
+        source.setCancelHandler { close(fd) }
+        // A file that went after it was opened and before the system began to watch it is never told of: once it
+        // watches, the file at the path must still be the one that was opened.
+        source.setRegistrationHandler { [weak self, weak source] in
+            guard let source, !source.isCancelled else { return }
+            var opened = stat(), there = stat()
+            if fstat(fd, &opened) != 0 || stat(path, &there) != 0 || opened.st_ino != there.st_ino || opened.st_dev != there.st_dev { self?.lostSoon(); return }
+            // And it must name whom it was taken to name. Two copies that publish at the same moment each move
+            // their file in, and the one that lost opens the other's believing it its own: it would watch that
+            // file and not that copy's process, and hear nothing when the copy was killed.
+            if let self, self.holder() != (holder ?? self.mine) { self.lostSoon() }
+        }
+        source.resume()
+        watch = source
+        // Another copy that is killed leaves its file, and no event: its process is watched as well.
+        if let holder {
+            let exit = DispatchSource.makeProcessSource(identifier: pid_t(holder), eventMask: .exit, queue: queue)
+            exit.setEventHandler { [weak self] in self?.lostSoon() }
+            exit.setRegistrationHandler { [weak self] in if !AgentServer.isRunning(holder) { self?.lostSoon() } }
+            exit.resume()
+            holderExit = exit
+        }
+    }
+
+    /// The published file went, or the copy it named did, while this copy still listens. The token is only in this
+    /// process, so no one else can put the file back, and until it is back no agent finds the app: that lasted
+    /// until the app was opened again when a second copy on the same state folder published over this one and
+    /// removed the file as it quit. So it is published again; unless another copy that is running has put its own
+    /// there, which agents reach until it quits or is killed, and then this is called again.
+    /// A moment after the event, not at it: a file that went because its whole state folder is being removed is
+    /// not put back in the way of that, and a copy that is quitting has finished.
+    private func lostSoon() {
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.lost() }
+    }
+
+    private func lost(tries: Int = 0) {
+        let named = holder()
+        if named == mine {
+            // Published again already (two events, one loss): only watched, if it is not.
+            fileLock.lock(); defer { fileLock.unlock() }
+            if !stopped, watch == nil { watchFile(tries: tries) }
+            return
+        }
+        if let other = named, AgentServer.isRunning(other) {
+            fileLock.lock(); defer { fileLock.unlock() }
+            guard !stopped else { return }
+            unwatch()
+            watchFile(of: other, tries: tries)
+            return
+        }
+        // Not into a state folder that is gone or going (it would be made again half empty, or keep `rm` from
+        // finishing): the folder is the engine's too, and without it there is nothing to reach.
+        guard FileManager.default.fileExists(atPath: Engine.shared.engineState.path) else { return }
+        write(tries: tries)
     }
 
     // MARK: HTTP
@@ -522,9 +647,10 @@ enum AgentShim {
     static func endpoint() -> Endpoint? {
         guard let data = try? Data(contentsOf: AgentServer.file),
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let port = json["port"] as? Int, let token = json["token"] as? String, let pid = json["pid"] as? Int,
-              kill(Int32(pid), 0) == 0 else { return nil }
-        return Endpoint(port: port, token: token, pid: Int32(pid))
+              let port = json["port"] as? Int, (1...65_535).contains(port), let token = json["token"] as? String,
+              let pid = (json["pid"] as? Int).flatMap({ Int32(exactly: $0) }), pid > 0,   // a number no process or port has must not end the shim
+              kill(pid, 0) == 0 else { return nil }
+        return Endpoint(port: port, token: token, pid: pid)
     }
 
     /// What a copy of the app left when it quit (AgentServer.stop).
@@ -576,6 +702,8 @@ enum AgentShim {
         } else if bundle.pathExtension == "app" {
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
             p.arguments = ["-g", bundle.path]
+        } else if Engine.isBareOnThePersonsState {
+            return   // it would only refuse (`absence` says so)
         } else {
             p.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])   // a development build: the bare executable
         }
@@ -593,11 +721,15 @@ enum AgentShim {
     /// check's copy instead, unless it is given a way to start it. `dead`: an endpoint nothing listens at (a copy that
     /// was killed leaves it, and its process id may be another program's by now).
     static func reach(by deadline: Date, not dead: Endpoint? = nil) -> Reached {
+        // A bare build does not start the app on the person's own state (`start`): there is then no one to wait
+        // for, beyond the moment an app that is open may take to publish again.
+        let none = checkStart == nil && bundle.pathExtension != "app" && Engine.isBareOnThePersonsState
+        let patience = Date().addingTimeInterval(3)
         while true {
             if let e = endpoint(), e.token != dead?.token { firstStart = nil; return .app(e) }
             let left = Departure.read()
             if !Engine.agentCheck || checkStart != nil, left?.holds != true, isWhole { start() }
-            if Date() >= deadline { return .none(absence(left)) }
+            if Date() >= deadline || (none && left?.recent != true && Date() >= patience) { return .none(absence(left)) }
             Thread.sleep(forTimeInterval: 0.1)
         }
     }
@@ -605,6 +737,10 @@ enum AgentShim {
     private static func absence(_ left: Departure?) -> String {
         if left?.recent == true { return "\(Variant.name) is restarting, try again in 10 s" }
         if !isWhole { return "\(Variant.name) is not at \(bundle.path) just now (it is being replaced, or was moved), try again in 10 s" }
+        // A bare build would start itself, which it refuses to do on the person's own state (main.swift).
+        if checkStart == nil, bundle.pathExtension != "app", Engine.isBareOnThePersonsState {
+            return "\(Variant.name) is not open, and this is a build outside an app bundle, which does not start the app on your own state folder: open \(Variant.name) yourself, or connect through the app's own command (docs/AGENTS-INTERFACE.md)"
+        }
         if let firstStart, Date().timeIntervalSince(firstStart) < 60 { return "\(Variant.name) is starting, try again in 10 s" }
         return "\(Variant.name) is not running and could not be started"
     }

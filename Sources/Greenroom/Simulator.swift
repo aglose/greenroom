@@ -179,8 +179,11 @@ final class Simulator {
         let output = pipe.fileHandleForReading
         _ = fcntl(output.fileDescriptor, F_SETFL, fcntl(output.fileDescriptor, F_GETFL) | O_NONBLOCK)
         output.readabilityHandler = { [weak self] handle in
-            guard let self else { _ = Simulator.available(in: handle); return }
-            self.takeOutput(from: handle, last: false)
+            // At the pipe's end there is nothing more to wait for, and a pipe at its end counts as readable for
+            // good: an engine that closed its output and went on running had this called without pause, half a
+            // core until it exited.
+            let ended = self.map { $0.takeOutput(from: handle, last: false) } ?? Simulator.available(in: handle).ended
+            if ended { handle.readabilityHandler = nil }
         }
         // The simulator is held by this block, not weakly. Once it is off the stage its last holder is the block
         // that drops it from `Engine.closing` when its process has exited, and on a busy Mac that one ran before
@@ -213,33 +216,41 @@ final class Simulator {
     /// port and its permission requests. Called by the reader of the engine's output as it arrives and once, with
     /// `last`, by the engine's exit, which closes the log. A read that was already on its way when the engine exited
     /// finds the log closed and leaves the pipe alone: what a program the engine left behind prints is not kept.
-    private func takeOutput(from pipe: FileHandle, last: Bool) {
+    /// Says whether the pipe is at its end.
+    @discardableResult
+    private func takeOutput(from pipe: FileHandle, last: Bool) -> Bool {
         outputLock.lock(); defer { outputLock.unlock() }
-        guard let logHandle else { return }
-        let data = Simulator.available(in: pipe)
+        guard let logHandle else { return false }
+        let (data, ended) = Simulator.available(in: pipe)
+        defer {
+            if last {
+                try? logHandle.close()
+                self.logHandle = nil
+            }
+        }
         if !data.isEmpty {
             try? logHandle.write(contentsOf: data)
             activity.logged(data)
             scan(data)
             watchPermissions(data)
         }
-        guard last else { return }
-        try? logHandle.close()
-        self.logHandle = nil
+        return ended
     }
 
     /// What a pipe that does not block holds now, up to 1 MB. A pipe holds 64 KB, so that is all of it unless a program
     /// prints without pause: the rest is then read at the next call, and at the engine's exit it is not kept.
-    private static func available(in pipe: FileHandle) -> Data {
+    /// `ended`: every program that could write to it has closed it, and nothing more will come.
+    private static func available(in pipe: FileHandle) -> (data: Data, ended: Bool) {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 1 << 16)
         while data.count < 1 << 20 {
             let n = read(pipe.fileDescriptor, &buffer, buffer.count)
             if n > 0 { data.append(buffer, count: n) }
-            else if n < 0, errno == EINTR { continue }
-            else { break }   // nothing more for now (EAGAIN), or the other end is closed
+            else if n == 0 { return (data, true) }
+            else if errno == EINTR { continue }
+            else { break }   // nothing more for now (EAGAIN)
         }
-        return data
+        return (data, false)
     }
 
     /// The engine says `[apksim] permission request waiting: A, B (…)` when an app asks, and `permission allowed|denied: …`

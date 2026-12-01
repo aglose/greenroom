@@ -74,12 +74,13 @@ enum Surfaces {
         return out
     }
 
-    /// How many views Tab goes through from the window's first before it is back at one it has been to, or nil when
-    /// the chain ends at a view that leads nowhere (Tab then stays where it is).
+    /// How many views Tab goes through from the window's first before it is back there, or nil when the chain ends
+    /// at a view that leads nowhere (Tab then stays where it is) or goes round without coming back to the first.
     static func tabLoop(of window: NSWindow) -> Int? {
-        var seen = Set<ObjectIdentifier>(), at: NSView? = window.contentView, count = 0
+        guard let first = window.contentView else { return nil }
+        var at = first.nextKeyView, count = 1
         while let view = at, count < 20_000 {
-            if !seen.insert(ObjectIdentifier(view)).inserted { return count }
+            if view === first { return count }
             at = view.nextKeyView
             count += 1
         }

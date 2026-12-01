@@ -700,9 +700,12 @@ def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):
     expect("... the Connect screen", code == 0 and out == "the Connect screen" and stage().startswith("stage: the Connect screen"), f"{code} {out} {err} | {stage()}")
     code, out, err, _ = cli("open", f"{scheme}://session?path=" + urllib.parse.quote(trees["a"]))
     expect("... a session Greenroom has, and its simulator", code == 0 and out.startswith("feat-a") and "its simulator" in out, f"{code} {out} {err}")
-    sessions_before, _ = a.call("sessions")
+    # The answer says how old each build is, to the second: a second can pass between the two, and adds nothing.
+    def without_ages(t):
+        return re.sub(r"\b\d+ (s|min|h|days) ago\b", "AGE ago", t)
+    sessions_before = without_ages(a.call("sessions")[0])
     code, out, err, _ = cli("open", f"{scheme}://session?path=" + urllib.parse.quote(root + "/nowhere"))
-    sessions_after, _ = a.call("sessions")
+    sessions_after = without_ages(a.call("sessions")[0])
     expect("a link to a session Greenroom does not have says so, exits 1 and adds nothing",
            code == 1 and "has no session for nowhere" in err and sessions_before == sessions_after, f"{code} {out} {err}")
     code, out, err, _ = cli("open", f"{scheme}://launch?apk=" + urllib.parse.quote(apk))
@@ -2002,6 +2005,28 @@ try:
         sys.exit(1)
     tools = listed["result"]["tools"]
     expect("tools are listed", {"launch", "tap", "type", "screen", "check", "screenshot", "logs"} <= {t["name"] for t in tools}, str([t["name"] for t in tools]))
+    # The published endpoint is lost while the app runs (removed, or put aside for one that names no process): the
+    # token is only in the app, so it writes the file again. Only on a state folder of the check's own, and only
+    # the file of the copy this check started: never one that was already running.
+    if os.environ.get("GREENROOM_STATE") and started is not None and running_pid() == started.pid:
+        def published(by, seconds=8):
+            end = time.time() + seconds
+            while time.time() < end:
+                if running_pid() == by:
+                    return True
+                time.sleep(0.1)
+            return False
+        app_pid = running_pid()
+        os.remove(state)
+        again = published(app_pid)
+        with open(state + ".check", "w") as f:
+            f.write('{"pid": 0, "port": -5, "token": "none"}')
+        os.rename(state + ".check", state)
+        once_more = published(app_pid)
+        mode = oct(os.stat(state).st_mode & 0o777) if os.path.exists(state) else "none"
+        t, err, _ = call("app")
+        expect("the endpoint's file, removed and then replaced by one that names no process, is written again each time, for the user alone, and calls go on",
+               app_pid is not None and again and once_more and mode == "0o600" and not err, f"app {app_pid}, after removal {again}, after replacement {once_more}, mode {mode}, {t[:200]}")
     r = rpc("tools/list", {"_meta": {"io.modelcontextprotocol/protocolVersion": "1999-01-01"}})
     expect("an unknown protocol version is refused", r.get("error", {}).get("code") == -32022, json.dumps(r))
 
