@@ -55,6 +55,15 @@ not memory in use. Rank the rest by the innermost `(Greenroom)` frame.
 **A spike** lasts about a second: poll `footprint PID` in a loop from launch and read the kind that jumps.
 `Owned physical footprint (unmapped) (graphics)` is window and layer pictures held by the system for us.
 
+**What was held at the most**, and who made it, needs every allocation recorded, not only the live ones:
+```bash
+MallocStackLogging=full MallocStackLoggingNoCompact=1 .build/debug/Greenroom ... &
+malloc_history PID -callTree -highWaterMark > OUT.txt   # what was allocated at the peak, by stack
+```
+Its first lines also give the bytes allocated in all ("Cumulative total"): a read that keeps 4 MB and allocated
+1 GB on the way leaves the heap's pages dirty behind it. In `vmmap -summary PID`, the malloc zone's `FRAG SIZE` is
+that: dirty and holding nothing.
+
 ## 4. A recording, when a sample is not enough
 ```bash
 xcrun xctrace record --template 'Time Profiler' --attach PID --time-limit 30s --output OUT.trace
@@ -92,3 +101,20 @@ times the time), not only a faster figure: the figure passes on a small Mac's sm
 - When the window first shows, about 112 MB of graphics memory is held for a second, then given back: the peak
   (232 MB at launch) is that, not the heap.
 - No leak was found in a copy that had run for an hour.
+- The made-up files of the checks were too small to show what reading real ones costs. Their transcripts are one
+  line of a few hundred bytes; Claude Code's are 1.6 MB at the median and 171 MB at the largest, with lines of
+  several MB. A first read of 1,400 made-up ones of that shape (1.2 GB) held 350 MB at once: the app's peak was
+  455 MB, and afterwards its heap was 192 MB dirty with 72 MB in use. Now the peak is the window's 234 MB, the heap
+  94 MB dirty, and the read takes 0.7 to 1.1 s where it took 1.5 to 2.5. Measure a reader on files of the size the
+  real ones are, made up (`ClaudeLargeCheck.swift` writes some).
+- The cause was not what was read (64 KB and 32 KB of each file) but when it was given back. What Foundation makes
+  (`FileHandle`'s `Data`, `JSONSerialization`'s objects) is autoreleased, and a `DispatchQueue` gives that back only
+  when its block ends: a loop over files, programs' answers or pieces of a file inside one block holds every turn's
+  until the last. Such a loop has an `autoreleasepool` around each turn. It was the same in the T3 Code reader (24
+  answers of 3 MB: 200 MB, now 20) and in the hash of an APK (200 MB for a 200 MB file, now 5).
+- Of a transcript longer than 64 KB, 36 KB is read: 4 KB for the first line (more only when it does not end
+  there) and the last 32 KB. `--claude-scale-check` holds a 50 MB one to 40,000 bytes and a read of 400 to 16 MB
+  held when it ends; both fail on the reader as it was.
+- A heap far more dirty than in use after launch is this: a spike that was freed. `malloc_zone_pressure_relief(nil, 0)`
+  after the read gave back nothing, before the fix or after (0 bytes, twice): pages in a region that still holds
+  something stay dirty. Lower the peak; there is nothing to call afterwards.

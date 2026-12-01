@@ -113,8 +113,13 @@ enum T3Reader {
                 var detail = cache[id].flatMap { $0.updated == updated ? $0.detail : nil }
                 if detail == nil, shows < showLimit {
                     shows += 1
-                    let s = run(exe, ["thread", "show", id, "--json"], in: root, env: env)
-                    if s.status == 0, let d = parseDetail(s.output) { detail = d; cache[id] = (updated, d) }
+                    // A thread's answer holds every message of it, and a few short fields are kept: what parsing
+                    // it made is given back before the next is asked for. A queue gives it back only when its
+                    // block ends, and 24 answers of 3 MB each were 200 MB held at once.
+                    autoreleasepool {
+                        let s = run(exe, ["thread", "show", id, "--json"], in: root, env: env)
+                        if s.status == 0, let d = parseDetail(s.output) { detail = d; cache[id] = (updated, d) }
+                    }
                 }
                 let effectiveDetail = detail ?? cache[id]?.detail
                 // Skip un-fetched overflow threads rather than mis-attributing a worktree thread to the main checkout.
