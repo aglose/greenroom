@@ -26,6 +26,8 @@ scripts/bundle.sh --check                 # the release build and every check CI
 
 - CI builds with the runner image's default Xcode, which can be older than yours (`.github/workflows/ci.yml`): use
   no language feature newer than the package's tools version asks for.
+- `build` runs in a VM on the owner's Mac when that is free, and on GitHub's Macs when it is not
+  (docs/MAC-RUNNER.md). The two have different Xcodes; a release is always built on GitHub's.
 - Every debug build shares one bundle id and one state folder. Quit the Greenroom Debug that is running before
   opening another, and open the new one yourself.
 - Run `scripts/bundle.sh --check` on a commit in a throwaway `git clone --local`, never in the checkout being
