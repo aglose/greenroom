@@ -866,7 +866,7 @@ final class SessionsController {
             guard !starting.contains(session.slot) else { return true }
             starting.insert(session.slot)
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                old.waitUntilExit()
+                Checkpoints.waitUntilReleased(by: old)
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.starting.remove(session.slot)
@@ -887,7 +887,7 @@ final class SessionsController {
         return candidates.filter { fm.fileExists(atPath: $0.0.path) }.max(by: { $0.1 < $1.1 })?.0
     }
 
-    /// A simulator taken off the stage that has not yet exited and so still holds the slot's lock.
+    /// A simulator taken off the stage that still holds the slot's lock.
     func holder(of slot: String) -> Simulator? { Engine.shared.closing.first { Self.slot(of: $0) == slot } }
 
     /// For an agent's `launch` (called on the main thread, after it has waited for `holder(of:)` to exit): starts the

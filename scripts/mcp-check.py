@@ -1082,8 +1082,7 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     after = line_of(fresh2) if fresh2 else ""
     expect("a fresh launch restarted by devtools keeps its data slot and is not emptied again",
            slot is not None and "--fresh" in before and f"--data-slots {slot.group(1)} " in after + " " and "--fresh" not in after, before + "\n" + t + "\n" + after)
-    if fresh2 or fresh:
-        away.call("close", sim=fresh2 or fresh)
+    hook_restarts(away, fresh2 or fresh, state_dir, expect)
     t, err = a.call("devtools", sim=sim2, action="har_record")
     sim2 = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else sim2
     har = re.search(r"to (agent-\S+):", t).group(1) if not err and re.search(r"to (agent-\S+):", t) else None
@@ -1156,6 +1155,90 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     expect("matrix runs one APK on several combinations and answers their ids", not err and "on 2 simulators" in t and t.count(" running") >= 2, t)
     t, err = a.call("matrix", action="close")
     expect("... and closes them", not err and "closed" in t, t)
+
+def hook_restarts(a, sim, state_dir, expect):
+    """Every restart by a developer hook starts on the folder of data the app had, with the Settings values it wrote (issue 154)."""
+    def held():
+        # The folder and the process of the newest simulator, as its engine logs them.
+        log = max(glob.glob(state_dir + "/**/simulator-*.log", recursive=True), key=os.path.basename)
+        m = re.search(r"(?m)^\[apksim\] data slot (.+) pid (\d+)$", open(log, errors="replace").read())
+        return (m.group(1), int(m.group(2))) if m else (None, None)
+    def seen(sim):
+        a.call("open_url", sim=sim, url="apksim://slot")
+        return a.call("wait_for", sim=sim, text="at app start:")[0] + a.call("screen", sim=sim)[0]
+    def restart(sim, action):
+        t, err = a.call("devtools", sim=sim, action=action)
+        m = re.match(r"(s\d+) ", t)
+        return (m.group(1) if m and not err else None), t
+    if sim is None:
+        return
+    seen(sim)
+    a.call("tap", sim=sim, text="Write")
+    folder, _ = held()
+    # Run in turn, after a while on its screen, some restarts (2 of 10) came before the old engine had let go.
+    for action in ("debugger_off", "adb_on", "adb_off", "debugger_on", "debugger_off", "adb_on"):
+        time.sleep(2)
+        sim, t = restart(sim, action)
+        if sim is None:
+            return expect(f"devtools {action} restarts the app", False, t)
+        s, (now, _) = seen(sim), held()
+        expect(f"{action} restarts on the same folder, with the Settings values and the /sdcard the app wrote",
+               now == folder is not None and "at app start: setting=written" in s and "sdcard=written" in s and "OTHER data" not in t, f"{folder} {now}\n{t}\n{s}")
+    # The same whenever it lets go: its engine, stopped, outlives its launcher (which is ended 3 s after it was told to
+    # quit). A standby that took the launch can; a cold launch's engine is the launcher's own process, so one is waited for.
+    def send(pid, which):
+        try:
+            os.kill(pid, which)
+        except ProcessLookupError:
+            pass
+    def toggle(sim):
+        return "adb_on" if "adb: off" in a.call("devtools", sim=sim)[0] else "adb_off"
+    def on_standby(sim):
+        for _ in range(6):
+            _, pid = held()
+            if pid and subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True).stdout.strip() == "1":
+                return sim, pid
+            time.sleep(5)   # the next standby gets ready
+            new, _ = restart(sim, toggle(sim))
+            if new is None:
+                return sim, None
+            sim = new
+        return sim, None
+    def stopped(sim, seconds):
+        """A restart whose old engine is stopped, and goes on `seconds` later (None: once the answer is there)."""
+        sim, pid = on_standby(sim)
+        if pid is None:
+            return sim, None, ""
+        action = toggle(sim)
+        send(pid, signal.SIGSTOP)
+        go = threading.Timer(seconds or 100, send, (pid, signal.SIGCONT))
+        go.start()
+        began = time.time()
+        try:
+            new, t = restart(sim, action)
+            return new, time.time() - began, t
+        finally:
+            go.cancel()
+            send(pid, signal.SIGCONT)
+    last = sim
+    sim, took, t = stopped(sim, 8)
+    if took is None:
+        print("skip a restart waits for an engine that outlives its launcher: no standby took a launch")
+    else:
+        s, (now, _) = seen(sim) if sim else "", held()
+        expect("a restart waits for an engine that holds the data after its launcher has exited",
+               sim is not None and took > 7 and now == folder and "at app start: setting=written" in s and "OTHER data" not in t, f"{took:.1f} s {folder} {now}\n{t}\n{s}")
+        # ... for 20 s: then the app is started all the same, and the answer says on what.
+        if sim:
+            last = sim
+            sim, took, t = stopped(sim, None)
+            if took is None:
+                print("skip ... but not for ever: no standby took a launch")
+            else:
+                expect("... but not for ever, and says that the app runs on other data", sim is not None and took > 20 and "on OTHER data of its slot" in t, f"{took:.1f} s {t}")
+    sim = sim or last
+    if sim:
+        a.call("close", sim=sim)
 
 def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, expect):
     """App data saved under a name and launched again: on a copy each time, for that app alone, and never over other data."""

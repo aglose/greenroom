@@ -86,13 +86,14 @@ enum Checkpoints {
     static func held(by sim: Simulator) -> (package: String, slot: String)? {
         let end = Date().addingTimeInterval(20)
         while true {
-            if let at = logged(by: sim) { return at }
+            if let at = logged(by: sim) { return (at.package, at.slot) }
             guard Date() < end, sim.isProcessRunning else { return nil }
             Thread.sleep(forTimeInterval: 0.1)
         }
     }
 
-    private static func logged(by sim: Simulator) -> (package: String, slot: String)? {
+    /// The same, if the line is there by now: with the process that holds the folder's lock, the JVM that runs the app.
+    private static func logged(by sim: Simulator) -> (package: String, slot: String, pid: pid_t)? {
         guard let want = DevHooks.value("--data-slots", in: sim.options), let h = try? FileHandle(forReadingFrom: sim.log) else { return nil }
         defer { try? h.close() }
         let text = String(decoding: (try? h.read(upToCount: 4 << 20)) ?? Data(), as: UTF8.self)
@@ -100,8 +101,34 @@ enum Checkpoints {
               let end = text[r].range(of: " pid ", options: .backwards) else { return nil }
         let path = URL(fileURLWithPath: String(text[r][..<end.lowerBound].dropFirst("[apksim] data slot ".count)))
         let package = path.deletingLastPathComponent().lastPathComponent, slot = path.lastPathComponent
-        guard validPackage(package), matches(slot, "\\A" + NSRegularExpression.escapedPattern(for: want) + "-[0-9]+\\z") else { return nil }
-        return (package, slot)
+        guard validPackage(package), matches(slot, "\\A" + NSRegularExpression.escapedPattern(for: want) + "-[0-9]+\\z"),
+              let pid = pid_t(text[r][end.upperBound...]) else { return nil }
+        return (package, slot, pid)
+    }
+
+    /// Waits (blocking) until `sim` has exited and its JVM has let go of the data folder it held, or `timeout` has passed
+    /// since it exited; true when it has. The process that exits is the engine's launcher client, which the JVM tells just
+    /// before it ends: one started on the same slot at that moment found the folder locked and took the slot's next
+    /// instance, with none of the app's files or Settings values (issue 154: 2 of 10 restarts). The folder another
+    /// simulator has taken meanwhile is not waited for.
+    @discardableResult
+    static func waitUntilReleased(by sim: Simulator, timeout: TimeInterval = 20) -> Bool {
+        sim.waitUntilExit()
+        guard let at = logged(by: sim) else { return true }   // it ended before it took one
+        let folder = slots.appendingPathComponent(at.package, isDirectory: true).appendingPathComponent(at.slot, isDirectory: true)
+        let end = Date().addingTimeInterval(timeout)
+        while DeviceData.isHeld(at.package + "/" + at.slot) || DeviceData.lockHolder(folder) == at.pid {
+            guard Date() < end else { return false }
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        return true
+    }
+
+    /// The data folders of a simulator and of the one that took its place, when they are not the same (blocking): the old one
+    /// held on to it past the wait, or another simulator took it first.
+    static func otherData(_ old: Simulator, _ new: Simulator) -> (now: String, was: String)? {
+        guard let was = held(by: old), let now = held(by: new), was != now else { return nil }
+        return (now.slot, was.slot)
     }
 
     /// What saving `sim` as `name` would write, checked before its app is stopped.

@@ -71,11 +71,12 @@ enum DeviceData {
 
     /// Slots that nothing may remove or start on, though nothing runs on them yet or for a moment (Checkpoints). Also, as
     /// `package/slot-N`, a folder this app holds the engine's lock on: `inUse` would give that lock up by testing it.
-    private static var held = Set<String>()
+    /// Counted: a checkpoint's save holds the slot its restart (DevHooks.relaunch) holds too.
+    private static var held: [String: Int] = [:]
     private static let heldLock = NSLock()
-    static func hold(_ slot: String) { heldLock.lock(); held.insert(slot); heldLock.unlock() }
-    static func drop(_ slot: String) { heldLock.lock(); held.remove(slot); heldLock.unlock() }
-    static func isHeld(_ slot: String) -> Bool { heldLock.lock(); defer { heldLock.unlock() }; return held.contains(slot) }
+    static func hold(_ slot: String) { heldLock.lock(); held[slot, default: 0] += 1; heldLock.unlock() }
+    static func drop(_ slot: String) { heldLock.lock(); held[slot] = held[slot].flatMap { $0 > 1 ? $0 - 1 : nil }; heldLock.unlock() }
+    static func isHeld(_ slot: String) -> Bool { heldLock.lock(); defer { heldLock.unlock() }; return held[slot] != nil }
 
     /// Removes a throwaway slot once no simulator uses it: called when one has ended. Waits a little first, as a
     /// relaunch (same options, same slot) starts its new simulator only after the old one has exited.
@@ -145,6 +146,21 @@ enum DeviceData {
         defer { close(fd) }
         if lockf(fd, F_TLOCK, 0) == 0 { _ = lockf(fd, F_ULOCK, 0); return false }
         return true
+    }
+
+    /// The process that holds the lock of a slot folder, found without taking the lock: `inUse` takes it for an instant.
+    /// Not looked at while this app holds it itself, as closing the file would give that up: in one step with `hold`,
+    /// which comes before the lock is taken.
+    static func lockHolder(_ slotFolder: URL) -> pid_t? {
+        heldLock.lock(); defer { heldLock.unlock() }
+        if held[slotFolder.deletingLastPathComponent().lastPathComponent + "/" + slotFolder.lastPathComponent] != nil { return nil }
+        let fd = open(slotFolder.appendingPathComponent(".lock").path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var l = flock()
+        (l.l_type, l.l_whence) = (Int16(F_WRLCK), Int16(SEEK_SET))
+        guard fcntl(fd, F_GETLK, &l) == 0, l.l_type != Int16(F_UNLCK) else { return nil }
+        return l.l_pid
     }
 
     private static func random() -> String {
