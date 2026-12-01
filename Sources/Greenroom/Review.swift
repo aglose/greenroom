@@ -47,6 +47,12 @@ struct SessionPanelState: Equatable {
     var specTitle: String?
     var specText = ""
     var specLink: String?
+    /// Where the spec is from: "From specs/HS-12.md · committed", or "Declared by the agent".
+    var specSource = ""
+    /// The file is not as the repository has it: what the person reads here is not yet what a pull request shows.
+    var specSourceWarns = false
+    /// Criteria taken out after they had been checked, a line each.
+    var dropped: [String] = []
     var criteria: [Criterion] = []
     var comments: [Comment] = []
     var calls: [Call] = []
@@ -69,6 +75,11 @@ struct MergeLine: Equatable {
     var merged = false
     /// The branch is on a GitHub repository and has no pull request (GitHub was asked).
     var none = false
+    /// What was checked here can be said on the pull request now, and whether that is being done.
+    var canPost = false
+    var posting = false
+    /// "On the pull request since 2 min ago", or "" when what stands here was not posted.
+    var posted = ""
 }
 
 final class SessionPanelModel: ObservableObject {
@@ -87,6 +98,8 @@ final class SessionPanelModel: ObservableObject {
     var onPin: (() -> Void)?
     var onRemove: ((String) -> Void)?
     var onMerge: (() -> Void)?
+    var onPost: (() -> Void)?
+    var onOpenPosted: (() -> Void)?
     var onAskForPull: (() -> Void)?
     var onPlay: ((SessionPanelState.Criterion) -> Void)?
     var onOpen: ((String) -> Void)?
@@ -131,6 +144,7 @@ final class ReviewController {
     private var pulls: [String: (result: Result<Merger.Info?, Merger.Failure>, at: Date, head: String)] = [:]
     private var reading = Set<String>()
     private var merging: String?
+    private var posting: String?
     /// The comment being pinned: the session, its simulator and the nodes on its screen when it began.
     private(set) var pinTarget: (worktree: String, sim: Simulator, nodes: [ScreenNode], screen: String)?
     private let queue = DispatchQueue(label: "greenroom-review")
@@ -144,6 +158,11 @@ final class ReviewController {
         model.onPin = { [weak self] in self?.togglePin() }
         model.onRemove = { [weak self] id in self?.remove(id) }
         model.onMerge = { [weak self] in self?.merge() }
+        model.onPost = { [weak self] in self?.postVerdict() }
+        model.onOpenPosted = { [weak self] in
+            guard let s = self?.session, let raw = WorkStore.shared.work(s.worktree.path).posted?.url, let url = URL(string: raw), url.scheme == "https" else { return }
+            NSWorkspace.shared.open(url)
+        }
         model.onAskForPull = { [weak self] in self?.askForPull() }
         model.onPlay = { [weak self] c in self?.play(c) }
         model.onOpen = { raw in if let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) } }
@@ -291,15 +310,23 @@ final class ReviewController {
             st.specTitle = spec.title
             st.specText = spec.text
             st.specLink = spec.link
+            if let file = spec.file {
+                st.specSource = "From \(file)" + (spec.fileState.map { " · " + $0.words } ?? "")
+                st.specSourceWarns = spec.fileState != nil && spec.fileState != .committed
+            } else {
+                st.specSource = "Declared by the agent"
+            }
+            st.dropped = (spec.dropped ?? []).map { "Taken out after it had \($0.state == .failed ? "failed" : "passed"): \u{201C}\($0.text)\u{201D}" }
             let live = workbench.agentTools?.recording.recording(for: path).flatMap { $0.live ? $0.file.path : nil }
             st.criteria = spec.criteria.enumerated().map { i, c in
                 var detail = ""
                 switch c.state {
                 case .none: detail = "Not checked yet"
-                case .passed: detail = "Passed" + (c.at.map { " " + Self.ago($0) } ?? "")
+                case .passed: detail = "Passed" + (c.at.map { " " + Self.ago($0) } ?? "") + (c.said.map { " · the agent's word" + ($0.isEmpty ? "" : ": " + $0) } ?? "")
                 case .failed: detail = "Failed" + (c.at.map { " " + Self.ago($0) } ?? "") + (c.note.map { " · " + $0 } ?? "")
                 }
                 if c.state != .none, build != nil, c.build != build { detail += " · on an older build" }
+                if c.state != .none, work.checkedByAnother(c) { detail += " · by a second agent" }
                 // A recording still being written cannot be played yet.
                 let playable = c.recording.map { $0 != live && FileManager.default.fileExists(atPath: $0) } ?? false
                 return SessionPanelState.Criterion(id: i, text: c.text, state: c.state, detail: detail,
@@ -335,6 +362,7 @@ final class ReviewController {
         guard let s = session else { return }
         WorkStore.shared.answerReview(s.worktree.path, .approved, head: s.head)
         workbench.say("Approved \(s.branch ?? s.shortHead) at \(s.shortHead)")
+        if PullVerdict.auto { postWhenKnown(s) }
     }
 
     /// Asking for changes says what to change: a comment written and not yet given goes with it.
@@ -540,6 +568,16 @@ final class ReviewController {
                 line.canMerge = merging == nil
                 line.detail = info.checksLine + " · " + (info.mergeable == "MERGEABLE" ? "can be merged into \(info.base)" : "GitHub is still working out whether it can be merged")
             }
+            // What was checked here, on the pull request: said of the commit it is at, so never of one it has not got.
+            if info.head == s.head, info.state != "CLOSED" {
+                let work = WorkStore.shared.work(path)
+                if let p = work.posted, p.signature == PullVerdict.signature(work, head: s.head) {
+                    line.posted = "What was checked here is on the pull request, since " + Self.ago(p.at)
+                } else {
+                    line.canPost = posting == nil && merging == nil
+                }
+                line.posting = posting == path
+            }
             return line
         }
     }
@@ -553,6 +591,68 @@ final class ReviewController {
         workbench.say("Asked \(s.branch ?? s.shortHead)'s agent for a pull request: it hears with its next call or its turn's end")
     }
 
+    // MARK: What was checked, on the pull request
+
+    /// The comment for a session as it stands, and what it is of.
+    private func verdict(of s: Session, info: Merger.Info) -> (body: String, signature: String) {
+        let work = WorkStore.shared.work(s.worktree.path)
+        let body = PullVerdict.markdown(work, head: s.head, build: sessions.currentBuild(of: s)?.key, repository: PullVerdict.repository(of: info.url))
+        return (body, PullVerdict.signature(work, head: s.head))
+    }
+
+    /// Posts what was checked on the session's pull request, as the person. `quiet`: it follows an approval or
+    /// goes before a merge, and says something only when it fails. Answers why it was not posted (nil: it was, or
+    /// what stands is there already).
+    @MainActor @discardableResult
+    func post(_ s: Session, info: Merger.Info, quiet: Bool) async -> String? {
+        let path = s.worktree.path
+        guard info.head == s.head else { return "the pull request is at \(info.head.prefix(7)) and this session at \(s.shortHead): push first" }
+        // Whether the spec's file is committed is said in the comment: asked now, not as it was when last read.
+        if let file = WorkStore.shared.work(path).spec?.file {
+            let state = await SpecFile.state(of: file, in: s.worktree)
+            WorkStore.shared.setSpecFileState(path, state)
+        }
+        let (body, signature) = verdict(of: s, info: info)
+        if WorkStore.shared.work(path).posted?.signature == signature { return nil }
+        posting = path
+        reload()
+        let result = await PullVerdict.post(body, to: info.number, in: s.worktree)
+        posting = nil
+        var why: String?
+        switch result {
+        case .success(let url):
+            WorkStore.shared.notePosted(path, Work.Posted(signature: signature, head: s.head, at: WorkStore.now(), url: url))
+            if !quiet { workbench.say("Posted what was checked to #\(info.number)") }
+        case .failure(let f):
+            why = f.message
+            workbench.say("Not posted to #\(info.number): \(f.message)", problem: true)
+        }
+        reload()
+        return why
+    }
+
+    /// The panel's button.
+    func postVerdict() {
+        guard let s = session, posting == nil, let info = info(s) else { return }
+        Task { @MainActor [weak self] in await self?.post(s, info: info, quiet: false) }
+    }
+
+    /// After an approval, with the person's switch on: the session's pull request is read if it is not known yet,
+    /// and what was checked is posted when it is open at the commit that was approved.
+    private func postWhenKnown(_ s: Session) {
+        guard GitHubRemote.has(s.workspace), s.branch != nil else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var known = self.info(s)
+            if known == nil || known?.head != s.head, case .success(let read?) = await Merger.read(s) {
+                known = read
+                self.pulls[s.worktree.path] = (.success(read), WorkStore.now(), s.head)
+            }
+            guard let info = known, info.state == "OPEN", info.head == s.head else { return }
+            await self.post(s, info: info, quiet: false)
+        }
+    }
+
     func merge() {
         guard let s = session, merging == nil, let info = info(s), Merger.block(info, session: s) == nil else { return }
         let path = s.worktree.path
@@ -564,6 +664,9 @@ final class ReviewController {
             self.merging = path
             self.reload()
             Task { @MainActor [weak self] in
+                // With the person's switch on, what was checked is said on the pull request before it is merged.
+                // A comment that could not be posted is said, and stops no merge.
+                if PullVerdict.auto { await self?.post(s, info: info, quiet: true) }
                 let why = await Merger.merge(info, method: method, in: s.worktree)
                 guard let self else { return }
                 self.merging = nil

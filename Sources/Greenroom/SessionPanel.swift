@@ -185,11 +185,26 @@ struct SessionPanelView: View {
                 Text(model.merge.blocked).font(.system(size: 11)).foregroundStyle(model.merge.merged ? SettingsTheme.accent : SettingsTheme.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if model.merge.canMerge || model.merge.busy {
-                Button(model.merge.busy ? "Merging…" : "Merge…") { model.onMerge?() }
-                    .buttonStyle(PanelButton())
-                    .disabled(model.merge.busy)
-                    .help("Merge this pull request as your GitHub account. Only you can: no agent tool does.")
+            if !model.merge.posted.isEmpty {
+                Button(model.merge.posted) { model.onOpenPosted?() }
+                    .buttonStyle(.plain).font(.system(size: 11)).foregroundStyle(SettingsTheme.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .help("Open the comment on GitHub")
+            }
+            HStack(spacing: 8) {
+                if model.merge.canMerge || model.merge.busy {
+                    Button(model.merge.busy ? "Merging…" : "Merge…") { model.onMerge?() }
+                        .buttonStyle(PanelButton())
+                        .disabled(model.merge.busy)
+                        .help("Merge this pull request as your GitHub account. Only you can: no agent tool does.")
+                }
+                if model.merge.canPost || model.merge.posting {
+                    Button(model.merge.posting ? "Posting…" : "Post What Was Checked") { model.onPost?() }
+                        .buttonStyle(PanelButton())
+                        .fixedSize()
+                        .disabled(model.merge.posting)
+                        .help("Adds a comment to the pull request as your GitHub account: the spec, each criterion's result and your answer for this commit. Not your comments to the agent, nor any recording.")
+                }
             }
         }
     }
@@ -219,12 +234,24 @@ struct SessionPanelView: View {
                     Button(link) { model.onOpen?(link) }
                         .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(SettingsTheme.accent).lineLimit(1).truncationMode(.middle)
                 }
+                if !s.specSource.isEmpty {
+                    Text(s.specSource).font(.system(size: 10.5)).foregroundStyle(s.specSourceWarns ? SettingsTheme.warning : SettingsTheme.mute)
+                        .lineLimit(2).truncationMode(.middle)
+                }
                 ForEach(s.criteria) { c in criterion(c) }
                 if s.criteria.isEmpty {
-                    Text("The agent named no criteria.").font(.system(size: 11)).foregroundStyle(SettingsTheme.mute)
+                    Text(s.specSource.hasPrefix("From ") ? "The file names no criteria: they are the list under a heading \u{201C}Acceptance criteria\u{201D}." : "The agent named no criteria.")
+                        .font(.system(size: 11)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(Array(s.dropped.enumerated()), id: \.offset) { _, line in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "minus.circle").font(.system(size: 13)).foregroundStyle(SettingsTheme.warning).padding(.top, 1)
+                        Text(line).font(.system(size: 11)).foregroundStyle(SettingsTheme.warning).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
                 }
             } else {
-                Text("The agent has not said what this session is for. One that uses Greenroom's spec tool shows its task and criteria here, each ticked as it is checked.")
+                Text("The agent has not said what this session is for. One that uses Greenroom's spec tool shows its task and criteria here, each ticked as it is checked: in its own words, or read from a spec file in the repository.")
                     .font(.system(size: 11.5)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
             }
         }

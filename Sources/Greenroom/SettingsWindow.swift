@@ -143,6 +143,7 @@ struct SettingsView: View {
     @State private var notifySessions = Notifier.enabled
     @State private var groupByRepository = CheckedDefault.bool(SessionsController.groupByRepositoryKey)
     @State private var watchCI = CIWatch.enabled
+    @State private var postVerdict = PullVerdict.auto
     @State private var sessionsWarm = max(1, min(6, UserDefaults.standard.object(forKey: "sessionsWarm") as? Int ?? 3))
 
     // Sidebar badges
@@ -417,6 +418,13 @@ struct SettingsView: View {
                     CIWatch.enabled = on
                     (NSApp.delegate as? AppDelegate)?.workbench?.sessions.ciWatch.tick()
                 }
+
+                settingsToggleRow(
+                    title: "Post what was checked to the pull request",
+                    subtitle: "When you approve a session or merge its pull request, adds a comment there (gh, your sign-in): the spec, each criterion's result and your approval for that commit. Your comments to the agent and the recordings are never posted. Off, the session panel's button posts it when you ask.",
+                    isOn: $postVerdict
+                )
+                .onChange(of: postVerdict) { _, on in PullVerdict.auto = on }
             }
 
             SettingsCard {

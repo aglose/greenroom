@@ -30,6 +30,20 @@ struct Work: Codable, Equatable {
             /// The recording the moment can be seen in, and the second in it.
             var recording: String?
             var second: Double?
+            /// Set when the verdict is the agent's own judgement and nothing Greenroom saw: what it said of it ("" when
+            /// it said nothing more). Nil: texts seen on screen.
+            var said: String?
+            /// The agent that checked it (`AgentTools.Connection.agent`).
+            var by: String?
+            /// That agent was a second one: it ran beside an agent that built the app or declared the spec, and was
+            /// not one of them. Whether it still counts is asked of `Work.checkedByAnother`.
+            var other: Bool?
+        }
+        /// A criterion that was taken out of the spec after it had been checked, and how it stood then.
+        struct Dropped: Codable, Equatable {
+            var text: String
+            var state: Criterion.State
+            var at: Date
         }
         var title: String
         var text: String
@@ -37,6 +51,14 @@ struct Work: Codable, Equatable {
         /// An issue or pull request it comes from.
         var link: String?
         var at: Date
+        /// The file of the worktree it was read from (`spec` with `file`), a digest of what was read, and how the
+        /// file stood in git then. Nil: the agent declared it in its own words.
+        var file: String?
+        var fileDigest: String?
+        var fileState: SpecFile.State?
+        /// What was taken out after it had been checked: the person is shown it, so a criterion that failed cannot
+        /// leave a spec unseen. Optional so a file written before it existed still reads.
+        var dropped: [Dropped]?
 
         /// The criteria a `check` named: numbers (1 is the first, several as "2,3") or a criterion's text. Answers
         /// their indices, and the words that matched none.
@@ -69,6 +91,15 @@ struct Work: Codable, Equatable {
         var delivered = false
     }
 
+    /// What was posted to the session's pull request of what was checked here (PullVerdict).
+    struct Posted: Codable, Equatable {
+        /// What the comment says, in short (`PullVerdict.signature`): the same again is not posted twice.
+        var signature: String
+        var head: String
+        var at: Date
+        var url: String?
+    }
+
     /// Something the person told the agent, optionally about one node of the screen.
     struct Comment: Codable, Equatable, Identifiable {
         struct Pin: Codable, Equatable {
@@ -92,6 +123,10 @@ struct Work: Codable, Equatable {
     var review: Review?
     var comments: [Comment] = []
     var checks: [Check] = []
+    /// The agents that built this session's app or declared its spec: a criterion one of them ticks is not checked
+    /// by a second agent. The newest eight.
+    var authors: [String] = []
+    var posted: Posted?
     /// When the agent's turn last ended (its harness's hook said so).
     var turnEnded: Date?
     /// When the person last dealt with it: a session they have looked at is not ready again until its agent does more.
@@ -110,7 +145,14 @@ struct Work: Codable, Equatable {
     /// An answer the agent has not been told.
     var answerWaiting: Review? { review.flatMap { $0.answer != nil && !$0.delivered ? $0 : nil } }
 
-    private enum Keys: String, CodingKey { case checks, turnEnded, settled, asked, askedAt, spec, review, comments }
+    /// Whether a criterion's verdict is a second agent's: one that ran beside the agent that built or declared, and
+    /// has not since become one of them.
+    func checkedByAnother(_ c: Spec.Criterion) -> Bool {
+        guard c.other == true, let by = c.by else { return false }
+        return !authors.contains(by)
+    }
+
+    private enum Keys: String, CodingKey { case checks, turnEnded, settled, asked, askedAt, spec, review, comments, authors, posted }
 
     init() {}
 
@@ -125,6 +167,8 @@ struct Work: Codable, Equatable {
         spec = try? c.decodeIfPresent(Spec.self, forKey: .spec)
         review = try? c.decodeIfPresent(Review.self, forKey: .review)
         comments = (try? c.decodeIfPresent([Comment].self, forKey: .comments)) ?? []
+        authors = (try? c.decodeIfPresent([String].self, forKey: .authors)) ?? []
+        posted = try? c.decodeIfPresent(Posted.self, forKey: .posted)
     }
 }
 
@@ -185,8 +229,10 @@ final class WorkStore {
 
     /// The `check` tool answered, on a simulator of this session. `criteria`: the spec's criteria it was about (their
     /// indices), ticked or marked failed with `why` and the moment in the recording.
+    /// `said`: the verdict is the agent's own word, and what it said. `by`: the agent, and `other` whether it is a
+    /// second one (AgentReviewTools.noteCheck).
     func noteCheck(_ worktree: String, passed: Bool, summary: String, build: String?, criteria: [Int] = [], why: String? = nil,
-                   moment: (recording: String, second: Double)? = nil) {
+                   moment: (recording: String, second: Double)? = nil, said: String? = nil, by: String? = nil, other: Bool = false) {
         change(worktree) { w in
             let now = Self.now()
             w.checks.append(Work.Check(at: now, passed: passed, summary: summary, build: build))
@@ -198,19 +244,55 @@ final class WorkStore {
                 w.spec?.criteria[i].build = build
                 w.spec?.criteria[i].recording = moment?.recording
                 w.spec?.criteria[i].second = moment?.second
+                w.spec?.criteria[i].said = said
+                w.spec?.criteria[i].by = by
+                w.spec?.criteria[i].other = other ? true : nil
             }
         }
     }
 
+    /// How many criteria taken out of a spec are remembered.
+    static let keptDropped = 40
+
     /// `spec`: what the session is for. Declared again it replaces the one before; a criterion whose words did not
-    /// change keeps its tick.
-    func setSpec(_ worktree: String, title: String, text: String, criteria: [String], link: String?) {
+    /// change keeps its tick. One that had been checked and is no longer there is remembered as taken out, until
+    /// its words are back (and it then stands as it stood). `file`: the file of the worktree it was read from.
+    func setSpec(_ worktree: String, title: String, text: String, criteria: [String], link: String?, file: SpecFile.Source? = nil) {
         change(worktree) { w in
             let old = w.spec?.criteria ?? []
-            let next = criteria.map { words in old.first { $0.text == words } ?? Work.Spec.Criterion(text: words) }
-            w.spec = Work.Spec(title: title, text: text, criteria: next, link: link, at: Self.now())
+            let now = Self.now()
+            let before = w.spec?.dropped ?? []
+            // One that was taken out and is put back stands as it stood: leaving and returning unticks nothing.
+            let next = criteria.map { words -> Work.Spec.Criterion in
+                if let kept = old.first(where: { $0.text == words }) { return kept }
+                guard let back = before.last(where: { $0.text == words }) else { return Work.Spec.Criterion(text: words) }
+                return Work.Spec.Criterion(text: words, state: back.state, note: back.state == .failed ? "taken out of the spec and put back" : nil, at: back.at)
+            }
+            var dropped = before.filter { !criteria.contains($0.text) }
+            for c in old where c.state != .none && !criteria.contains(c.text) { dropped.append(Work.Spec.Dropped(text: c.text, state: c.state, at: now)) }
+            if dropped.count > Self.keptDropped { dropped.removeFirst(dropped.count - Self.keptDropped) }
+            w.spec = Work.Spec(title: title, text: text, criteria: next, link: link, at: now, file: file?.relative, fileDigest: file?.digest,
+                               fileState: file?.state, dropped: dropped.isEmpty ? nil : dropped)
         }
     }
+
+    /// How a spec's file stands in git now (it was committed since it was read, say).
+    func setSpecFileState(_ worktree: String, _ state: SpecFile.State?) {
+        change(worktree) { w in if w.spec?.file != nil { w.spec?.fileState = state } }
+    }
+
+    /// An agent built this session's app, or declared its spec.
+    func noteAuthor(_ worktree: String, _ agent: String?) {
+        guard let agent else { return }
+        change(worktree) { w in
+            guard !w.authors.contains(agent) else { return }
+            w.authors.append(agent)
+            if w.authors.count > 8 { w.authors.removeFirst(w.authors.count - 8) }
+        }
+    }
+
+    /// What was checked was posted to the session's pull request.
+    func notePosted(_ worktree: String, _ posted: Work.Posted) { change(worktree) { $0.posted = posted } }
 
     /// `review`: the agent says it is done. A review still waiting is joined: its summary is kept unless a new one is given.
     func askReview(_ worktree: String, summary: String?) {

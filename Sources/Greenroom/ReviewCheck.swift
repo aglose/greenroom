@@ -11,7 +11,11 @@ import SwiftUI
 /// A7 and A8 added that needs no simulator: the lane a call runs in and a device taken over, and CI watched for a
 /// pushed commit (asked of the stand-in `gh`, shown in the loop, fetched by a stand-in `ci` recipe told to start no
 /// workflow, told to the agent once). No engine is started and no real `gh` is run. The agent's side, a comment pinned to a node and the hooks' answers are
-/// checked on real simulators by scripts/mcp-check.py --sessions. A picture is written to DIR (review.png).
+/// checked on real simulators by scripts/mcp-check.py --sessions. Also a spec read from a Markdown file of a third
+/// worktree through the `spec` tool itself, the file read again when it changes, a criterion taken out after it
+/// failed, one ticked by a second agent, and what was checked posted to the pull request through the stand-in `gh`:
+/// by the panel's button, and with the person's switch on by Approve and before Merge. Pictures are written to DIR
+/// (review.png, review-spec-file.png).
 /// One `[greenroom] review: ok|FAIL ...` line per step, then `review check: PASS|FAIL`; exits 0 or 1.
 enum ReviewCheck {
     static func run(workbench wb: Workbench, dir: URL, capture: @escaping (URL) -> Void) {
@@ -75,6 +79,77 @@ enum ReviewCheck {
             expect(WorkStore.words((nil, [plain])).text.hasPrefix("1 comment from the person:") && WorkStore.words((answered, [])).text.contains("left no comment"), "comments alone, and changes asked for with none")
             answered.answer = .approved
             expect(WorkStore.words((answered, [])).text == "approved", "an approval is one word")
+
+            // A spec read from a Markdown file of the repository.
+            let ticket = """
+            # Claims status self-service
+
+            Ticket: [HS-12](https://example.invalid/browse/HS-12)
+
+            Customers see where their claim is, in the portal.
+            They no longer phone to ask.
+
+            ## Constraints
+            No new sign-in.
+
+            ## Acceptance criteria
+            - [ ] The status shows on the claim's screen
+            - [x] The next step is named,
+              with its expected date
+            1. Nothing asks for a sign-in
+                - not even on a cold start
+            - The status shows on the claim's screen
+
+            ## Out of scope
+            - Loss adjusters
+            """
+            let read = SpecFile.parse(ticket, name: "HS-12.md")
+            expect(read.title == "Claims status self-service" && read.link == "https://example.invalid/browse/HS-12"
+                   && read.text == "Customers see where their claim is, in the portal.\nThey no longer phone to ask.",
+                   "a spec file's heading is the title, its ticket line the link, what stands before the first section the text: \(read.title) | \(read.link ?? "-") | \(read.text)")
+            expect(read.criteria == ["The status shows on the claim's screen", "The next step is named, with its expected date", "Nothing asks for a sign-in not even on a cold start"],
+                   "its criteria are the list under the heading that says so: boxes and numbers taken off, a second line and a nested item joined, one said twice kept once: \(read.criteria)")
+            let pasted = SpecFile.parse("---\ntitle: \"Round the total\"\njira: https://example.invalid/browse/HS-9\n---\nThe total is wrong.\n\n**Acceptance Criteria**\n* Two decimals\n* No rounding up\n\n**Notes**\n* not this", name: "x.md")
+            expect(pasted.title == "Round the total" && pasted.link == "https://example.invalid/browse/HS-9" && pasted.criteria == ["Two decimals", "No rounding up"] && pasted.text == "The total is wrong.",
+                   "a ticket pasted from a tracker reads too: front matter, a bold line for a heading: \(pasted.criteria)")
+            let boxes = SpecFile.parse("Do this:\n- [ ] One\n- [ ] Two\n- a plain item", name: "todo.md")
+            expect(boxes.title == "todo" && boxes.criteria == ["One", "Two"], "with no heading that says criteria, the boxes to tick are them, and the file's name the title: \(boxes.criteria)")
+            let many = SpecFile.parse("# Many\n## Criteria\n" + (1...45).map { "- number \($0)" }.joined(separator: "\n"), name: "m.md")
+            expect(many.criteria.count == 40 && many.named == 45, "a file that names more criteria than a spec holds gives the first forty, and says how many it named")
+
+            // What was checked, as the comment on the pull request says it.
+            var w0 = Work()
+            w0.authors = ["100"]
+            var k1 = C(text: "The status shows | for @sam"); k1.state = .passed; k1.build = "k1"; k1.by = "200"; k1.other = true
+            var k2 = C(text: "The badge is green"); k2.state = .passed; k2.build = "k1"; k2.said = "looked at a screenshot"; k2.by = "100"
+            var k3 = C(text: "The date shows"); k3.state = .failed; k3.note = "not on screen: \"12 May\""; k3.build = "k0"
+            w0.spec = Work.Spec(title: "Claims status", text: "Customers see claim status.", criteria: [k1, k2, k3, C(text: "Loss adjusters see it too")], link: "https://example.invalid/browse/HS-12", at: Date(),
+                                file: "specs/HS 12.md", fileDigest: "x", fileState: .committed, dropped: [Work.Spec.Dropped(text: "Old one", state: .failed, at: Date())])
+            var r0 = Work.Review(summary: "", asked: Date(timeIntervalSince1970: 0))
+            r0.answer = .approved; r0.answered = Date(timeIntervalSince1970: 1_800_000_000); r0.head = "abc1234def"
+            w0.review = r0
+            let md = PullVerdict.markdown(w0, head: "abc1234def", build: "k1", repository: "https://github.com/example/homesafe").components(separatedBy: "\n")
+            expect(md.first == PullVerdict.marker && md.contains("### Greenroom: approved at `abc1234`")
+                   && md.contains("**Claims status** · spec: [`specs/HS 12.md`](https://github.com/example/homesafe/blob/abc1234def/specs/HS%2012.md) · [from](https://example.invalid/browse/HS-12)"),
+                   "the comment says the commit and the answer, and links the spec's file at that commit: \(md.prefix(4))")
+            expect(md.contains("| 1 | The status shows \\| for @\u{200B}sam | passed, seen on screen |") && md.contains("| 2 | The badge is green | passed, the agent's word: looked at a screenshot |")
+                   && md.contains("| 3 | The date shows | **FAILED**: not on screen: \"12 May\" (on an older build) |") && md.contains("| 4 | Loss adjusters see it too | not checked |")
+                   && md.contains("2 of 4 criteria passed, 1 failed, 1 not checked."),
+                   "each criterion with how it stands and how that is known; a name in it calls nobody: \(md.filter { $0.hasPrefix("| ") })")
+            expect(md.contains("- Criterion 1 was checked by a second agent, not the one that built the app.") && md.contains("- Criterion 2 is the agent's own judgement, which Greenroom did not see for itself.")
+                   && md.contains("- Taken out of the spec after it had **failed**: \u{201C}Old one\u{201D}") && md.contains("- Approved in Greenroom on 2027-01-15 at 08:00 UTC, for this commit."),
+                   "what a reader should know beside the table: a second agent's check, the agent's word, what was taken out, the approval: \(md.filter { $0.hasPrefix("- ") })")
+            let later = PullVerdict.markdown(w0, head: "fff0000aaa", build: "k1", repository: nil)
+            expect(later.contains("### Greenroom: checked at `fff0000`") && later.contains("- Not approved in Greenroom for this commit.") && later.contains("spec: `specs/HS 12.md`")
+                   && PullVerdict.signature(w0, head: "fff0000aaa") != PullVerdict.signature(w0, head: "abc1234def"), "an approval is of its commit: at another the comment says checked, not approved")
+            w0.authors.append("200")
+            expect(!w0.checkedByAnother(k1) && !PullVerdict.markdown(w0, head: "abc1234def", build: "k1", repository: nil).contains("second agent"), "an agent that builds the app is no longer a second one")
+            expect(!PullVerdict.auto, "nothing is posted to a pull request unasked: the switch starts off")
+            let me = AgentTools.Connection(cwd: nil, parent: ProcessInfo.processInfo.processIdentifier).agent ?? ""
+            let stamp = me.split(separator: "@").last.flatMap { Int($0) } ?? 0
+            expect(me.hasPrefix("\(ProcessInfo.processInfo.processIdentifier)@") && abs(Date().timeIntervalSince1970 - Double(stamp)) < 3600 && AgentTools.alive(me)
+                   && !AgentTools.alive("\(ProcessInfo.processInfo.processIdentifier)@\(stamp - 5)") && !AgentTools.alive("0") && AgentTools.Connection().agent == nil,
+                   "an agent is its process and when that started: a later process with the same id is not it (\(me))")
 
             // Taking one session's device over, and the lanes calls run in.
             expect(AttentionState.judge(AttentionFacts(working: "Codex", taken: true)) == AttentionState(group: .needs, line: "You have the device: hand it back", tone: .warn),
@@ -142,7 +217,7 @@ enum ReviewCheck {
                   git(["remote", "add", "origin", "https://github.com/example/homesafe.git"], in: repo) else {
                 expect(false, "could not make the repository (is /usr/bin/git there?)"); finish()
             }
-            let names = ["trip-rename", "total-rounding"]
+            let names = ["trip-rename", "total-rounding", "claims-status"]
             func wt(_ n: String) -> URL { base.appendingPathComponent(n, isDirectory: true) }
             for n in names {
                 guard git(["worktree", "add", "-q", "-b", "feat/" + n, wt(n).path], in: repo) else { expect(false, "could not make worktree \(n)"); finish() }
@@ -158,6 +233,8 @@ enum ReviewCheck {
               "run list") if [ -f "\(base.path)/runs-$4.json" ]; then cat "\(base.path)/runs-$4.json"; else echo "[]"; fi ;;
               "pr view") if [ -f "\(prFile.path)" ]; then cat "\(prFile.path)"; else echo "no pull requests found for branch" >&2; exit 1; fi ;;
               "repo view") echo '{"squashMergeAllowed":true,"mergeCommitAllowed":true,"rebaseMergeAllowed":false,"viewerDefaultMergeMethod":"SQUASH"}' ;;
+              "pr comment") if [ -f "\(base.path)/refuse-comment" ]; then echo "GraphQL: Resource not accessible by personal access token (addComment)" >&2; exit 1; fi
+                            cp "$5" "\(base.path)/comment.md"; echo "https://github.com/example/homesafe/pull/$3#issuecomment-1" ;;
               "pr merge") if [ -f "\(refuse.path)" ]; then echo "X Pull request is not mergeable: the base branch policy prohibits the merge." >&2; exit 1; fi
                           sed -i '' 's/"OPEN"/"MERGED"/' "\(prFile.path)" ;;
               *) exit 1 ;;
@@ -180,7 +257,7 @@ enum ReviewCheck {
             _ = await wait("the rows") { sessions.sessions.count == names.count + 1 && sessions.sessions.allSatisfy { !$0.head.isEmpty } }
             sessions.showAll(in: repo)
             func row(_ n: String) -> Session? { sessions.sessions.first { $0.worktree.lastPathComponent == n } }
-            guard let trip = row("trip-rename"), let total = row("total-rounding") else { expect(false, "the worktrees are listed"); finish() }
+            guard let trip = row("trip-rename"), let total = row("total-rounding"), let claims = row("claims-status") else { expect(false, "the worktrees are listed"); finish() }
             sessions.setAuto(.off, for: trip)
             let review = wb.review
             let store = WorkStore.shared
@@ -226,6 +303,17 @@ enum ReviewCheck {
             expect(sessions.loop(for: trip).first?.state == .done && sessions.loop(for: trip).first?.detail == "3 criteria", "the loop's first step is done: \(sessions.loop(for: trip).first?.detail ?? "-")")
             store.setSpec(tripPath, title: "Rename a trip", text: "", criteria: ["The trip can be renamed", "The trip keeps its dates and nights"], link: nil)
             expect(store.work(tripPath).spec?.criteria.map(\.state) == [.passed, Work.Spec.Criterion.State.none], "a spec declared again keeps the tick of a criterion whose words did not change")
+            expect(store.work(tripPath).spec?.dropped?.map(\.text) == ["The trip keeps its dates"] && store.work(tripPath).spec?.dropped?.first?.state == .failed,
+                   "... and one taken out after it failed is remembered as taken out")
+            wb.reloadReview()
+            expect(state()?.dropped == ["Taken out after it had failed: \u{201C}The trip keeps its dates\u{201D}"] && state()?.specSource == "Declared by the agent",
+                   "the panel says so, and that the spec is the agent's own words: \(state()?.dropped ?? [])")
+            store.setSpec("/x/back", title: "t", text: "", criteria: ["One", "Two"], link: nil)
+            store.noteCheck("/x/back", passed: false, summary: "FAIL | A | not on screen: \"Two\"", build: nil, criteria: [1], why: "not on screen: \"Two\"")
+            store.setSpec("/x/back", title: "t", text: "", criteria: ["One"], link: nil)
+            store.setSpec("/x/back", title: "t", text: "", criteria: ["One", "Two"], link: nil)
+            expect(store.work("/x/back").spec?.dropped == nil && store.work("/x/back").spec?.criteria.last?.state == .failed, "a failed criterion taken out and put back is still failed: leaving unticks nothing")
+            store.forget("/x/back")
             store.noteCheck(tripPath, passed: true, summary: "PASS | TripActivity", build: "key-older", criteria: [1])
             wb.reloadReview()
             expect(state()?.criteria.last?.detail.hasSuffix("on an older build") == true, "a tick from an older build says so: \(state()?.criteria.last?.detail ?? "-")")
@@ -363,6 +451,123 @@ enum ReviewCheck {
             await settle()
             expect(question.contains("1 of 1 check failed on GitHub.") && question.contains("You have not approved this commit in Greenroom."), "what is not right is said before the person says yes: \(question)")
             expect(!AgentTools.tools.contains { $0.name.contains("merge") || $0.name == "approve" }, "no tool of the agent interface merges or approves")
+
+            // MARK: A spec that is a file of the repository, who checked, and what is said on the pull request
+
+            guard let agentTools = wb.agentTools else { expect(false, "the agent interface is there"); finish() }
+            // Two agents: this process, which runs, and its parent, which runs too and is another.
+            let author = ProcessInfo.processInfo.processIdentifier, second = getppid()
+            func connection(_ agent: Int32, _ s: Session) -> AgentTools.Connection { AgentTools.Connection(cwd: s.worktree, parent: agent, session: s) }
+            // A tool, called as an agent calls it: on a thread of its own, the main thread free to answer it.
+            func tool(_ name: String, _ args: [String: Any], as agent: Int32, in s: Session) async -> String {
+                await withCheckedContinuation { cont in
+                    DispatchQueue.global().async {
+                        do { cont.resume(returning: (try agentTools.perform(name, args, connection(agent, s)).first?["text"] as? String) ?? "") }
+                        catch { cont.resume(returning: "error: " + ((error as? AgentTools.Failure)?.message ?? "\(error)")) }
+                    }
+                }
+            }
+            func ticked(_ line: String, _ args: [String: Any], as agent: Int32, in s: Session) async -> String {
+                await withCheckedContinuation { cont in
+                    DispatchQueue.global().async { cont.resume(returning: agentTools.noteCheck(line, args, connection(agent, s)) ?? "") }
+                }
+            }
+            let claimsPath = claims.worktree.path
+            let specFile = claims.worktree.appendingPathComponent("specs/HS-12.md")
+            try? fm.createDirectory(at: specFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? ticket.write(to: specFile, atomically: true, encoding: .utf8)
+            sessions.setAuto(.off, for: claims)
+            var said = await tool("spec", ["file": "specs/HS-12.md"], as: author, in: claims)
+            expect(said.hasPrefix("the person now sees: Claims status self-service\nfrom specs/HS-12.md (not committed yet)") && said.contains("1. [ ] The status shows on the claim's screen")
+                   && said.contains("from https://example.invalid/browse/HS-12") && said.hasSuffix("tick each with check: criterion is its number"),
+                   "spec with file reads the spec from the repository's own file: \(said)")
+            var held = store.work(claimsPath)
+            expect(held.spec?.file == "specs/HS-12.md" && held.spec?.fileState == .untracked && held.spec?.criteria.count == 3 && held.authors == [connection(author, claims).agent ?? "-"] && held.authors.first?.contains("@") == true, "it is kept with where it is from, and who declared it")
+            choose(claims)
+            await settle()
+            expect(state()?.specSource == "From specs/HS-12.md · not committed yet" && state()?.specSourceWarns == true && state()?.specTitle == "Claims status self-service",
+                   "the panel says the file, and that it is not committed: \(state()?.specSource ?? "-")")
+            said = await tool("spec", ["title": "Easier", "criteria": ["Something shows"]], as: author, in: claims)
+            expect(said.hasPrefix("error: this session's spec is the file specs/HS-12.md") && store.work(claimsPath).spec?.criteria.count == 3,
+                   "an agent does not put its own criteria in the place of a spec it was given: \(said)")
+            said = await tool("spec", ["file": "../homesafe/README.md"], as: author, in: claims)
+            expect(said.hasSuffix("is not in this worktree: a spec's file is one of the repository's own"), "a file outside the worktree is not read: \(said)")
+            said = await tool("spec", ["file": "specs/none.md"], as: author, in: claims)
+            expect(said == "error: there is no file specs/none.md in this worktree", "... and one that is not there is said: \(said)")
+            // The second criterion fails; the file then loses it. The next check reads the file again.
+            said = await ticked("FAIL | ClaimActivity | not on screen: \"Next step\"", ["criterion": "2", "visible": ["Next step"]], as: author, in: claims)
+            expect(said.hasPrefix("criterion 2 FAILED: The next step is named, with its expected date") && store.work(claimsPath).checkedByAnother(store.work(claimsPath).spec!.criteria[1]) == false,
+                   "the agent that declared the spec ticks as itself: \(said)")
+            try? ticket.replacingOccurrences(of: "- [x] The next step is named,\n  with its expected date\n", with: "").write(to: specFile, atomically: true, encoding: .utf8)
+            said = await ticked("PASS | ClaimActivity", ["criterion": "1", "visible": ["Status"]], as: second, in: claims)
+            held = store.work(claimsPath)
+            expect(said.contains("criterion 1 passed: The status shows on the claim's screen") && said.contains("the spec's file specs/HS-12.md changed: it has 2 criteria now")
+                   && held.spec?.criteria.count == 2 && held.spec?.dropped?.map(\.text) == ["The next step is named, with its expected date"],
+                   "a file that changed is read again before a criterion is ticked, and what it lost after failing is remembered: \(said)")
+            expect(held.checkedByAnother(held.spec!.criteria[0]) && held.spec?.criteria[0].by == connection(second, claims).agent, "a criterion ticked by another agent than the one that declared or built is a second agent's")
+            said = await ticked("PASS | ClaimActivity | the agent's word: no sign-in screen came", ["criterion": "2", "passed": true, "note": "no sign-in screen came"], as: author, in: claims)
+            wb.reloadReview()
+            let cs = state()?.criteria ?? []
+            expect(cs.count == 2 && cs[0].detail == "Passed just now · by a second agent" && cs[1].detail == "Passed just now · the agent's word: no sign-in screen came"
+                   && state()?.dropped.count == 1, "the panel says who checked and what is only the agent's word: \(cs.map(\.detail))")
+            // The file is committed: asking about the spec asks git again.
+            guard git(["add", "specs"], in: claims.worktree), git(["commit", "-q", "-m", "the spec"], in: claims.worktree) else { expect(false, "could not commit the spec"); finish() }
+            sessions.refresh(supersede: true)
+            _ = await wait("the spec's commit") { row("claims-status")?.head != claims.head }
+            guard let claims2 = row("claims-status") else { finish() }
+            said = await tool("spec", [:], as: author, in: claims2)
+            expect(said.hasPrefix("Claims status self-service\nfrom specs/HS-12.md (committed)") && store.work(claimsPath).spec?.fileState == .committed, "once committed it says so: \(said.prefix(80))")
+
+            // What was checked is said on the pull request when the person asks.
+            writePR(head: claims2.head)
+            clock = clock.addingTimeInterval(120)
+            choose(claims2)
+            _ = await wait("the pull request of the spec's session") { review.model.merge.number == 12 && review.model.merge.canPost }
+            expect(review.model.merge.canPost && review.model.merge.posted.isEmpty && !asked().contains { $0.hasPrefix("pr comment") }, "nothing is posted until the person asks, and the panel offers it")
+            await settle()
+            capture(dir.appendingPathComponent("review-spec-file.png"))
+            let commentFile = base.appendingPathComponent("comment.md")
+            func comment() -> String { (try? String(contentsOf: commentFile, encoding: .utf8)) ?? "" }
+            // How often gh was asked to comment: the one it refuses below counts too.
+            func comments() -> Int { asked().filter { $0.hasPrefix("pr comment") }.count }
+            try? "".write(to: base.appendingPathComponent("refuse-comment"), atomically: true, encoding: .utf8)
+            review.postVerdict()
+            _ = await wait("gh's refusal of the comment") { wb.lastSaid.hasPrefix("Not posted") }
+            expect(wb.lastSaid == "Not posted to #12: GraphQL: Resource not accessible by personal access token (addComment)" && store.work(claimsPath).posted == nil && review.model.merge.canPost,
+                   "a comment GitHub refuses is said in gh's own words, and can be tried again: \(wb.lastSaid)")
+            try? fm.removeItem(at: base.appendingPathComponent("refuse-comment"))
+            review.postVerdict()
+            _ = await wait("the comment") { wb.lastSaid.hasPrefix("Posted") }
+            let first = comment()
+            expect(asked().last { $0.hasPrefix("pr comment") }?.hasPrefix("pr comment 12 --body-file ") == true && first.hasPrefix(PullVerdict.marker + "\n### Greenroom: checked at `\(claims2.shortHead)`"),
+                   "Post What Was Checked adds a comment to that pull request, of the commit the session is at: \(first.split(separator: "\n").prefix(2))")
+            expect(first.contains("spec: [`specs/HS-12.md`](https://github.com/example/homesafe/blob/\(claims2.head)/specs/HS-12.md)") && first.contains("| 1 | The status shows on the claim's screen | passed, seen on screen |")
+                   && first.contains("- Criterion 1 was checked by a second agent") && first.contains("- Criterion 2 is the agent's own judgement")
+                   && first.contains("- Taken out of the spec after it had **failed**: \u{201C}The next step is named, with its expected date\u{201D}") && first.contains("- Not approved in Greenroom for this commit."),
+                   "it says the spec's file at the commit, each criterion, who checked, what was taken out, and that nobody approved yet")
+            expect(!first.contains(claimsPath) && !first.contains(NSHomeDirectory()), "no path of this Mac is in it")
+            let leftover = (try? fm.contentsOfDirectory(atPath: Engine.shared.state.appendingPathComponent("verdicts").path)) ?? []
+            expect(leftover.isEmpty, "the file gh was given is removed: \(leftover)")
+            wb.reloadReview()
+            expect(!review.model.merge.canPost && review.model.merge.posted == "What was checked here is on the pull request, since just now"
+                   && store.work(claimsPath).posted?.url == "https://github.com/example/homesafe/pull/12#issuecomment-1", "the panel says it is there, and the same is not offered twice: \(review.model.merge.posted)")
+            // With the person's switch on, an approval is said there too, and what changed since goes before a merge.
+            PullVerdict.auto = true
+            review.approve()
+            _ = await wait("the approval's comment") { comments() == 3 && comment().contains("approved at") }
+            expect(comment().contains("### Greenroom: approved at `\(claims2.shortHead)`") && comment().contains("- Approved in Greenroom on "), "with the switch on, approving posts the approval: \(comment().split(separator: "\n").dropFirst().first ?? "-")")
+            store.noteCheck(claimsPath, passed: true, summary: "PASS | ClaimActivity", build: nil, criteria: [1])
+            _ = await wait("merge offered for the spec's session") { review.model.merge.canMerge }
+            Merger.answerForCheck = { _, methods in methods.first }
+            review.merge()
+            _ = await wait("the merge of the spec's session") { wb.lastSaid.hasPrefix("Merged") }
+            let order = asked().filter { $0.hasPrefix("pr comment") || $0.hasPrefix("pr merge") }
+            expect(comments() == 4 && order.last == "pr merge 12 --squash --match-head-commit \(claims2.head)" && order.dropLast().last?.hasPrefix("pr comment 12") == true
+                   && comment().contains("| 2 | Nothing asks for a sign-in not even on a cold start | passed, seen on screen |"),
+                   "... and merging first says what stands now, when that is more than was posted: \(order.suffix(2).map { $0.prefix(20) })")
+            PullVerdict.auto = false
+            expect(!AgentTools.tools.contains { $0.name.contains("post") || $0.name.contains("comment") } && AgentTools.reviewTools.first { $0.name == "spec" }?.description.contains("file") == true,
+                   "no tool of the agent interface posts to a pull request; spec says it reads a file")
 
             // MARK: CI, watched for a pushed session (A8)
 

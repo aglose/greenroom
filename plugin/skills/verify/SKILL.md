@@ -27,6 +27,10 @@ person sees that and can undo it.
 2. **`spec`**: say what you are about to do, before you do it: a `title`, the `text`, and the `criteria` you will
    check, one checkable sentence each ("The total shows two decimals"). The person sees it beside the simulator and
    watches each criterion get ticked. Call it again when the task changes; a criterion whose words stay keeps its tick.
+   When the task came as a spec file in the repository (`specs/HS-12.md`, an issue written up as Markdown), give
+   `file` instead of your own words: its heading is the title and the list under "Acceptance criteria" the
+   criteria. They are then the task's, not yours: to change one, change the file and say why. A criterion you
+   take out after checking it is shown to the person as taken out.
 3. **`build`**: runs the recipe and waits. It answers `built <key> ...`, or the last error lines of the build log:
    fix those and call it again. Skip it only when `session` says the build is `current`.
 4. **`changes`**: the new build against the base, screen by screen. `+ Name (new) [s4]` and `- Name (gone) [s9]` are

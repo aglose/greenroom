@@ -43,6 +43,14 @@ version of it and adds the workbench.
   agent with the answer to its review, when its turn ends, or on its next call, whichever comes first. **Merge**
   is beside it: the session's pull request, its checks, and one button that runs `gh pr merge` as you, for the
   commit you looked at. Only you approve and merge; no agent tool does either.
+- **A spec from the repository, and the verdict on the pull request.** `spec` with `file` reads the spec from a
+  Markdown file of the worktree (the first heading, and the list under "Acceptance criteria"), so the criteria an
+  agent is held to are the ones the task's owners wrote or accepted beside the code, and are changed in that
+  file, where the diff shows. A criterion taken out after it was checked is shown as taken out; one only the
+  agent vouches for is shown as its word; one ticked by a second agent (another session or harness than the one
+  that built the app) says so. **Post What Was Checked** in the session panel adds all of that to the pull
+  request as a comment from your GitHub account, with your approval for the commit, for the people who do not
+  have Greenroom open; Settings > Agents can do it whenever you approve or merge. No agent tool posts it.
 - **Take Over.** The strip over a session's device says who is driving it. Take Over makes that one session's
   agent wait (it can still read the screen) while every other session's goes on; Hand Back lets it act again and
   tells it so. Agents on different devices never wait for each other.

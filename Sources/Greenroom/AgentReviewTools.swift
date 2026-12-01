@@ -8,8 +8,12 @@ extension AgentTools {
     static let reviewTools: [Tool] = [
         ("spec", "Say what this session is for, before you start: a title, the text, and the acceptance criteria you will check. "
             + "The person sees it in Greenroom beside the simulator, each criterion ticked as check passes it. Calling it again "
-            + "replaces it (a criterion whose words did not change keeps its tick). Without arguments answers the spec as it stands.",
+            + "replaces it (a criterion whose words did not change keeps its tick; one taken out after it was checked is shown to "
+            + "the person as taken out). When the task came as a spec file in the repository, give file instead: its heading is the "
+            + "title and the list under \"Acceptance criteria\" the criteria, read again whenever it changes, and the criteria are "
+            + "then changed in the file, not here. Without arguments answers the spec as it stands.",
          schema(["title": ["type": "string", "description": "a few words: what changes"],
+                 "file": ["type": "string", "description": "a Markdown spec in this worktree (specs/HS-12.md), instead of title, text and criteria"],
                  "text": ["type": "string", "description": "the task as you understand it, in a few sentences"],
                  "criteria": ["type": "array", "items": ["type": "string"], "description": "what must be true when you are done, one checkable sentence each"],
                  "link": ["type": "string", "description": "the issue or pull request it comes from, if any"], "worktree": worktree], sim: false)),
@@ -47,30 +51,101 @@ extension AgentTools {
         let body = (args["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let criteria = (args["criteria"] as? [String])?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let link = (args["link"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let declares = !title.isEmpty || !body.isEmpty || criteria != nil || link != nil
-        if declares {
-            let old = mainSync { WorkStore.shared.work(path).spec }
+        let file = (args["file"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let declares = !title.isEmpty || !body.isEmpty || criteria != nil || link != nil || !file.isEmpty
+        var notes: [String] = []
+        let old = mainSync { WorkStore.shared.work(path).spec }
+        if !file.isEmpty {
+            guard title.isEmpty, body.isEmpty, criteria == nil else {
+                throw Failure(message: "give file, or the title, text and criteria in your own words, not both: the file says them")
+            }
+            notes += try readSpec(file, link: link, of: s, connection)
+        } else if declares {
+            // A spec that is a file is changed in the file, where the person sees what changed: an agent does not
+            // put its own words in the place of a spec it was given.
+            if let f = old?.file, !title.isEmpty || !body.isEmpty || criteria != nil, FileManager.default.fileExists(atPath: s.worktree.appendingPathComponent(f).path) {
+                throw Failure(message: "this session's spec is the file \(f): change the file (the person sees its diff), or give file to read another. Only link can be given beside it")
+            }
             guard !(title.isEmpty && old == nil) else { throw Failure(message: "spec needs a title: a few words for what changes") }
-            if let criteria, criteria.count > 40 { throw Failure(message: "a spec holds 40 criteria at most: say the ones the person will care about") }
+            if let criteria, criteria.count > SpecFile.mostCriteria { throw Failure(message: "a spec holds 40 criteria at most: say the ones the person will care about") }
             if let criteria, Set(criteria).count != criteria.count { throw Failure(message: "two criteria say the same: each is checked on its own") }
+            let kept = old?.file.flatMap { f in old.map { SpecFile.Source(relative: f, digest: $0.fileDigest ?? "", state: $0.fileState) } }
             mainSync {
                 WorkStore.shared.setSpec(path, title: title.isEmpty ? old!.title : String(title.prefix(200)),
                                          text: args["text"] == nil ? (old?.text ?? "") : String(body.prefix(4000)),
                                          criteria: (criteria ?? old?.criteria.map(\.text) ?? []).map { String($0.prefix(400)) },
-                                         link: args["link"] == nil ? old?.link : (link?.isEmpty == true ? nil : link))
+                                         link: args["link"] == nil ? old?.link : (link?.isEmpty == true ? nil : link),
+                                         // Only the link was given: the file is still where the rest comes from.
+                                         file: title.isEmpty && body.isEmpty && criteria == nil ? kept : nil)
+                WorkStore.shared.noteAuthor(path, connection.agent)
             }
+        } else if let note = refreshSpec(of: s, whole: true) {
+            notes.append(note)
         }
         guard let spec = mainSync({ WorkStore.shared.work(path).spec }) else {
-            return "no spec yet: call spec with a title, the text and the criteria you will check"
+            return "no spec yet: call spec with a title, the text and the criteria you will check, or with file for a spec in the repository"
         }
         let build = mainSync { self.workbench?.sessions.currentBuild(of: s)?.key }
         var lines = [(declares ? "the person now sees: " : "") + spec.title]
+        if let f = spec.file { lines.append("from \(f)" + (spec.fileState.map { " (\($0.words))" } ?? "")) }
         if !spec.text.isEmpty { lines.append(spec.text) }
         if let l = spec.link { lines.append("from \(l)") }
         for (i, c) in spec.criteria.enumerated() { lines.append("\(i + 1). \(Self.mark(c, on: build)) \(c.text)" + (c.note.map { " (\($0))" } ?? "")) }
-        if spec.criteria.isEmpty { lines.append("no criteria: say them, and check each with check's criterion") }
-        else if declares { lines.append("tick each with check: criterion is its number") }
-        return lines.joined(separator: "\n")
+        if spec.criteria.isEmpty {
+            lines.append(spec.file == nil ? "no criteria: say them, and check each with check's criterion"
+                                          : "the file names no criteria: they are the list under a heading \"Acceptance criteria\"")
+        } else if declares { lines.append("tick each with check: criterion is its number") }
+        // What was taken out since the spec was last said: the agent is told the person sees it.
+        let before = Set((old?.dropped ?? []).map(\.text))
+        for d in spec.dropped ?? [] where !before.contains(d.text) {
+            lines.append("taken out after it had \(d.state == .failed ? "failed" : "passed"), which the person is shown: \(d.text)")
+        }
+        return (lines + notes).joined(separator: "\n")
+    }
+
+    /// Reads a spec from a file of the worktree and makes it the session's. Answers what to add to the tool's answer.
+    private func readSpec(_ file: String, link: String?, of s: Session, _ connection: Connection?) throws -> [String] {
+        let read: (relative: String, text: String)
+        switch SpecFile.read(file, in: s.worktree) {
+        case .success(let r): read = r
+        case .failure(let f): throw Failure(message: f.message)
+        }
+        let parsed = SpecFile.parse(read.text, name: (read.relative as NSString).lastPathComponent)
+        let wt = s.worktree
+        let state = blocking { await SpecFile.state(of: read.relative, in: wt) }
+        let path = s.worktree.path
+        mainSync {
+            let old = WorkStore.shared.work(path).spec
+            WorkStore.shared.setSpec(path, title: parsed.title, text: parsed.text, criteria: parsed.criteria,
+                                     link: (link?.isEmpty == false ? link : nil) ?? parsed.link ?? (old?.file == read.relative ? old?.link : nil),
+                                     file: SpecFile.Source(relative: read.relative, digest: SpecFile.digest(read.text), state: state))
+            if let agent = connection?.agent { WorkStore.shared.noteAuthor(path, agent) }
+        }
+        return parsed.named > 0 ? ["the file names \(parsed.named) criteria: a spec holds \(SpecFile.mostCriteria), so the first \(SpecFile.mostCriteria) are kept"] : []
+    }
+
+    /// A spec that is a file is read again when the file changed (and, `whole`, asked again how it stands in git):
+    /// before a criterion is ticked, before a review is asked for, and when the spec is asked about. Answers a line
+    /// for the agent when something is to be said.
+    @discardableResult
+    func refreshSpec(of s: Session, whole: Bool) -> String? {
+        let path = s.worktree.path
+        guard let spec = mainSync({ WorkStore.shared.work(path).spec }), let file = spec.file else { return nil }
+        guard case .success(let read) = SpecFile.read(file, in: s.worktree) else {
+            return "the spec's file \(file) can no longer be read: the spec stays as it was last read"
+        }
+        if SpecFile.digest(read.text) != spec.fileDigest {
+            let before = spec.criteria.map(\.text)
+            guard (try? readSpec(file, link: nil, of: s, nil)) != nil else { return nil }
+            let after = mainSync { WorkStore.shared.work(path).spec?.criteria.map(\.text) ?? [] }
+            return after == before ? nil : "the spec's file \(file) changed: it has \(after.count) criteri\(after.count == 1 ? "on" : "a") now (spec says them)"
+        }
+        if whole {
+            let wt = s.worktree
+            let state = blocking { await SpecFile.state(of: file, in: wt) }
+            if state != spec.fileState { mainSync { WorkStore.shared.setSpecFileState(path, state) } }
+        }
+        return nil
     }
 
     /// How a criterion stands, in a word.
@@ -93,6 +168,10 @@ extension AgentTools {
         let named: String? = (args["criterion"] as? String) ?? (args["criterion"] as? Int).map(String.init)
         let owner = sim.flatMap { self.sessionOf($0) }
         let word = args["passed"] is Bool && ((args["visible"] as? [String]) ?? []).isEmpty && ((args["absent"] as? [String]) ?? []).isEmpty
+        // A spec that is a file is read again first, so a criterion is ticked in the spec as the file has it now.
+        var changed: String?
+        if named != nil, let target = connection.asked && word ? connection.session : owner ?? connection.session { changed = refreshSpec(of: target, whole: false) }
+        let said: String? = word ? String(((args["note"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)) : nil
         return mainSync {
             guard let sessions = self.workbench?.sessions else { return nil }
             guard let s = connection.asked && word ? connection.session : owner ?? connection.session else {
@@ -100,31 +179,37 @@ extension AgentTools {
             }
             let path = s.worktree.path
             let passed = line.hasPrefix("PASS")
-            var said: [String] = [], found: [Int] = []
+            var lines: [String] = [], found: [Int] = []
             if connection.asked, !word, let mine = connection.session, owner?.worktree.path != mine.worktree.path {
                 let whose = owner.map { "\($0.branch ?? $0.shortHead)'s" } ?? "no session's"
-                if named != nil { said.append("criterion: this simulator is \(whose), not \(mine.branch ?? mine.shortHead)'s, so nothing was ticked (leave sim out for its own)") }
-                if owner == nil { return said.first }   // seen on no session's app: it counts for none
+                if named != nil { lines.append("criterion: this simulator is \(whose), not \(mine.branch ?? mine.shortHead)'s, so nothing was ticked (leave sim out for its own)") }
+                if owner == nil { return lines.first }   // seen on no session's app: it counts for none
             } else if let named, !named.trimmingCharacters(in: .whitespaces).isEmpty {
                 if let spec = WorkStore.shared.work(path).spec {
                     let r = spec.indices(named)
                     found = r.found
-                    for i in r.found { said.append("criterion \(i + 1) \(passed ? "passed" : "FAILED"): \(spec.criteria[i].text)") }
-                    for u in r.unknown { said.append("no criterion \(ScreenNode.quote(u)): the spec has \(spec.criteria.count) (call spec)") }
+                    for i in r.found { lines.append("criterion \(i + 1) \(passed ? "passed" : "FAILED"): \(spec.criteria[i].text)") }
+                    for u in r.unknown { lines.append("no criterion \(ScreenNode.quote(u)): the spec has \(spec.criteria.count) (call spec)") }
                 } else {
-                    said.append("criterion: this session has no spec yet (call spec first)")
+                    lines.append("criterion: this session has no spec yet (call spec first)")
                 }
             }
             let why = passed ? nil : line.split(separator: "|").dropFirst(2).joined(separator: "|").trimmingCharacters(in: .whitespaces)
+            // A second agent's verdict: its process is not one that built the app or declared the spec, and one of
+            // those still runs (an agent that was restarted has a new process too, and is not a second one).
+            let authors = WorkStore.shared.work(path).authors
+            let other = connection.agent.map { me in !authors.contains(me) && authors.contains(where: Self.alive) } ?? false
             WorkStore.shared.noteCheck(path, passed: passed, summary: line, build: sessions.currentBuild(of: s)?.key, criteria: found,
-                                       why: (why?.isEmpty ?? true) ? nil : why, moment: self.recording.moment(for: path))
+                                       why: (why?.isEmpty ?? true) ? nil : why, moment: self.recording.moment(for: path),
+                                       said: said, by: connection.agent, other: other)
+            if let changed { lines.append(changed) }
             if !found.isEmpty, let spec = WorkStore.shared.work(path).spec {
                 let left = spec.criteria.filter { $0.state == .none }.count
                 let failed = spec.criteria.filter { $0.state == .failed }.count
-                if left == 0, failed == 0 { said.append("every criterion has passed: call review when you are done") }
-                else { said.append("\(left) not checked yet" + (failed > 0 ? ", \(failed) failed" : "")) }
+                if left == 0, failed == 0 { lines.append("every criterion has passed: call review when you are done") }
+                else { lines.append("\(left) not checked yet" + (failed > 0 ? ", \(failed) failed" : "")) }
             }
-            return said.isEmpty ? nil : said.joined(separator: "\n")
+            return lines.isEmpty ? nil : lines.joined(separator: "\n")
         }
     }
 
@@ -135,6 +220,8 @@ extension AgentTools {
         let path = s.worktree.path
         let summary = (args["summary"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let wait = TimeInterval(min(max((args["timeout_s"] as? Int) ?? 200, 10), 1800))
+        // The person reviews the spec as its file has it now, and is told whether that file is committed.
+        refreshSpec(of: s, whole: true)
         // An answer already given for the commit the session is at (the person approved before being asked) is
         // the answer. One given for an older commit is not: the work changed since, so they are asked again.
         let standing: Bool = mainSync {
@@ -236,7 +323,8 @@ extension AgentTools {
             var lines: [String] = []
             if let spec = w.spec {
                 let n = spec.criteria.count, p = spec.criteria.filter { $0.state == .passed }.count, f = spec.criteria.filter { $0.state == .failed }.count
-                lines.append("spec: \(ScreenNode.quote(spec.title))" + (n == 0 ? ", no criteria" : ", \(p) of \(n) criteria passed" + (f > 0 ? ", \(f) failed" : "")))
+                lines.append("spec: \(ScreenNode.quote(spec.title))" + (n == 0 ? ", no criteria" : ", \(p) of \(n) criteria passed" + (f > 0 ? ", \(f) failed" : ""))
+                             + (spec.file.map { ", from \($0)" } ?? ""))
             } else {
                 lines.append("spec: none (spec says what this session is for; the person sees it)")
             }

@@ -101,7 +101,14 @@ session, over the connection it already has, and nowhere else: with the answer t
 its next tool call's answer, or, where its harness's hook can carry it, when its turn ends (then the hook Greenroom
 installed prints your words for the harness to continue with). Removing the session removes the file and the
 pictures. Merge runs `gh pr merge` as the GitHub account you signed `gh` in with, only when you press it and say
-yes. For a session whose commit is pushed, Greenroom asks GitHub for that commit's CI runs through `gh` (`gh run
+yes. **Post What Was Checked** in the session panel adds a comment to the session's pull request, with `gh pr
+comment` as that same account, only when you press it: the spec's title and text, the path of the spec's file in
+the repository when it has one, each criterion with how it stands, and whether you approved that commit. Your
+comments to the agent, recordings, pictures and paths of this Mac are never in it; the comment is written to a
+file in Greenroom's state folder for `gh` to read and removed at once. With Settings > Agents > "Post what was
+checked to the pull request" on, which it is not unless you turn it on, the same comment is posted when you
+approve and before you merge. A spec read from a file (`spec` with `file`) is read from the worktree only, never
+from outside it. For a session whose commit is pushed, Greenroom asks GitHub for that commit's CI runs through `gh` (`gh run
 list --commit`, your sign-in, every half minute while a run goes and for half an hour at most while none shows),
 and for a repository that builds its APKs on CI it fetches the APK as the `ci` recipe does. It only reads, and
 never starts a workflow. Settings > Agents > "Watch CI for pushed sessions" turns it off. If you say yes (first run's last step, or Settings >

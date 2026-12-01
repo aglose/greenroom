@@ -353,6 +353,18 @@ told how it ended with its next call's answer or its turn's end; a `build` call 
 for the run itself, as before. MCP Tasks are not used. The switch is Settings > Agents > Watch CI for pushed
 sessions, on by default.
 
+**Added after A9: the spec as a file, who checked, and the verdict on the pull request** (`SpecFile.swift`,
+`PullVerdict.swift`). The loop's record lived on one Mac and its criteria were the agent's own. Three changes
+close that. `spec` takes `file`: a Markdown spec of the worktree, read again when it changes, and then changed
+only in the file. A criterion taken out after it was checked stays in view as taken out, and one put back stands
+as it stood. Each tick keeps who made it (the agent's process: a second session or harness is a second agent,
+subagents of one harness are not), and one made by an agent that neither built nor declared is shown as a second
+agent's. And the session panel's **Post What Was Checked** says the spec, each criterion's result and the
+person's approval for the commit on the pull request, as the person (`gh pr comment`), by the button or, with
+the switch in Settings > Agents on, at Approve and before Merge. It is the person's alone, as Merge is. Left
+undone: a subagent inside one harness is not told from its parent (no hook says which one called), and a
+recording or picture is not attached to the comment.
+
 Changes, Screen Map, Jobs, Log, Network and the Device drawer are where they are.
 
 ## What agents get
