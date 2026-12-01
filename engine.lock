@@ -1,5 +1,5 @@
 # The apksim release Greenroom bundles. scripts/fetch-engine.sh downloads these two files from
 # https://github.com/aglose/apksim/releases and refuses them unless the hashes match.
-VERSION=0.72.0
-ENGINE_SHA256=e7fa6319a715477be5477e4bd2993394855fd9034d38734850ee17a8b50e4079
-TESTAPP_SHA256=47c30800bc62ac612146266489986d1c68514127f72c3e6d191ec3129619aa39
+VERSION=0.74.0
+ENGINE_SHA256=14460ce40ce19d6efa4abccd6ad13e69381b1df1dce65907af27cad4fdef6e88
+TESTAPP_SHA256=ada14d8b5fb757d9a9f28ea8f19ff5f680b5222ef38a9040241ecb242d59e5c8
