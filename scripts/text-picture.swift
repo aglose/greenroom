@@ -21,11 +21,12 @@ let lines = text.components(separatedBy: "\n")
 guard lines.count <= 200 else { FileHandle.standardError.write(Data("\(lines.count) lines: pipe the part that shows it (200 at most)\n".utf8)); exit(1) }
 
 let style = NSMutableParagraphStyle()
-style.lineBreakMode = .byCharWrapping
+style.lineBreakMode = .byWordWrapping
 let drawn = NSAttributedString(string: text, attributes: [
     .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .regular),
     .foregroundColor: NSColor(white: 0.9, alpha: 1), .paragraphStyle: style])
-let width: CGFloat = 900, pad: CGFloat = 16
+// 120 columns of text, what this repository wraps at, with room to spare.
+let width: CGFloat = 960, pad: CGFloat = 16
 let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
 let height = ceil(drawn.boundingRect(with: NSSize(width: width - 2 * pad, height: .greatestFiniteMagnitude), options: options).height) + 2 * pad
 guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * 2), pixelsHigh: Int(height * 2), bitsPerSample: 8,
