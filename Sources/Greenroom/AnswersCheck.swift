@@ -2,7 +2,7 @@ import Foundation
 
 /// `Greenroom --answers-check` (and part of `--connect-check`): how much an action answers of what changed on screen
 /// (ScreenTree.Change) and which part of a body the network tool answers (NetworkBody), from made-up screens and
-/// bodies. No window, no engine, no state.
+/// bodies, and which exchanges it says are dropped (NetworkKept). No window, no engine, no state.
 enum AnswersCheck {
     static func run() -> Never {
         var ok = true
@@ -180,6 +180,45 @@ enum AnswersCheck {
         ok(NetworkBody(data: Data(accented), cut: true, type: nil).lines("b").last == "caf", "a body cut inside a character is still text")
         l = NetworkBody(data: Data([0xff, 0xd8, 0, 1]), cut: false, type: "image/jpeg").lines("response body", .init(grep: "a"))
         ok(l == ["response body: 4 B of binary (image/jpeg), in which path and grep find nothing"], "binary is said to be binary", l)
+        // The exchanges the engine has let go (#169): the first rows, up to a boundary found with few questions.
+        func event(_ id: Int, resp: Int = 21, error: String? = nil) -> NetEvent {
+            var j: [String: Any] = ["id": id, "method": "POST", "url": "https://h/v1/import", "status": error == nil ? 200 : 0, "ms": 63, "reqBytes": 2048, "respBytes": resp]
+            if let error { j["error"] = error } else { j["type"] = "application/json" }
+            return NetEvent(json: j, received: Date())!
+        }
+        // As the engine's stream sent them: 8 before 7, which compared by id would be on the wrong side.
+        let order = Array(1...6) + [8, 7] + Array(9...300)
+        var most = 0
+        let wrongs = (0...300).filter { dropped in
+            let left = Set(order.suffix(300 - dropped))
+            var asked = 0
+            let found = NetworkKept.gone(order, known: 0) { asked += 1; return left.contains($0) }
+            most = max(most, asked)
+            return found != (dropped, true)
+        }
+        ok(wrongs.isEmpty && most <= 10, "which of 300 exchanges are dropped is found, wherever the boundary is, with at most ten questions", ["\(wrongs.prefix(5))", "\(most)"])
+        var asked: [Int] = []
+        ok(NetworkKept.gone(order, known: 0) { asked.append($0); return true } == (0, true) && asked == [1], "... with one where none is", ["\(asked)"])
+        asked = []
+        ok(NetworkKept.gone(order, known: 7) { asked.append($0); return true } == (7, true) && asked == [7] && NetworkKept.gone(order, known: 300) { asked.append($0); return true } == (300, true) && asked == [7], "... none of it about those found dropped before", ["\(asked)"])
+        asked = []
+        ok(NetworkKept.gone(order, known: 0) { asked.append($0); return nil } == (0, false) && asked == [1] && NetworkKept.gone(order, known: 0) { $0 == 1 ? false : nil } == (1, false) && NetworkKept.gone([], known: 0, has: { _ in false }) == (0, true), "no answer ends it, with only what is certain, and is said", ["\(asked)"])
+        ok(NetworkKept.has("error: no exchange 44 (only recent exchanges are kept: at most 300, fewer when their bodies are large)", id: 44) == false && NetworkKept.has(#"{"id":44}"#, id: 44) == true, "the engine's no exchange means dropped")
+        ok(["error: the simulator has gone", "error: no answer within 5 s", "error: the network inspector is off", "error: no exchange 440 (x)", "", "error"].allSatisfy { NetworkKept.has($0, id: 44) == nil }, "... and no other error does")
+        ok(NetworkKept.row(event(44), gone: true) == "#44 POST 200 63 ms 21 B (dropped) https://h/v1/import" && NetworkKept.row(event(44), gone: false) == "#44 POST 200 63 ms 21 B https://h/v1/import", "a dropped exchange is marked in the list", [NetworkKept.row(event(44), gone: true)])
+        l = NetworkKept.dropped(event(44))
+        ok(l.count == 4 && l[0] == "#44 POST https://h/v1/import" && l[1] == "status 200 in 63 ms" && l[2] == "request body 2.0 KB, response body 21 B (application/json)" && l[3].hasPrefix("dropped: its headers and bodies are gone"), "asked for, it is answered from its row", l)
+        l = NetworkKept.dropped(event(45, resp: -1, error: "timeout"))
+        ok(l[1].hasPrefix("status failed") && l[2] == "error: timeout" && l[3].hasSuffix("response body of unknown size"), "... a failed one too", l)
+        let activity = Activity()
+        (1...2000).forEach { activity.add(event($0)) }
+        activity.setGone(event(500)); activity.setGone(event(30))
+        let arrived = activity.requests
+        ok(activity.gone(of: arrived) == 500 && activity.gone(of: arrived.filter { $0.id % 100 == 0 }) == 5, "what was found dropped is remembered, and covers the older ones", ["\(activity.gone(of: arrived))"])
+        (2001...2400).forEach { activity.add(event($0)) }
+        ok(activity.gone(of: activity.requests) == 100 && activity.requests.first?.id == 401, "... also as the list lets its oldest rows go", ["\(activity.gone(of: activity.requests))"])
+        (2401...2600).forEach { activity.add(event($0)) }
+        ok(activity.gone(of: activity.requests) == 0, "... to the last of them")
         ok(body("").isEmpty && body("", path: "a") == ["response body: none"], "no body is nothing, or said when a part is asked for", body("", path: "a"))
     }
 }

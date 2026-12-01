@@ -8,7 +8,8 @@ extension AgentTools {
 
     static let debugTools: [Tool] = [
         ("network", "The app's HTTP traffic as the Network pane shows it, newest last: #id METHOD STATUS ms size url (mocked when a rule "
-            + "answered). filter keeps requests whose address, method or status contains it; failed keeps failures. With id: that "
+            + "answered; (dropped): the engine no longer has its headers and bodies, as it keeps only recent exchanges). "
+            + "filter keeps requests whose address, method or status contains it; failed keeps failures. With id: that "
             + "exchange's headers and bodies (credentials such as Authorization and Cookie are shown as ••••, bodies cut at 8 KB). "
             + "path answers one value of the JSON bodies, grep the lines of the bodies that contain a text, both looked for before the cut; "
             + "with either, headers are left out unless headers is true. context answers the lines around each too. Of a body over "
@@ -117,27 +118,38 @@ extension AgentTools {
         }
         if args["failed"] as? Bool == true { all = all.filter(\.failed) }
         let limit = min(max(args["limit"] as? Int ?? 40, 1), 300)
-        let shown = all.suffix(limit)
+        let shown = Array(all.suffix(limit))
         guard !shown.isEmpty else {
             return total == 0 ? "\(id(s)) no requests yet (the app has made none since it started, or it uses no HTTP)" : "\(id(s)) no request of \(total) matches"
         }
         var lines = ["\(id(s)) \(shown.count) of \(total) requests" + (all.count > shown.count ? " (\(all.count - shown.count) earlier matches left out)" : "")]
-        for e in shown {
-            var line = "#\(e.id) \(e.method) \(e.status == 0 ? "failed" : String(e.status)) \(e.ms) ms \(Self.bytes(e.respBytes))"
-            if e.mocked { line += " mocked" }
-            let url = e.url.count > 300 ? String(e.url.prefix(300)) + "…" : e.url
-            line += " " + url
-            if let err = e.error, !err.isEmpty { line += " | " + err }
-            lines.append(line)
+        // Asked of the rows shown alone, and nothing while requests arrive: a detail can be 0.7 MB. On a connection of
+        // its own, for the person's touches not to wait behind them, and for five seconds in all.
+        let known = s.activity.gone(of: shown), end = Date().addingTimeInterval(5)
+        let (gone, settled) = NetworkKept.gone(shown.map(\.id), known: known) {
+            let left = end.timeIntervalSinceNow
+            return left > 0 ? NetworkKept.has(s.sendAside("network detail \($0)", timeout: left), id: $0) : nil
         }
+        if gone > known { s.activity.setGone(shown[gone - 1]) }
+        if !settled { lines[0] += " (the engine did not say which of them it has dropped" + (gone > 0 ? ": at least those marked)" : ")") }
+        lines += shown.enumerated().map { NetworkKept.row($1, gone: $0 < gone) }
         return lines.joined(separator: "\n")
     }
 
     private func networkDetail(_ s: Simulator, _ id: Int, _ args: [String: Any], _ part: NetworkBody.Part) throws -> String {
         guard let e = s.activity.requests.first(where: { $0.id == id }) else { throw Failure(message: "no request #\(id): call network") }
-        let answer = try command(s, "network detail \(id)")
+        // A refusal other than "no exchange" is an error as it was: it does not say the exchange is gone.
+        let answer = s.sendSync("network detail \(id)")
+        if NetworkKept.has(answer, id: id) == false {
+            s.activity.setGone(e)
+            let lines = NetworkKept.dropped(e)
+            // A path or grep that could not be looked for is no answer: a script would read these lines as one.
+            if !part.isEmpty { throw Failure(message: lines.joined(separator: "\n")) }
+            return lines.joined(separator: "\n")
+        }
+        if answer.hasPrefix("error") { throw Failure(message: "network: \(answer)") }
         guard let d = (try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? [String: Any] else { throw Failure(message: "network detail: \(answer.prefix(200))") }
-        var lines = ["#\(e.id) \(e.method) \(e.url)", "status \(e.status == 0 ? "failed" : String(e.status)) in \(e.ms) ms" + (e.http.map { ", \($0)" } ?? "") + (e.mocked ? ", answered by a rule" : "")]
+        var lines = NetworkKept.head(e)
         if let err = d["error"] as? String, !err.isEmpty { lines.append("error: \(err)") }
         // Asked for a part of the bodies, the headers are left out unless asked for too.
         let showHeaders = args["headers"] as? Bool ?? part.isEmpty
