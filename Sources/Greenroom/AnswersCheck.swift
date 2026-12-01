@@ -95,8 +95,8 @@ enum AnswersCheck {
         ok(Sized(rawValue: "some") == nil && Sized(rawValue: "summary") == .summary, "a size is one of the words")
 
         // The network tool's bodies.
-        func body(_ s: String, cut: Bool = false, path: String = "", grep: String = "") -> [String] {
-            NetworkBody(data: Data(s.utf8), cut: cut, type: nil).lines("response body", .init(path: path, grep: grep))
+        func body(_ s: String, cut: Bool = false, path: String = "", grep: String = "", context: Int = 0, chars: Int? = nil) -> [String] {
+            NetworkBody(data: Data(s.utf8), cut: cut, type: nil).lines("response body", .init(path: path, grep: grep, context: context, chars: chars))
         }
         let filler = String(repeating: "x", count: 9000)
         let json = #"{"a":"\#(filler)","module_data":{"badges":[{"name":"First","n":1},{"name":"Second","url":"https://x/y"}],"with.dot":true,"none":null},"z":5}"#
@@ -120,7 +120,62 @@ enum AnswersCheck {
         ok(l.count == 2 && l[1].components(separatedBy: "\"status\":").count == 31 && l[1].contains("\"status\":29"), "every place in one long line is answered", [l[0]])
         ok(body(#"{"filter[0]":"x","a.b":1}"#, path: "filter[0]").last == "\"x\"", "a key with brackets of its own is found")
         ok(body("<p>hi</p>", path: "a")[0].contains("not JSON: use grep") && body("<p>hi</p>", grep: "HI").last == "<p>hi</p>", "text that is no JSON takes grep only", body("<p>hi</p>", path: "a"))
-        ok(body(#"{"a": {"b": "#, cut: true, path: "a.b")[0].contains("cut by the engine): not whole") && body(#"{"a": {"b": "#, cut: true, grep: "b").count == 2, "JSON the engine cut cannot be read by path and says so")
+        // JSON the engine cut (#155): read as far as it goes.
+        let list = #"{"meta":{"n":900},"data":["# + (0..<40).map { #"{"id":\#($0),"token":"t\#($0)","at":{"start":"0\#($0)"}}"# }.joined(separator: ",")
+        let cutList = list + #",{"id":40,"token":"t4"#
+        l = body(cutList, cut: true, path: "data[30]")
+        ok(l.count == 2 && l[0].contains("(data[30], whole, of ") && l[0].hasSuffix("cut by the engine):") && l[1].contains("\"t30\"") && l[1].contains("\"030\""), "a value that is whole in what the engine kept is answered, and said to be whole", l)
+        ok(body(cutList, cut: true, path: "data.39.at.start").last == "\"039\"" && body(cutList, cut: true, path: "meta.n").last == "900", "... at any depth")
+        l = body(cutList, cut: true, path: "data[40]")
+        ok(l.count == 2 && l[0].contains("only what is before the cut, of ") && l[0].contains("cut by the engine at data.40.token") && l[1].contains("\"id\" : 40") && l[1].contains("\"t4… (cut by the engine)\""), "one the cut went through is said to be, and where the cut is", l)
+        ok(body(cutList, cut: true, path: "data.40.id")[0].contains("whole, of") && body(cutList, cut: true, path: "data.40.id").last == "40", "... what is whole in it is whole")
+        ok(body(cutList, cut: true, path: "data")[0].contains("only what is before the cut") && body(cutList, cut: true, path: "$")[0].contains("only what is before the cut"), "... as are the list and the top")
+        l = body(cutList, cut: true, path: "data[41].id")
+        ok(l.count == 1 && l[0].hasSuffix("nothing at data[41].id: data is a list of at least 41 (0 to 40), and what is past the engine's cut is not known"), "an index past the cut is not said to be missing", l)
+        l = body(cutList, cut: true, path: "data[40].at")
+        ok(l.count == 1 && l[0].hasSuffix("data.40 has id, token, and what is past the engine's cut is not known") && body(cutList, cut: true, path: "next")[0].contains("not known"), "... nor is a key", l)
+        l = body(cutList, cut: true, path: "data[3].x")
+        ok(l.count == 1 && l[0].hasSuffix("data.3 has at, id, token"), "... but one that is missing in a whole object is", l)
+        ok(body(cutList, cut: true, path: "data[40].token.x")[0].hasSuffix("the engine's cut is in data.40.token"), "a step into the value that was cut says so")
+        l = body(cutList, cut: true, grep: "\"T30\"")
+        ok(l.count == 2 && l[1] == "\"token\" : \"t30\"" && l[0].contains("1 of "), "grep answers lines of a cut body too", l)
+        l = body(#"{"a":1,"page":""# + filler + "needle" + filler, cut: true, grep: "needle")
+        ok(l.count == 2 && l[1].contains("xneedlex"), "... also inside the string that was cut", [l[0]])
+        ok(body(#"{"a":1,"needle"#, cut: true, grep: "needle").last == #"{"a":1,"needle"#, "... and in a key that was cut, and a text as the server wrote it")
+        ok(body(#"{"a":1,"a":{"b":2,"c":"x"#, cut: true, path: "a")[0].contains("not whole"), "a key that is there twice, with the cut in the second, is not answered as the first")
+        // Wherever the cut falls, what is answered as whole is what the whole body has there.
+        let whole = #" {"a" : [1.5e3, true ,null,"é😀\"\\",[],{}], "😀é😀":{"x":-12,"y":"é😀"} , "k.l":[[12],[3,"z"]]} "#
+        let bytes = [UInt8](whole.utf8), paths = ["a", "a.0", "a.1", "a.2", "a.3", "a.4", "a.5", "😀é😀", "😀é😀.x", "😀é😀.y", "k.l", "k.l.0", "k.l.0.0", "k.l.1", "k.l.1.1"]
+        func at(_ path: String, _ json: Any, _ cut: CutJSON?) -> (NSObject, whole: Bool)? {
+            guard case .found(let v, let steps) = NetworkBody.find(path, in: json, cut: cut), let o = v as? NSObject else { return nil }
+            return (o, cut?.isCut(steps) != true)
+        }
+        let full = (try? JSONSerialization.jsonObject(with: Data(bytes))) ?? ""
+        var wrong: [String] = [], wholes = 0
+        for n in 2..<bytes.count - 1 {
+            guard let c = CutJSON(Data(bytes[..<n])) else { wrong.append("\(n) not read"); continue }
+            for p in paths {
+                guard let part = at(p, c.value, c), let all = at(p, full, nil) else { continue }
+                if part.whole { wholes += 1; if part.0 != all.0 { wrong.append("\(n) \(p)") } }
+            }
+        }
+        ok(wrong.isEmpty && wholes > 500 && paths.allSatisfy { at($0, full, nil) != nil }, "cut at any byte, JSON is read and nothing cut is answered as whole", wrong + ["\(wholes)"])
+        ok(body(#"{"n":12"#, cut: true, path: "n").last == "\"12… (cut by the engine)\"" && body(#"{"n":"#, cut: true, path: "n").last == "\"… (cut by the engine)\"", "a number at the cut is not answered as one")
+        ok(body(#"{"a":["#, cut: true, path: "a[0]")[0].contains("a is a list of at least 0, and") && body(#"{"a":{"#, cut: true, path: "a.b")[0].hasSuffix("the engine's cut is at the start of a"), "nothing kept of a list or an object is said", body(#"{"a":["#, cut: true, path: "a[0]"))
+        ok(CutJSON(Data("{\"a\":1}\n{\"a\":".utf8)) == nil && CutJSON(Data("[x, y".utf8)) == nil && CutJSON(Data("{a: 1".utf8)) == nil && CutJSON(Data("<p>".utf8)) == nil && CutJSON(Data()) == nil && CutJSON(Data("[]".utf8)) == nil, "what is no JSON, or is whole, is not read as cut")
+        ok(body("<p>hi", cut: true, path: "a")[0].contains("cut by the engine): not whole") && body("<p>hi", cut: true, grep: "hi").last == "<p>hi", "text the engine cut takes grep only")
+        ok(body(#"{"a":[1"#)[1] == #"{"a":[1"#, "JSON that came broken from the server is text as it is")
+        // grep with a context.
+        l = body(cutList, cut: true, path: "data", grep: "\"t30\"", context: 1)
+        ok(l.count == 2 && l[1] == "  \"id\" : 30,\n  \"token\" : \"t30\"\n},", "a line of context is a line before and after", l)
+        l = body(list + "]}", path: "data", grep: "\"id\" : 1", context: 4)
+        ok(l[0].contains("11 of ") && l[1].contains("{\n  \"at\" : {\n    \"start\" : \"01\"\n  },\n  \"id\" : 1,") && l[1].components(separatedBy: "\n--\n").count == 2 && l[1].components(separatedBy: "\"id\" : 11,").count == 2, "... lines two places share are answered once, and indented as they were", l)
+        ok(body("a\nb\nc", grep: "b", context: 100).last == "a\nb\nc" && body("a\nneedle\n" + filler, grep: "needle", context: 1).last == "a\nneedle\n" + String(filler.prefix(400)) + "…", "... of text too, where a long line is its beginning")
+        l = body(String(repeating: filler.prefix(100) + "\n", count: 100) + "needle", grep: "needle", context: 100)
+        ok(l[1].hasSuffix("x\nneedle") && l[0].contains("context 25 as more"), "... and no more of it than leaves room for the place itself", l)
+        let long = filler + "needle" + String(repeating: "y", count: 300) + "needle" + filler
+        ok(body(long, grep: "needle", chars: 1000).last == "…" + String(filler.prefix(1000)) + "needle" + String(repeating: "y", count: 300) + "needle" + String(filler.prefix(1000)) + "…", "characters asked for are on both sides of every place in a long line", [String(body(long, grep: "needle", chars: 1000).last?.count ?? 0)])
+        ok(body(long, grep: "needle").last?.components(separatedBy: "\n").count == 2 && body(long, grep: "x", chars: 4000)[1].count < NetworkBody.limit + 100, "... and without, the pieces are as they were, within 8 KB")
         let accented = Data("caf\u{e9}".utf8).dropLast()
         ok(NetworkBody(data: Data(accented), cut: true, type: nil).lines("b").last == "caf", "a body cut inside a character is still text")
         l = NetworkBody(data: Data([0xff, 0xd8, 0, 1]), cut: false, type: "image/jpeg").lines("response body", .init(grep: "a"))

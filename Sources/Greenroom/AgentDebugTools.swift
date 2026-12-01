@@ -11,12 +11,15 @@ extension AgentTools {
             + "answered). filter keeps requests whose address, method or status contains it; failed keeps failures. With id: that "
             + "exchange's headers and bodies (credentials such as Authorization and Cookie are shown as ••••, bodies cut at 8 KB). "
             + "path answers one value of the JSON bodies, grep the lines of the bodies that contain a text, both looked for before the cut; "
-            + "with either, headers are left out unless headers is true.",
+            + "with either, headers are left out unless headers is true. context answers the lines around each too. Of a body over "
+            + "256 KB the engine keeps the beginning: path and grep read that, and the answer says what the cut left out.",
          schema(["filter": str, "failed": bool, "limit": ["type": "integer", "description": "newest N (default 40, at most 300)"],
                  "id": ["type": "integer", "description": "one request's #id: its headers and bodies"],
                  "headers": ["type": "boolean", "description": "with id: false leaves the headers out"],
                  "path": ["type": "string", "description": "with id: a value in the JSON bodies, such as data.items[0].name"],
-                 "grep": ["type": "string", "description": "with id: only the body lines (within path, if given) containing this"]])),
+                 "grep": ["type": "string", "description": "with id: only the body lines (within path, if given) containing this"],
+                 "context": ["type": "integer", "description": "with grep: lines before and after each (default 0, at most \(NetworkBody.mostContext))"],
+                 "context_chars": ["type": "integer", "description": "with grep: characters kept on each side of it in a line over 400 (default 120, at most \(NetworkBody.mostChars))"]])),
         ("network_rule", "Mock, patch, fail or slow the app's requests (the Network pane's rules). action list (default), add, remove "
             + "or clear. add: method (GET, POST...), pattern (the address, * matches anything: https://api.example.com/v1/items*), "
             + "status (an HTTP status answered from Greenroom; 0 lets the server answer, only delayed), body (the answer, or with "
@@ -101,7 +104,10 @@ extension AgentTools {
 
     private func network(_ args: [String: Any]) throws -> String {
         let s = try sim(args)
-        let part = NetworkBody.Part(path: args["path"] as? String ?? "", grep: args["grep"] as? String ?? "")
+        let part = NetworkBody.Part(path: args["path"] as? String ?? "", grep: args["grep"] as? String ?? "",
+                                    context: min(max(args["context"] as? Int ?? 0, 0), NetworkBody.mostContext),
+                                    chars: (args["context_chars"] as? Int).map { min(max($0, 0), NetworkBody.mostChars) })
+        if part.grep.isEmpty, part.context > 0 || (part.chars ?? 0) > 0 { throw Failure(message: "context and context_chars go with grep") }
         if let id = args["id"] as? Int { return try networkDetail(s, id, args, part) }
         if !part.isEmpty { throw Failure(message: "path and grep go with id: the list takes filter") }
         var all = s.activity.requests
