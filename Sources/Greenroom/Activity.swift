@@ -57,6 +57,10 @@ final class Activity {
     private var _touches: [Date] = []
     private var _frames: [Date] = []
     private var _requests: [NetEvent] = []
+    /// The last request, as they arrived, whose headers and bodies the engine was found to have let go (NetworkKept):
+    /// those before it are gone too. Counted from the first that ever arrived, as the list drops its oldest.
+    private var _gone = 0
+    private var _trimmed = 0
     private var _logs: [LogMark] = []
     private static let keep: TimeInterval = 600
     /// Called on the main thread after new requests arrive (the network pane's, while it follows this simulator).
@@ -95,7 +99,26 @@ final class Activity {
     func add(_ e: NetEvent) {
         lock.withLock {
             _requests.append(e)
-            if _requests.count > 2000 { _requests.removeFirst(_requests.count - 2000) }
+            if _requests.count > 2000 {
+                _trimmed += _requests.count - 2000
+                _requests.removeFirst(_requests.count - 2000)
+            }
+        }
+    }
+
+    /// The engine was found to have let go of this one's headers and bodies, and so of those before it.
+    func setGone(_ e: NetEvent) {
+        lock.withLock {
+            if let at = _requests.lastIndex(where: { $0.id == e.id }) { _gone = max(_gone, _trimmed + at + 1) }
+        }
+    }
+
+    /// How many of `rows` (some of the requests, as they arrived) are known gone.
+    func gone(of rows: [NetEvent]) -> Int {
+        lock.withLock {
+            let ids = Set(_requests.prefix(max(0, _gone - _trimmed)).map(\.id))
+            // One that has left the list since the rows were read counts as not known: it is asked for.
+            return rows.prefix { ids.contains($0.id) }.count
         }
     }
 
