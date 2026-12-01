@@ -90,6 +90,8 @@ version of it and adds the workbench.
   places among each other kept (⌘- and ⌘= do it in steps), and Zoom to Fit (⌘9, or a two-finger double tap) makes
   the arrangement as large as the stage holds. A stage that gets smaller (the window, a pane opening) shrinks the
   arrangement as one rather than pushing the devices over each other, and a device that opens takes free room.
+  While one device is over another a **Spread** button stands at the stage's top: it moves them apart, each near
+  where it was, and makes the arrangement as large as the stage holds.
 - Under each simulator is what it runs: the session's pull request and branch, or the APK, then the kind of device,
   and first of all the name it was given, by an agent (`label`) or by you (right-click its body, Rename…). An agent
   can also say where it left a simulator ("ready for review on the Pages screen"): that status is shown under the

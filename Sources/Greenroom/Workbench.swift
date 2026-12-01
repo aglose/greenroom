@@ -1828,6 +1828,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             if grid.canTidy {
                 add("tidy", "Tidy up the simulators", "Device", "square.grid.2x2", keywords: "arrange layout tile reset size") { [weak self] in self?.tidyUp(nil) }
             }
+            if grid.hasOverlap {
+                add("spread", "Spread the simulators apart", "Device", "arrow.left.and.right", keywords: "overlap canvas arrange separate cover") { [weak self] in self?.spreadStage(nil) }
+            }
             if grid.canZoom {
                 add("zoom.fit", "Zoom the simulators to fit the stage", "Device", "arrow.up.left.and.arrow.down.right", "⌘9", keywords: "canvas arrange size fill larger") { [weak self] in self?.zoomStageToFit(nil) }
                 add("zoom.out", "Zoom the simulators out", "Device", "minus.magnifyingglass", "⌘-", keywords: "canvas arrange size smaller") { [weak self] in self?.zoomStageOut(nil) }
@@ -3337,6 +3340,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     @objc func zoomStageOut(_ sender: Any?) { grid.zoom(by: 1 / 1.2, animated: true) }
     @objc func zoomStageIn(_ sender: Any?) { grid.zoom(by: 1.2, animated: true) }
     @objc func zoomStageToFit(_ sender: Any?) { grid.zoomToFit() }
+    @objc func spreadStage(_ sender: Any?) { grid.spread() }
 
     @objc func device(_ sender: NSMenuItem) {
         guard let d = sender.representedObject as? String else { return }

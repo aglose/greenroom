@@ -573,6 +573,7 @@ final class SimulatorView: NSView {
 
     @objc private func tidyClicked() { arranger?.tidy() }
     @objc private func fitClicked() { arranger?.zoomToFit() }
+    @objc private func spreadClicked() { arranger?.spread() }
     @objc private func renameClicked() { onRename?(self) }
     @objc private func clearStatusClicked() {
         simulator?.status = nil
@@ -670,6 +671,7 @@ final class SimulatorView: NSView {
         if arrangeable {
             menu.addItem(withTitle: "Close \(sim.effectiveLabel)", action: #selector(closeClicked), keyEquivalent: "").target = self
             if arranger?.canZoom == true || arranger?.isArranged == true { menu.addItem(.separator()) }
+            if arranger?.hasOverlap == true { menu.addItem(withTitle: "Spread", action: #selector(spreadClicked), keyEquivalent: "").target = self }
             if arranger?.canZoom == true { menu.addItem(withTitle: "Zoom to Fit", action: #selector(fitClicked), keyEquivalent: "").target = self }
             if arranger?.isArranged == true { menu.addItem(withTitle: "Tidy Up", action: #selector(tidyClicked), keyEquivalent: "").target = self }
         }

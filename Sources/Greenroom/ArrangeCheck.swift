@@ -4,7 +4,8 @@ extension AppDelegate {
     /// `Greenroom --arrange-check DIR APK`: three devices side by side, then arranged by hand through the views' own
     /// mouse handling: one moved by its body, one shrunk past its minimum and grown past the stage, one snapped beside
     /// another, one grown from the stage's bottom corner, all of them made smaller and fitted as one, kept apart on a
-    /// smaller window, named and given a status, one closed with its button, and Tidy Up. Prints one `[greenroom] arrange:` line per step, with `FAIL`
+    /// smaller window, named and given a status, spread apart with the Spread button, one closed with its button, and
+    /// Tidy Up. Prints one `[greenroom] arrange:` line per step, with `FAIL`
     /// where a rule does not hold, and captures the window at each stage. The memory label is shown whatever the
     /// reading (`GREENROOM_MEMORY_LABEL_MB`, which the check sets to 1 unless it is set).
     func arrangeCheckIfAsked() {
@@ -59,6 +60,7 @@ extension AppDelegate {
                 check(views.count == 3, "three devices side by side (\(views.count))")
                 print("[greenroom] arrange: tiled " + views.map { r($0.frame) }.joined(separator: " | "))
                 check(!grid.isArranged, "tiled before anything is moved")
+                check(!grid.hasOverlap && grid.spreadButton.isHidden, "no Spread button over tiles")
                 self.captureWindow(to: dir.appendingPathComponent("1-tiled.png"))
                 guard views.count == 3 else { NSApp.terminate(nil); return }
                 let (a, b, c) = (views[0], views[1], views[2])
@@ -202,27 +204,55 @@ extension AppDelegate {
                     let sizesAfter = grid.views.dropLast().map(\.pictureLongSide)
                     check(zip(sizesBefore, sizesAfter).allSatisfy { $1 < $0 - 1 }, "... the others made smaller for it where the stage was full: "
                           + zip(sizesBefore, sizesAfter).map { "\(Int($0)) -> \(Int($1))" }.joined(separator: ", "))
-                    // The four as large as the stage holds: what the next picture shows (the window is drawn between
-                    // the steps that wait, not within one).
-                    grid.zoomToFit()
+                    // Devices over each other bring the Spread button. (The window is drawn between the steps that
+                    // wait, not within one: the next step's picture shows this.)
+                    let c = grid.views[2]
+                    drag(c, from: body(c), by: CGSize(width: 60, height: 40))
+                    let b = grid.views[1]
+                    drag(b, from: body(b), by: CGSize(width: c.frame.midX - b.frame.midX + 30, height: c.frame.midY - b.frame.midY))
+                    let over = overlap(pictures())
+                    check(over > 1000 && grid.hasOverlap && !grid.spreadButton.isHidden && grid.spreadButton.title == "Spread",
+                          "a device over another brings the Spread button (\(Int(over)) points² of pictures covered)")
                     // The memory label.
                     after(4) {
                         check(!grid.memoryLabel.isHidden, "memory label shown: \"\(grid.memoryLabel.stringValue)\" (\(grid.memoryLabel.toolTip ?? "")) at \(r(grid.memoryLabel.frame))")
                         check(grid.views.filter(\.hovering).count <= 1, "at most one device shows its close button and grip (\(grid.views.filter(\.hovering).count))")
                         self.captureWindow(to: dir.appendingPathComponent("3-fourth.png"))
-                        // Close with the button on its corner.
-                        let closing = fresh.simulator
-                        (fresh.subviews.first { $0 is NSButton } as? NSButton)?.performClick(nil)
-                        after(1.5) {
-                            check(!Engine.shared.simulators.contains { $0 === closing }, "closed with its button")
-                            check(grid.views.count == 3 && grid.isArranged, "the rest keep their places (\(grid.views.count))")
-                            wb.tidyUp(nil)
-                            after(1) {
-                                check(UserDefaults.standard.object(forKey: "stageArrangement") == nil, "Tidy Up forgets the saved places")
-                                check(!grid.isArranged, "Tidy Up tiles them again: " + grid.views.map { r($0.frame) }.joined(separator: " | "))
-                                self.captureWindow(to: dir.appendingPathComponent("4-tidy.png"))
-                                print("[greenroom] arrange: \(failures == 0 ? "passed" : "\(failures) failed")")
-                                NSApp.terminate(nil)
+                        // Pressed, Spread moves them apart, each near where it was, and makes the four as large as the
+                        // stage holds.
+                        let centres = grid.views.map { CGPoint(x: $0.frame.midX, y: $0.frame.midY) }
+                        grid.spreadButton.performClick(nil)
+                        grid.layoutSubtreeIfNeeded()
+                        let spread = grid.views.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+                        check(overlap(pictures()) == 0 && !grid.hasOverlap, "Spread leaves no device over another: " + grid.views.map { r($0.frame) }.joined(separator: " | "))
+                        check(room().insetBy(dx: -1, dy: -1).contains(spread) && (room().width - spread.width < 3 || room().height - spread.height < 3),
+                              "... as large as the stage holds: \(r(spread)) in \(r(room()))")
+                        // Near where it was: left of what was on its right, above what was under it, for devices that were clear apart.
+                        var kept = 0, pairs = 0
+                        for i in centres.indices { for j in centres.indices where j > i {
+                            let was = CGPoint(x: centres[j].x - centres[i].x, y: centres[j].y - centres[i].y)
+                            let now = CGPoint(x: grid.views[j].frame.midX - grid.views[i].frame.midX, y: grid.views[j].frame.midY - grid.views[i].frame.midY)
+                            if abs(was.x) > 150 { pairs += 1; if was.x * now.x > 0 { kept += 1 } }
+                            if abs(was.y) > 150 { pairs += 1; if was.y * now.y > 0 { kept += 1 } }
+                        } }
+                        check(kept == pairs && pairs > 0, "... each on the side of the others it was on (\(kept) of \(pairs))")
+                        after(2) {
+                            check(grid.spreadButton.isHidden, "the Spread button went with the overlap")
+                            self.captureWindow(to: dir.appendingPathComponent("3b-spread.png"))
+                            // Close with the button on its corner.
+                            let closing = fresh.simulator
+                            (fresh.subviews.first { $0 is NSButton } as? NSButton)?.performClick(nil)
+                            after(1.5) {
+                                check(!Engine.shared.simulators.contains { $0 === closing }, "closed with its button")
+                                check(grid.views.count == 3 && grid.isArranged, "the rest keep their places (\(grid.views.count))")
+                                wb.tidyUp(nil)
+                                after(1) {
+                                    check(UserDefaults.standard.object(forKey: "stageArrangement") == nil, "Tidy Up forgets the saved places")
+                                    check(!grid.isArranged, "Tidy Up tiles them again: " + grid.views.map { r($0.frame) }.joined(separator: " | "))
+                                    self.captureWindow(to: dir.appendingPathComponent("4-tidy.png"))
+                                    print("[greenroom] arrange: \(failures == 0 ? "passed" : "\(failures) failed")")
+                                    NSApp.terminate(nil)
+                                }
                             }
                         }
                     }

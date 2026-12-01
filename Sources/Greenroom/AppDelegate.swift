@@ -759,6 +759,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         device.addItem(.separator())
         device.addItem(to(workbench: #selector(Workbench.toggleSideBySide(_:)), "Side by Side", "\\"))
         device.addItem(to(workbench: #selector(Workbench.tidyUp(_:)), "Tidy Up Simulators", "\\", [.command, .option]))
+        device.addItem(to(workbench: #selector(Workbench.spreadStage(_:)), "Spread Simulators Apart", ""))
         device.addItem(to(workbench: #selector(Workbench.zoomStageToFit(_:)), "Zoom Simulators to Fit", "9"))
         device.addItem(to(workbench: #selector(Workbench.zoomStageIn(_:)), "Zoom Simulators In", "="))
         device.addItem(to(workbench: #selector(Workbench.zoomStageOut(_:)), "Zoom Simulators Out", "-"))

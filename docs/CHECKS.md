@@ -109,7 +109,7 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `replay` | apk, `OTHER.apk` optional | record, replay, find the first build that differs | hand | 19 s |
 | `map` | apk | a walk, the map, "Go there", a comparison from history, pause and resume | hand | 2 min |
 | `map-signin` | apk | walks that sign in with a script first | hand | 80 s |
-| `arrange` | apk | devices moved, resized, snapped and closed by hand; the arrangement made smaller and fitted as one, kept apart on a smaller window and when a device opens; a name and a status under a device | hand | 27 s |
+| `arrange` | apk | devices moved, resized, snapped and closed by hand; the arrangement made smaller and fitted as one, kept apart on a smaller window and when a device opens, spread apart with the Spread button; a name and a status under a device | hand | 27 s |
 | `matrix` | apk | a wall of four phones, one mirrored tap. Looks | hand | 29 s |
 | `extras` | apk | the Diagnostics pane, an audit, the clipboard. Looks | hand | 37 s |
 | `palette` | apk | ⌘K over a running app. Looks | hand | 13 s |
