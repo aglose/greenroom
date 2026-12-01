@@ -173,6 +173,7 @@ extension AgentTools {
         var changed: String?
         if named != nil, let target = connection.asked && word ? connection.session : owner ?? connection.session { changed = refreshSpec(of: target, whole: false) }
         let said: String? = word ? String(((args["note"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)) : nil
+        let seen = checkSeen ?? Date()   // read here: it is this thread's
         return mainSync {
             guard let sessions = self.workbench?.sessions else { return nil }
             guard let s = connection.asked && word ? connection.session : owner ?? connection.session else {
@@ -211,7 +212,7 @@ extension AgentTools {
             let authors = WorkStore.shared.work(path).authors
             let other = connection.agent.map { me in !authors.contains(me) && authors.contains(where: Self.alive) } ?? false
             WorkStore.shared.noteCheck(path, passed: passed, summary: line, build: beside == nil ? current : nil, criteria: found,
-                                       why: (why?.isEmpty ?? true) ? nil : why, moment: strange == nil ? sim.flatMap { self.recording.moment(of: $0) } : nil,
+                                       why: (why?.isEmpty ?? true) ? nil : why, moment: strange == nil ? sim.flatMap { self.recording.moment(of: $0, at: seen) } : nil,
                                        said: said, by: connection.agent, other: other, beside: beside)
             if let changed { lines.append(changed) }
             if !found.isEmpty, let spec = WorkStore.shared.work(path).spec {

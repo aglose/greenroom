@@ -577,6 +577,8 @@ def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):
     code, out, err, _ = cli("check", "--visible", "FAB clicks", "--visible", "No such text here", "--absent", "Add", "--sim", sim)
     expect("... FAIL exits 1 with the answer on stdout, a list repeating its flag",
            code == 1 and out.startswith("FAIL") and "No such text here" in out and "Add" in out, f"{code} {out} {err}")
+    code, out, err, _ = cli("check", "--exact", "Add", "--absent", "ADD", "--absent", "FAB clicks", "--sim", sim)
+    expect("... --exact, a flag beside the lists, takes whole texts as written", code == 0 and out.startswith("PASS"), f"{code} {out} {err}")
     shot = root + "/cli shots/one.png"
     code, out, err, _ = cli("screenshot", "--sim", sim, "--out", shot, "--max-size", "400")
     png = os.path.exists(shot) and open(shot, "rb").read(8) == b"\x89PNG\r\n\x1a\n"

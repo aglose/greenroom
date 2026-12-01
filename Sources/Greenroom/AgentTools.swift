@@ -17,6 +17,12 @@ final class AgentTools {
         get { Thread.current.threadDictionary["greenroom.currentSim"] as? Simulator }
         set { Thread.current.threadDictionary["greenroom.currentSim"] = newValue }
     }
+    /// When the last check on this thread read a text that was gone by the time the screen settled: its moment in the
+    /// recording (`noteCheck`). Nil when what it answered is on the settled screen.
+    var checkSeen: Date? {
+        get { Thread.current.threadDictionary["greenroom.checkSeen"] as? Date }
+        set { Thread.current.threadDictionary["greenroom.checkSeen"] = newValue }
+    }
     /// The folder of the newest `changes` answer of each session (by worktree path), for `screenshot`'s `screen`.
     var lastChanges: [String: ChangeSet] = [:]
     let changesLock = NSLock()
@@ -155,6 +161,7 @@ final class AgentTools {
     static let str: [String: Any] = ["type": "string"]
     static let int: [String: Any] = ["type": "integer"]
     static let bool: [String: Any] = ["type": "boolean"]
+    static let exact: [String: Any] = ["type": "boolean", "description": "a text is a node's whole text, case kept (without it: any part of it, in any case)"]
     static let worktree: [String: Any] = ["type": "string", "description": "act for this other worktree of the repository (its path), not the one you were started in"]
     static let strings: [String: Any] = ["type": "array", "items": ["type": "string"]]
 
@@ -286,15 +293,17 @@ final class AgentTools {
         ("screen", "The whole screen as compact lines: ref \"label\" click|field. text keeps lines containing it.",
          schema(["text": str, "bounds": bool])),
         ("check", "Verify the screen in one call: every text in visible must be on screen, none in absent. Answers PASS or FAIL with what is wrong. "
+            + "A text is found within a node's, in any case; exact: it is the node's whole text, case kept. "
+            + "A visible text counts also when it goes before the screen settles (a snackbar). "
             + "criterion says which of the spec's criteria this check is about: a pass ticks it for the person, a fail marks it failed, "
             + "with the moment in the recording. With worktree and the sim of an APK launched beside the session it ticks too, and says which APK it was seen on. For a criterion texts cannot show (a colour, a layout you looked at in a screenshot) "
             + "give criterion with passed and note instead of visible and absent: it is shown as your word.",
-         schema(["visible": strings, "absent": strings,
+         schema(["visible": strings, "absent": strings, "exact": exact,
                  "criterion": ["type": "string", "description": "the criterion's number in the spec (1 is the first; several as \"2,3\") or its text"],
                  "passed": ["type": "boolean", "description": "with criterion and no visible or absent: your own judgement"],
                  "note": ["type": "string", "description": "with passed: what you saw, in a few words"], "worktree": worktree])),
         ("wait_for", "Wait until a text is on screen (or, with gone, no longer is). Answers with what changed.",
-         acting(["text": str, "gone": bool, "timeout_ms": int], required: ["text"])),
+         acting(["text": str, "gone": bool, "exact": exact, "timeout_ms": int], required: ["text"])),
         ("screenshot", "A picture of the screen, for what the nodes do not show. annotate draws each tappable node's ref on it. "
             + "With screen (an id from changes) it answers that screen's stored capture instead: side head (default), base, or diff. "
             + "With screen and commit it answers the stored capture of that screen at that commit (see history).",
@@ -585,6 +594,12 @@ final class AgentTools {
         guard let asked = args["changes"], !(asked is NSNull) else { return .auto }
         guard let size = (asked as? String).flatMap(ScreenTree.Size.init), size != .auto else { throw Failure(message: "changes is none, summary or full") }
         return size
+    }
+
+    /// Whether a node's label is what `check` or `wait_for` looks for: somewhere in it and in any case, or (`exact`) all
+    /// of it as written: "SAVE" is also in "Saved yesterday", so that a button is gone could not be told (#161).
+    static func matches(_ label: String, _ text: String, exact: Bool) -> Bool {
+        exact ? label == text : label.localizedCaseInsensitiveContains(text)
     }
 
     /// Settles, reads the screen and says what changed since the last answer. The tree follows the screen at every size.
@@ -1039,9 +1054,14 @@ final class AgentTools {
         return (["\(id(s)) \(Int(size.width))x\(Int(size.height)) | \(activity(s)) | \(shown.count) nodes"] + lines).joined(separator: "\n")
     }
 
+    /// For ScriptsCheck, which changes the screen just there: called by `check` between its first read and its settling.
+    static var beforeCheckSettles: ((Simulator) -> Void)?
+
     private func check(_ args: [String: Any]) throws -> String {
         let s = try sim(args)
         let visible = args["visible"] as? [String] ?? [], absent = args["absent"] as? [String] ?? []
+        let exact = args["exact"] as? Bool == true
+        checkSeen = nil
         // The agent's own judgement of a criterion that texts cannot show: said as its word, never as seen on screen.
         if visible.isEmpty, absent.isEmpty, let passed = args["passed"] as? Bool {
             guard args["criterion"] != nil else { throw Failure(message: "passed goes with criterion: say which of the spec's criteria you judged") }
@@ -1049,31 +1069,50 @@ final class AgentTools {
             return "\(passed ? "PASS" : "FAIL") | \(activity(s)) | the agent's word" + (note.isEmpty ? "" : ": " + String(note.prefix(300)))
         }
         if visible.isEmpty, absent.isEmpty { throw Failure(message: "check needs visible or absent texts (or, for a criterion texts cannot show, criterion with passed)") }
+        func labels() -> [String] { nodes(s).map(\.label).filter { !$0.isEmpty } }
+        func on(_ t: String, _ labels: [String]) -> Bool { labels.contains { AgentTools.matches($0, t, exact: exact) } }
+        // Read before settling as well as after: a screen with an animation on it takes all of the 2.5 s to settle, and
+        // a snackbar that was there when the check began was gone by then, so the check said it never was (#161). What
+        // must be absent is asked of the settled screen only, as it may still be arriving.
+        var early = visible.isEmpty ? [] : labels()
+        let at = Date()
+        AgentTools.beforeCheckSettles?(s)
         _ = s.sendSync("settle 2500 150", timeout: 10)
-        let labels = nodes(s).map(\.label).filter { !$0.isEmpty }
-        func on(_ t: String) -> Bool { labels.contains { $0.localizedCaseInsensitiveContains(t) } }
-        let missing = visible.filter { !on($0) }
-        let present = absent.filter { on($0) }
-        if missing.isEmpty, present.isEmpty { return "PASS | \(activity(s))" }
+        let settled = labels()
+        if settled.isEmpty { early = [] }   // the app crashed or the simulator no longer answers: not a text that went by itself
+        let passing = visible.filter { !on($0, settled) && on($0, early) }
+        let missing = visible.filter { !on($0, settled) && !on($0, early) }
+        let present = absent.filter { on($0, settled) }
+        let went = "gone when the screen settled: " + passing.map(ScreenNode.quote).joined(separator: ", ")
+        if missing.isEmpty, present.isEmpty {
+            guard !passing.isEmpty else { return "PASS | \(activity(s))" }
+            checkSeen = at
+            return "PASS | \(activity(s)) | " + went
+        }
         var parts: [String] = []
         if !missing.isEmpty { parts.append("not on screen: " + missing.map(ScreenNode.quote).joined(separator: ", ")) }
         if !present.isEmpty { parts.append("on screen but should not be: " + present.map(ScreenNode.quote).joined(separator: ", ")) }
+        if !passing.isEmpty { parts.append(went) }
         return "FAIL | \(activity(s)) | " + parts.joined(separator: "; ")
     }
 
-    /// `interrupted` is asked as it waits: what it answers ends the wait (a sequence the person stops).
-    func waitFor(_ args: [String: Any], interrupted: (() -> Failure?)? = nil) throws -> String {
+    /// `interrupted` is asked as it waits: what it answers ends the wait (a sequence the person stops). `settle` false is
+    /// for a step of a sequence whose next step reads the screen at once: only the first line is answered, and the tree
+    /// stays as it was.
+    func waitFor(_ args: [String: Any], settle: Bool = true, interrupted: (() -> Failure?)? = nil) throws -> String {
         let s = try sim(args), size = try listing(args)
         guard let t = args["text"] as? String, !t.isEmpty else { throw Failure(message: "text is required") }
-        let gone = args["gone"] as? Bool == true
+        let gone = args["gone"] as? Bool == true, exact = args["exact"] as? Bool == true
         let timeout = Double(min(max(args["timeout_ms"] as? Int ?? 10_000, 100), 120_000)) / 1000
         let before = activity(s)
         let start = Date()
         while true {
-            let on = nodes(s).contains { $0.label.localizedCaseInsensitiveContains(t) }
+            let on = nodes(s).contains { AgentTools.matches($0.label, t, exact: exact) }
             if on != gone {
                 let ms = Int(Date().timeIntervalSince(start) * 1000)
-                return answer(s, head: "\(ScreenNode.quote(t)) \(gone ? "gone" : "on screen") after \(ms) ms", before: before, size: size)
+                let head = "\(ScreenNode.quote(t)) \(gone ? "gone" : "on screen") after \(ms) ms"
+                guard settle else { return "\(id(s)) \(head) | \(activity(s))" }
+                return answer(s, head: head, before: before, size: size)
             }
             if let stop = interrupted?() { throw stop }
             if Date().timeIntervalSince(start) > timeout {

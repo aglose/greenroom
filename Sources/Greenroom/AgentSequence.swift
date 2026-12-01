@@ -131,7 +131,7 @@ extension AgentTools {
                     throw Failure(message: "\(ref) was \(ScreenNode.quote(was.label)) when the sequence began and is \(ScreenNode.quote(now.label)) now")
                 }
                 if step.tool == "run_script", left < 10 { throw Failure(message: "\(Int(left)) s are left for the script, which is too few") }
-                let r = try run(step, on: s, left: left, connection: connection, interrupted: held)
+                let r = try run(step, on: s, next: i + 1 < steps.count ? steps[i + 1].tool : nil, left: left, connection: connection, interrupted: held)
                 ran += 1
                 lines.append("\(label): \(r.lines.joined(separator: "\n   "))")
                 if !r.ok {
@@ -161,7 +161,7 @@ extension AgentTools {
 
     /// One step, as a call of its own is: recorded, in the person's list of calls, and a check of a criterion ticks
     /// it. What the person said is not handed over here but once, with the whole answer (`call`).
-    private func run(_ step: Step, on s: Simulator, left: TimeInterval, connection: Connection,
+    private func run(_ step: Step, on s: Simulator, next: String?, left: TimeInterval, connection: Connection,
                      interrupted: @escaping () -> Failure?) throws -> (lines: [String], ok: Bool) {
         var args = step.args
         args["sim"] = id(s)
@@ -173,7 +173,9 @@ extension AgentTools {
             switch step.tool {
             case "wait_for":
                 args["timeout_ms"] = min(args["timeout_ms"] as? Int ?? 10_000, Int(left * 1000))
-                lines = [Self.first(try waitFor(args, interrupted: interrupted))]
+                // A check or another wait reads the screen at once, and the check settles it: settling here first cost up
+                // to 2.5 s, in which a snackbar this step had just seen went (#161). Any other step needs a screen at rest.
+                lines = [Self.first(try waitFor(args, settle: !["check", "wait_for"].contains(next), interrupted: interrupted))]
             case "run_script":
                 args["timeout_s"] = min(args["timeout_s"] as? Int ?? 120, Int(left))
                 let r = try runScript(args, lines: 10)
@@ -184,6 +186,9 @@ extension AgentTools {
                 let answer = try perform(step.tool, args, connection).first?["text"] as? String ?? ""
                 lines = [Self.first(answer)]
                 if step.tool == "check" {
+                    // The tree follows the screen it settled, for a later step that names a reference.
+                    let raw = s.sendSync("nodes")
+                    if !raw.hasPrefix("error") { s.tree.update(ScreenNode.parse(raw)) }
                     ok = answer.hasPrefix("PASS")
                     if let more = noteCheck(lines[0], args, connection) { lines += more.split(separator: "\n").map(String.init) }
                 }

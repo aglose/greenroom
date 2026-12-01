@@ -48,7 +48,8 @@ person sees that and can undo it.
 7. **`check`**: texts that must be on screen (`visible`) and must not (`absent`), answered `PASS` or
    `FAIL | ... | not on screen: "Saved"`. This is the verdict; do not judge by eye what `check` can assert. Give
    `criterion` (its number in the spec, or its words): a `PASS` ticks it for the person and a `FAIL` marks it failed,
-   at that moment of the recording. Check every criterion on the build you ended with. An APK CI built: **`link_apk`**
+   at that moment of the recording. A text matches any part of a node's in any case; `exact` matches the whole text as
+   written (for "this button is gone"). Check every criterion on the build you ended with. An APK CI built: **`link_apk`**
    it, then `launch` with no `apk`, so the checks are of the session's build (one launched beside it ticks as
    "beside the session").
 8. **`screenshot`**: only for what text does not show (pictures, layout, colours), or as evidence at the end. A
