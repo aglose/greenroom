@@ -1,0 +1,25 @@
+# Runs ci or a release again when GitHub cancelled it because no Mac took the job in fifteen minutes; anything else
+# that ended it is left alone (scripts/rerun-lost.sh says how it tells). A `workflow_run` workflow is always main's own
+# copy and checks out main, so what a pull request changes never runs with this token.
+name: rerun-lost
+on:
+  workflow_run:
+    workflows: [ci, release]
+    types: [completed]
+permissions:
+  actions: write   # run a run again
+  checks: read     # the annotation saying why a job ended
+  contents: read
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: scripts/rerun-lost.sh "$RUN_ID"

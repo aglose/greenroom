@@ -15,6 +15,10 @@ does not need: a run on main for the commit, a pull request whose head had the v
 (a squash merge of an up-to-date branch), or only Markdown and `docs/` on top of such a commit, all count.
 `scripts/release.sh ci` says which it is. Anything else waits for the commit's own run on main, as before.
 
+A run GitHub cancelled because no Mac took its job in fifteen minutes is run again by itself, up to five attempts in
+all (`.github/workflows/rerun-lost.yml`, `scripts/rerun-lost.sh`); a run that failed or was cancelled for anything else
+is not.
+
 ## One-time setup
 
 Apple will only notarize an app signed with a **Developer ID Application** certificate (an "Apple Development" one,
