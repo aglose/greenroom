@@ -122,12 +122,15 @@ enum ClaudeReader {
     /// as it runs.
     private static var keepingOpened = false
     private static var askedCount = 0, listedCount = 0
+    /// How many bytes of the files it took into memory, for a check to hold a large transcript to its two ends.
+    private static var readCount = 0
     static var opened: [String] { lock.lock(); defer { lock.unlock() }; return openedFiles }
     static var asked: Int { lock.lock(); defer { lock.unlock() }; return askedCount }
     static var listed: Int { lock.lock(); defer { lock.unlock() }; return listedCount }
-    static func resetOpened() { lock.lock(); keepingOpened = true; openedFiles = []; askedCount = 0; listedCount = 0; lock.unlock() }
+    static var bytesRead: Int { lock.lock(); defer { lock.unlock() }; return readCount }
+    static func resetOpened() { lock.lock(); keepingOpened = true; openedFiles = []; askedCount = 0; listedCount = 0; readCount = 0; lock.unlock() }
     private static func note(_ url: URL) { lock.lock(); if keepingOpened { openedFiles.append(url.path) }; lock.unlock() }
-    private static func count(asked: Int = 0, listed: Int = 0) { lock.lock(); askedCount += asked; listedCount += listed; lock.unlock() }
+    private static func count(asked: Int = 0, listed: Int = 0, read: Int = 0) { lock.lock(); askedCount += asked; listedCount += listed; readCount += read; lock.unlock() }
 
     /// A record before the sources are joined.
     struct Record {
@@ -374,10 +377,16 @@ enum ClaudeReader {
         if let entry = cache.entries[path], entry.mtime == mtime, entry.size == size { return }
         let name = file.deletingPathExtension().lastPathComponent
         var record: Record?
-        switch kind {
-        case 0: record = json(file).flatMap { Record(pid: $0) }
-        case 1: record = json(file).flatMap { Record(desktop: $0) }
-        default: record = Record(transcript: file)   // the first line and the end only
+        // What Foundation makes while a file is read and parsed (the bytes, the objects of each line) is given back
+        // here, a file at a time. A dispatch queue gives it back only when its block ends, and a first read's block
+        // reads every file: 1,400 transcripts were 350 MB held at once, which left 120 MB of the heap dirty for
+        // good though almost nothing in it was still in use.
+        autoreleasepool {
+            switch kind {
+            case 0: record = json(file).flatMap { Record(pid: $0) }
+            case 1: record = json(file).flatMap { Record(desktop: $0) }
+            default: record = Record(transcript: file)   // the first line and the end only
+            }
         }
         if kind != 0 { record?.ids.insert(name) }
         cache.entries[path] = Cache.Entry(mtime: mtime, size: size, record: record)
@@ -529,32 +538,62 @@ enum ClaudeReader {
         guard let h = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? h.close() }
         guard let data = try? h.read(upToCount: 1_000_000), !data.isEmpty else { return nil }
+        count(read: data.count)
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    /// The first line, and the lines of the last `tail` bytes. Never the whole file.
-    fileprivate static func edges(of file: URL, tail: Int = 32_768) -> (first: Data?, last: [Data], modified: Date?) {
+    /// How much of a transcript's start is read to find its first line: this much, and when the line does not end
+    /// there, up to `headMost`. A longer first line is not read to its end (and so does not parse).
+    static let headFirst = 4_096, headMost = 65_536
+
+    /// The first line, and the lines of the last `tail` bytes. Never the whole file: of a transcript of 50 MB, or
+    /// one whose lines are several MB each, it takes 36 KB. A file no longer than `headMost` is read whole, and
+    /// every line after the first counts. The lines are parts of what was read and not copies of it. (A check holds
+    /// them to the lines the plain way gives: ClaudeLargeCheck.)
+    static func edges(of file: URL, tail: Int = 32_768) -> (first: Data?, last: [Data], modified: Date?) {
         note(file)
         guard let h = try? FileHandle(forReadingFrom: file) else { return (nil, [], nil) }
         defer { try? h.close() }
         let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? nil
-        guard let head = try? h.read(upToCount: 65_536), !head.isEmpty else { return (nil, [], modified) }
-        let first = head.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: true).first.map { Data($0) }
+        func take(_ data: Data?) -> Data { count(read: data?.count ?? 0); return data ?? Data() }
         let size = (try? h.seekToEnd()) ?? 0
-        var last: [Data] = []
-        if size <= UInt64(head.count) {
-            // The whole file is in `head`: every line after the first counts.
-            last = Array(head.split(separator: 10, omittingEmptySubsequences: true).dropFirst().map { Data($0) })
-        } else {
-            let from = size > UInt64(tail) ? size - UInt64(tail) : 0
-            try? h.seek(toOffset: from)
-            if let t = try? h.readToEnd() {
-                var lines = t.split(separator: 10, omittingEmptySubsequences: true).map { Data($0) }
-                if from > 0, !lines.isEmpty { lines.removeFirst() }   // cut in the middle
-                last = lines
+        try? h.seek(toOffset: 0)
+        if size <= UInt64(headMost) {
+            let lines = lines(of: take(try? h.read(upToCount: headMost)))
+            return (lines.first, Array(lines.dropFirst()), modified)
+        }
+        // Nearly every first line ends in the first few KB: the rest of the 64 KB was two thirds of what a read of
+        // every transcript asked of the disk at launch.
+        var head = take(try? h.read(upToCount: headFirst))
+        if !endsFirstLine(head) { head.append(take(try? h.read(upToCount: headMost - head.count))) }
+        let first = lines(of: head, most: 1).first
+        try? h.seek(toOffset: size > UInt64(tail) ? size - UInt64(tail) : 0)
+        var last = lines(of: take(try? h.readToEnd()))
+        if size > UInt64(tail), !last.isEmpty { last.removeFirst() }   // cut in the middle
+        return (first, last, modified)
+    }
+
+    /// The lines of `data` that are not empty, from its start, and no more than `most` of them. Each is a part of
+    /// `data`, which it keeps in memory for as long as it is kept itself.
+    private static func lines(of data: Data, most: Int = .max) -> [Data] {
+        var ranges: [Range<Int>] = []
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            guard let base = bytes.baseAddress else { return }
+            var at = 0
+            while at < bytes.count, ranges.count < most {
+                if bytes[at] == 10 { at += 1; continue }
+                let end = memchr(base + at, 10, bytes.count - at).map { base.distance(to: UnsafeRawPointer($0)) } ?? bytes.count
+                ranges.append(at..<end)
+                at = end + 1
             }
         }
-        return (first, last, modified)
+        return ranges.map { data[(data.startIndex + $0.lowerBound)..<(data.startIndex + $0.upperBound)] }
+    }
+
+    /// Whether the first line of `data` that is not empty ends in it.
+    private static func endsFirstLine(_ data: Data) -> Bool {
+        guard let start = data.firstIndex(where: { $0 != 10 }) else { return false }
+        return data[start...].firstIndex(of: 10) != nil
     }
 
     /// Whether a process with this id exists and is the one the file was written by: a process that began more than a
@@ -673,19 +712,21 @@ extension ClaudeReader.Record {
             switch o["type"] as? String {
             case "custom-title": if let t = ClaudeReader.string(o["customTitle"]) { title = t }
             case "pr-link": if let u = ClaudeReader.url(o["prUrl"] ?? o["url"] ?? o["pr"]), !prs.contains(u) { prs.append(u) }
-            case "user":
-                if (o["isMeta"] as? Bool) != true, let msg = o["message"] as? [String: Any] {
-                    let raw: String? = {
-                        if let s = ClaudeReader.string(msg["content"]) { return s }
-                        if let arr = msg["content"] as? [[String: Any]] {
-                            return arr.first(where: { ($0["type"] as? String) == "text" }).flatMap { ClaudeReader.string($0["text"]) }
-                        }
-                        return nil
-                    }()
-                    if let raw, let snippet = T3Reader.cleanSnippet(raw) { summary = snippet }
-                }
             default: break
             }
+        }
+        // The summary is of the last line the person wrote that gives one, so the lines are asked from the end and
+        // no further: making one of every such line, to keep the last, was a quarter of a read of every transcript.
+        for o in lines.reversed() where (o["type"] as? String) == "user" && (o["isMeta"] as? Bool) != true {
+            guard let msg = o["message"] as? [String: Any] else { continue }
+            let raw: String? = {
+                if let s = ClaudeReader.string(msg["content"]) { return s }
+                if let arr = msg["content"] as? [[String: Any]] {
+                    return arr.first(where: { ($0["type"] as? String) == "text" }).flatMap { ClaudeReader.string($0["text"]) }
+                }
+                return nil
+            }()
+            if let raw, let snippet = T3Reader.cleanSnippet(raw) { summary = snippet; break }
         }
         date = e.modified
     }

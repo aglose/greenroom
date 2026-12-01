@@ -89,6 +89,9 @@ enum ClaudeScaleCheck {
         // 4. A read after the watcher's events: in step with what changed.
         following(roots, cache, in: base, everything: warm, expect)
 
+        // 5. Transcripts of the size real ones are: what is read of one, and what a read holds (ClaudeLargeCheck.swift).
+        largeTranscripts(in: base, expect)
+
         try? fm.removeItem(at: base)   // here and not in a `defer`: `exit` runs none
         print(ok ? "[greenroom] claude-scale: all ok" : "[greenroom] claude-scale: FAILED")
         exit(ok ? 0 : 1)
@@ -371,7 +374,7 @@ enum ClaudeScaleCheck {
     }
 
     /// The same numbers at every run (SplitMix64), so a failure can be met again.
-    private struct Random {
+    struct Random {
         var state: UInt64
         init(seed: UInt64) { state = seed }
         mutating func below(_ n: Int) -> Int {

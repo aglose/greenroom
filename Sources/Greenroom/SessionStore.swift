@@ -75,12 +75,19 @@ final class SessionStore {
 
     // MARK: Builds
 
-    /// First 16 hex of the file's SHA-256, read in pieces. Off the main thread for a big APK.
+    /// First 16 hex of the file's SHA-256, read in pieces. Off the main thread for a big APK. Each piece is given
+    /// back before the next is read: without that they were all held until the caller's block ended, a 200 MB APK
+    /// as 200 MB of memory.
     static func key(of file: URL) -> String? {
         guard let h = try? FileHandle(forReadingFrom: file) else { return nil }
         defer { try? h.close() }
         var hasher = SHA256()
-        while let piece = try? h.read(upToCount: 1 << 20), !piece.isEmpty { hasher.update(data: piece) }
+        var more = true
+        while more {
+            autoreleasepool {
+                if let piece = try? h.read(upToCount: 1 << 20), !piece.isEmpty { hasher.update(data: piece) } else { more = false }
+            }
+        }
         return hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
