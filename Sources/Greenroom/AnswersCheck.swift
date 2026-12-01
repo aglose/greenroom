@@ -176,6 +176,63 @@ enum AnswersCheck {
         let long = filler + "needle" + String(repeating: "y", count: 300) + "needle" + filler
         ok(body(long, grep: "needle", chars: 1000).last == "…" + String(filler.prefix(1000)) + "needle" + String(repeating: "y", count: 300) + "needle" + String(filler.prefix(1000)) + "…", "characters asked for are on both sides of every place in a long line", [String(body(long, grep: "needle", chars: 1000).last?.count ?? 0)])
         ok(body(long, grep: "needle").last?.components(separatedBy: "\n").count == 2 && body(long, grep: "x", chars: 4000)[1].count < NetworkBody.limit + 100, "... and without, the pieces are as they were, within 8 KB")
+        // A path through the elements of a list (#170), in a batch as an analytics library uploads it.
+        func element(_ i: Int) -> String { i == 3 ? #"{"session_id":7}"# : #"{"event_type":"type \#(i)","event_properties":{"n":\#(i),"url":"https://x/y","text":"\#(filler.prefix(600))"},"tags":[{"id":"a\#(i)"},{"id":"b\#(i)"}]}"# }
+        let batch = #"{"api_key":"k","events":["# + (0..<30).map(element).joined(separator: ",") + "]}"
+        func answered(_ l: [String]) -> [String] { l.count == 2 ? l[1].components(separatedBy: "\n") : [] }
+        /// Every line of an answer and of those its last line leads to, and how many answers it took.
+        func all(_ path: String, _ s: String, cut: Bool = false, grep: String = "", context: Int = 0) -> (rows: [String], calls: Int) {
+            var got: [String] = [], left = [path], calls = 0
+            while !left.isEmpty, calls < 100 {
+                calls += 1
+                var r = answered(body(s, cut: cut, path: left.removeFirst(), grep: grep, context: context))
+                if let last = r.last, let at = last.range(of: "lines: path ") {
+                    left = last[at.upperBound...].dropLast().replacingOccurrences(of: " with the same grep", with: "").components(separatedBy: ", then ") + left
+                    r.removeLast()
+                }
+                got += r
+            }
+            return (got, calls)
+        }
+        l = body(batch, path: "events[*].event_type")
+        ok(answered(l).count == 30 && answered(l)[12] == "[12]: \"type 12\"" && answered(l)[3] == "[3]: (not there)" && l[0].contains("(events[*].event_type, 29 values, events is a list of 30, of "), "a path with [*] answers each element on a line, with its index, and says which has nothing there", l)
+        ok(answered(body(batch, path: "events[10:12].event_properties.n")) == ["[10]: 10", "[11]: 11"] && answered(body(batch, path: "events[28:].event_type")).count == 2 && answered(body(batch, path: "events[:2].event_type")).count == 2 && answered(body(batch, path: "events[29:90].event_type")) == ["[29]: \"type 29\""], "... with a slice some of them")
+        ok(answered(body(batch, path: "events[3:5]")).first == "[3]: {\"session_id\":7}" && answered(body("[[1,2],[3]]", path: "$[*]")) == ["[0]: [1,2]", "[1]: [3]"] && answered(body("[[1,2],[3]]", path: "[*][*]")) == ["[0][0]: 1", "[0][1]: 2", "[1][0]: 3"], "... the elements themselves, of a list at the top, and of lists in lists")
+        ok(answered(body(batch, path: "events[2:4].tags[*].id")) == ["[2][0]: \"a2\"", "[2][1]: \"b2\"", "[3]: (not there)"] && answered(body(#"{"a":[{"b":[1]},{"b":[]},{"b":{}}]}"#, path: "a[*].b[*]")) == ["[0][0]: 1", "[1]: (a.1.b is a list of 0)", "[2]: (a.2.b is an object, not a list)"], "... with what an element without a list has instead", answered(body(batch, path: "events[2:4].tags[*].id")))
+        l = body(batch, path: "events[*].event_properties")
+        ok(l[1].count < NetworkBody.limit + 100 && answered(l).dropLast().allSatisfy { $0.hasSuffix("}") || $0.hasSuffix("(not there)") } && answered(l).last == "… (17 more lines: path events[13:].event_properties)", "past 8 KB it ends at a whole element and names the path that goes on", [l[0], answered(l).last ?? ""])
+        let read = all("events[*].event_properties", batch)
+        ok(read.calls == 3 && read.rows.count == 30 && read.rows.last?.hasPrefix("[29]: {\"n\":29,") == true && all("events[1:20].event_properties", batch).rows == Array(read.rows[1..<20]), "... so 20 KB is three calls, and a slice goes on to its own end", ["\(read.calls) \(read.rows.count)"])
+        func array(_ items: [String]) -> String { "[" + items.joined(separator: ",") + "]" }
+        func value(_ s: String, _ length: Int) -> String { "{\"v\":\"\(s)\(filler.prefix(length))\"}" }
+        let nested = array((0..<6).map { i in array((0..<(i == 2 ? 30 : 5)).map { value(String($0), 500) }) })
+        let inner = all("[*][*].v", nested).rows.map { $0.prefix { $0 != ":" } }
+        ok(inner.count == 55 && Set(inner).count == 55 && inner.first == "[0][0]" && inner.last == "[5][4]" && answered(body(nested, path: "[2:][*].v")).last?.hasSuffix("path [2][15:].v, then [3:][*].v)") == true, "... in lists in lists too, each element once", [answered(body(nested, path: "[2:][*].v")).last ?? ""])
+        let large = #"{"a":[{"v":"\#(filler)"},{"v":[\#((0..<3000).map(String.init).joined(separator: ","))]},{"v":1}]}"#
+        l = body(large, path: "a[*].v")
+        ok(l[1].contains("more characters of a[0].v: grep with a[0].v") && l[1].hasSuffix("… (2 more lines: path a[1:].v)") && body(large, path: "a[1:].v")[1].contains("path a[1].v[*] answers") && body(large, path: "a[1:].v")[1].hasSuffix("path a[2:].v)") && answered(body(large, path: "a[2:].v")) == ["[2]: 1"], "... and one longer than the answer is its beginning, and is gone past", [String(l[1].suffix(200))])
+        ok(body(batch)[1].hasSuffix("more characters: path events[*] answers that list an element a line)") && body(batch, path: "events")[1].hasSuffix(": path events[*] answers that list an element a line)"), "a body or a list that is cut says how to read it", [String(body(batch)[1].suffix(100))])
+        l = body(batch, path: "events[*].event_properties", grep: "\"N\":2")
+        ok(l[0].contains("11 of 30 lines contain") && answered(l)[0].hasPrefix("[2]: {\"n\":2,") && answered(l).last?.hasPrefix("[29]: ") == true && answered(l).allSatisfy { $0.count < 400 }, "grep in it keeps the index, of a long element too", answered(l))
+        ok(body(batch, path: "events[*].event_type", grep: "[1").count == 1 && answered(body(batch, path: "events[*].event_type", grep: "type 4", context: 1)) == ["[3]: (not there)", "[4]: \"type 4\"", "[5]: \"type 5\""], "... does not look in the indices, and takes a context")
+        let found = all("events[*].event_properties", batch, grep: "xxx")
+        ok(found.calls > 1 && found.rows.filter { $0.hasPrefix("[") }.count == 29, "... and goes on past 8 KB", ["\(found.calls) \(found.rows.count)"])
+        let sparse = array((0..<60).map { value(($0 % 5 == 4 ? "needle" : "other") + String($0), 380) })
+        let around = all("[*].v", sparse, grep: "needle", context: 1)
+        ok(around.calls == 2 && Set(around.rows.filter { $0.hasPrefix("[") }).count == 35 && around.rows.filter { $0.contains("needle") }.count == 12, "... every match with the lines around it, wherever the answer ends", ["\(around.calls)"] + around.rows.map { String($0.prefix(20)) })
+        let pair = #"{"a":["short","needle\#(filler)needle"]}"#
+        ok(body(pair, path: "a[*]", grep: "needle", context: 1, chars: 4000)[1].hasPrefix("[0]: \"short\"\n[1]: \"needle") && answered(body(pair, path: "a[*]", grep: "needle")).count == 1, "... a match that is too long too, and one with several places is one line", answered(body(pair, path: "a[*]", grep: "needle")))
+        ok(body(batch, path: "events[-5:]")[0].hasSuffix("(a slice is [10:20], [10:] or [:20])") && body(large, path: "a[*]v")[1].contains("grep with a[0].v"), "a slice that is none is said to be")
+        ok(answered(body(#"{"a[*]":1,"b":{"c[0:2]":2,"d":[{"e[0]":3}]}}"#, path: "a[*]")) == ["1"] && answered(body(#"{"b":{"c[0:2]":2}}"#, path: "b.c[0:2]")) == ["2"] && answered(body(#"{"d":[{"e[0]":3},{"f.g":4}]}"#, path: "d[*].e[0]")).first == "[0]: 3" && answered(body(#"{"d":[{"f.g":4}]}"#, path: "d[*].f.g")) == ["[0]: 4"], "keys with brackets or dots of their own are found")
+        ok(body(batch, path: "events[*].none")[0].hasSuffix("nothing at events[*].none: events.0 has event_properties, event_type, tags") && body(batch, path: "events[30:]")[0].hasSuffix("events is a list of 30 (0 to 29)") && body(batch, path: "api_key[*]")[0].hasSuffix("api_key is a single value, not a list") && body(batch, path: "none[*].x")[0].hasSuffix("the top has api_key, events") && body(batch, path: "events[99999999999999999999:]").count == 1, "a list that is not there says what is", body(batch, path: "events[*].none"))
+        // ... of a body the engine cut.
+        l = body(cutList, cut: true, path: "data[*].token")
+        ok(answered(l).count == 41 && answered(l)[40] == "[40]: \"t4… (cut by the engine)\" (only what is before the cut)" && l[0].contains("data is a list of at least 41, only what is before the cut, of ") && l[0].contains("at data.40.token"), "of a list that was cut, what is kept is answered and said to be that", [l[0], answered(l).last ?? ""])
+        ok(body(cutList, cut: true, path: "data[0:41].id")[0].contains("data is a list of at least 41, whole, of ") && body(cutList, cut: true, path: "data[0:42].id")[0].contains("only what is before"), "... but a slice that ends before the cut is whole")
+        l = body(cutList, cut: true, path: "data[39:].at.start")
+        ok(answered(l) == ["[39]: \"039\"", "[40]: (data.40 has id, token, and what is past the engine's cut is not known)"] && l[0].contains("only what is before"), "... a field the last element has not is not said to be missing", l)
+        ok(body(cutList, cut: true, path: "data[50:]")[0].hasSuffix("data is a list of at least 41 (0 to 40), and what is past the engine's cut is not known") && body(cutList, cut: true, path: "data[*].x")[0].hasSuffix("data.0 has at, id, token, and what is past the engine's cut is not known") && body(cutList, cut: true, path: "data[:9].x")[0].hasSuffix("data.0 has at, id, token") && body(cutList, cut: true, path: "data[40].token[*]")[0].hasSuffix("the engine's cut is in data.40.token"), "... nor an element", body(cutList, cut: true, path: "data[*].x"))
+        ok(body(cutList, cut: true, path: "meta.none[*]")[0].hasSuffix("meta has n") && body(cutList, cut: true, path: "meta.n[*]")[0].hasSuffix("not a list") && answered(body(#"{"d":[{"i":{"y":1}},{"i":{"x":2},"t":"x"#, cut: true, path: "d[:2].i.y")) == ["[0]: 1", "[1]: (not there)"], "... but what is missing in a whole object is")
         let accented = Data("caf\u{e9}".utf8).dropLast()
         ok(NetworkBody(data: Data(accented), cut: true, type: nil).lines("b").last == "caf", "a body cut inside a character is still text")
         l = NetworkBody(data: Data([0xff, 0xd8, 0, 1]), cut: false, type: "image/jpeg").lines("response body", .init(grep: "a"))
