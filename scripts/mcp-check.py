@@ -2006,8 +2006,9 @@ try:
     tools = listed["result"]["tools"]
     expect("tools are listed", {"launch", "tap", "type", "screen", "check", "screenshot", "logs"} <= {t["name"] for t in tools}, str([t["name"] for t in tools]))
     # The published endpoint is lost while the app runs (removed, or put aside for one that names no process): the
-    # token is only in the app, so it writes the file again. Only on a state folder of the check's own.
-    if os.environ.get("GREENROOM_STATE"):
+    # token is only in the app, so it writes the file again. Only on a state folder of the check's own, and only
+    # the file of the copy this check started: never one that was already running.
+    if os.environ.get("GREENROOM_STATE") and started is not None and running_pid() == started.pid:
         def published(by, seconds=8):
             end = time.time() + seconds
             while time.time() < end:
