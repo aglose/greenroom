@@ -281,6 +281,18 @@ enum ConnectCheck {
         let unmappable = "java.lang.UnsatisfiedLinkError: lib/arm64-v8a/libevent_extra-2.1.so is 4 KB aligned and its writable data at 0x1f000 shares a 16 KB page with its code, which macOS cannot map (no page is writable and executable at once). Rebuild it for 16 KB pages (NDK r27 or later, or -Wl,-z,max-page-size=16384), or launch with --move-shared-data to have apksim move the data (experimental)"
         expect(Simulator.asksToMoveSharedData(unmappable) && !Simulator.asksToMoveSharedData("[apksim] exit 10: the app crashed (FATAL EXCEPTION above)"),
                "the engine's advice to launch with --move-shared-data is recognised, other lines are not")
+        // What the engine says of an app that restarts its own process, and what only looks like it.
+        let restart = "[apksim] restart: the app started .MainActivity (NEW_TASK|CLEAR_TASK) 0 ms before Runtime.exit(0), restarting its process"
+        expect(Simulator.restart(restart + "; launching it again") == .launchedAgain && Simulator.restart("no newline" + restart + "; launching it again") == .launchedAgain,
+               "an app the engine launches again is read, behind what the app printed too")
+        expect(Simulator.restart(restart + "; not launched again (it restarted 4 times within 60 s)") == .ended("the app restarted its own process and was not launched again (it restarted 4 times within 60 s)"),
+               "... one it does not, with its reason")
+        expect(Simulator.restart(restart + "; not launched again (--no-relaunch-on-exit)") == .ended("the app restarted its own process and was not launched again"), "... which is not the option's name")
+        expect(Simulator.restart("[apksim] restart: could not launch it again: no client") == .ended("the app restarted its own process and could not be launched again: no client"), "... and one it could not launch")
+        expect(Simulator.restart("[apksim] control 12:38:05 open x://" + restart + "; launching it again") == nil && Simulator.restart("[apksim] exit 0: the app called Runtime.exit(0)") == nil
+               && Simulator.restart(restart + "; the session launches it again") == nil, "... a command's echo and other lines are none of them")
+        expect(Simulator.controlPort("[apksim] control port 59804") == 59804 && Simulator.controlPort("[apksim] control port 59804 x") == nil && Simulator.controlPort("[apksim] control 12:38:05 nodes") == nil,
+               "the control port is read from its own line")
         expect(Simulator.permissionPhrase(["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"]) == "location"
                && Simulator.permissionPhrase(["CAMERA", "RECORD_AUDIO"]) == "camera and microphone", "a permission request reads as what it is for")
         expect(shape("swipe", ["direction": "up"]) == "swipe: up" && shape("swipe", ["direction": "SECRET"]) == "swipe: by points", "a swipe stores only a real direction")

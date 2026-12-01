@@ -846,7 +846,7 @@ final class ChangeTour {
         let log = Engine.shared.logs.appendingPathComponent("tour-\(UUID().uuidString.prefix(8)).log")
         logs.append(log)
         let s = Simulator(apk: apk, log: log)
-        try s.start(launcher: Engine.shared.launcher, stateDir: Engine.shared.engineState, options: options, controlToken: Engine.shared.supportsControlToken)
+        try s.start(launcher: Engine.shared.launcher, stateDir: Engine.shared.engineState, options: Engine.shared.endOnRestart + options, controlToken: Engine.shared.supportsControlToken)
         sims.append(s)
         processIDs.append(s.processID)
         return s

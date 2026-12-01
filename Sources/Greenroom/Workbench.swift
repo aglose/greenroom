@@ -399,7 +399,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 guard let self, let sim else { return }
                 switch state {
                 case .starting: break
-                case .running: self.grid.view(for: sim)?.setMessage("")
+                case .running:
+                    self.grid.view(for: sim)?.setMessage("")
+                    if sim.restarts > 0 { self.appRestarted(sim) }
+                case .restarting: self.grid.view(for: sim)?.setMessage(SimulatorView.comingMessage(sim))
                 case .ended(let code):
                     if code != 0, sim.asksToMoveSharedData, !sim.options.contains(LaunchSettings.moveSharedData) {
                         self.retryMovingSharedData(sim)
@@ -451,8 +454,25 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         }
     }
 
+    /// The app has restarted its own process and runs again: what was set since the launch went with the old one, and
+    /// the person is told when something they can see was.
+    private func appRestarted(_ sim: Simulator) {
+        let key = ObjectIdentifier(sim)
+        let recorded = recording.remove(key) != nil
+        recordingStarted[key] = nil
+        let set = !(devicePaneIfBuilt?.activeOverrides(for: sim) ?? []).isEmpty
+        updateRecordTimer()
+        devicePaneIfBuilt?.forget(sim)
+        let network = networkPaneIfBuilt?.appRestarted(sim) ?? []
+        refreshOverrides()
+        updateChrome()
+        let gone = network + [set ? "device settings" : nil, recorded ? "flight recorder" : nil].compactMap { $0 }
+        if !gone.isEmpty { toast.show("\(sim.name) restarted its own process, without its \(gone.formatted(.list(type: .and).locale(Locale(identifier: "en_US"))))") }
+    }
+
     private static func ended(_ sim: Simulator, _ code: Int32) -> String {
-        code == 0 ? "\(sim.name) has quit" : "\(sim.name) ended (exit \(code)). Help > Show Simulator Logs has the details."
+        if let why = sim.endReason { return "\(sim.name) ended: \(why)" }
+        return code == 0 ? "\(sim.name) has quit" : "\(sim.name) ended (exit \(code)). Help > Show Simulator Logs has the details."
     }
 
     /// Readable label for a stored build APK (`builds/<key>/app.apk`), so loose simulators and recents never just say "app".
@@ -557,7 +577,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 self.scheduleCompare()
             }
         }
-        for v in grid.views { if let sim = v.simulator, case .ended(let code) = sim.state { v.setMessage(Self.ended(sim, code)) } }
+        for v in grid.views {
+            guard let sim = v.simulator else { continue }
+            if case .ended(let code) = sim.state { v.setMessage(Self.ended(sim, code)) } else if sim.state == .restarting { v.setMessage(SimulatorView.comingMessage(sim)) }
+        }
         for v in grid.views {
             // Pinning a comment picks a node too, on the session's own device, with the Inspector closed.
             let pinning = review.isPinning(v.simulator)
@@ -1400,7 +1423,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             appChip.title = staged.title
             appChip.attributedTitle = text
         } else if let sim = selected {
-            let dot = sim.state == .running ? "● " : (sim.state == .starting ? "◌ " : "○ ")
+            let dot = sim.state == .running ? "● " : (sim.state.isComing ? "◌ " : "○ ")
             let text = NSMutableAttributedString(string: dot, attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .bold),
                                                                            .foregroundColor: sim.state == .running ? Design.accent : Design.mute])
             let primary = sim.effectiveLabel
@@ -2572,6 +2595,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             let symbol: String
             switch sim.state {
             case .starting: detail = "\(kind) · Starting…"; symbol = "circle.dotted"
+            case .restarting: detail = "\(kind) · Restarting…"; symbol = "circle.dotted"
             case .running:
                 // Where an agent says it stands, when it said so; the size in pixels told no two of them apart.
                 detail = "\(kind) · \(sim.status ?? "Running")"

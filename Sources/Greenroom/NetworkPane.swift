@@ -269,6 +269,19 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         }
     }
 
+    /// The followed app has restarted its own process and runs again: its rules and the condition went with it. Says
+    /// which there were.
+    @discardableResult
+    func appRestarted(_ sim: Simulator) -> [String] {
+        guard sim === simulator else { return [] }
+        let had = (rules.isEmpty ? [] : ["network rules"]) + (condition == "online" ? [] : ["network condition"])
+        condition = "online"
+        refreshButtons()
+        refreshRules()
+        reload()
+        return had
+    }
+
     func reload() {
         let all = simulator?.activity.requests ?? []
         let f = filter.stringValue.trimmingCharacters(in: .whitespaces)
@@ -405,7 +418,12 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         detailStatus.textColor = e.failed ? NSColor(srgbRed: 1, green: 0.6, blue: 0.56, alpha: 1) : Design.accent
         detail = nil
         detailText.string = "Loading…"
-        simulator?.send("network detail \(e.id)") { [weak self] answer in
+        guard let sim = simulator else { return }
+        guard let its = sim.activity.engineID(of: e.id) else {
+            detailText.string = "The app has restarted its own process since: this request's headers and bodies are gone."
+            return
+        }
+        sim.send("network detail \(its)") { [weak self] answer in
             guard let self else { return }
             if answer.hasPrefix("error") { self.detailText.string = answer.replacingOccurrences(of: "error: ", with: ""); return }
             self.detail = (try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? [String: Any]
@@ -499,7 +517,8 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
     func refreshRules() {
         guard let sim = simulator else { showRules([]); return }
         sim.send("network rule list") { [weak self] answer in
-            guard let self, sim === self.simulator else { return }
+            // (An app that is restarting says nothing of its rules: they are asked for when it is back.)
+            guard let self, sim === self.simulator, !Simulator.isRestart(answer) else { return }
             let list = (try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? [[String: Any]] ?? []
             self.showRules(list)
         }

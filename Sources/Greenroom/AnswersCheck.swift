@@ -276,6 +276,13 @@ enum AnswersCheck {
         ok(activity.gone(of: activity.requests) == 100 && activity.requests.first?.id == 401, "... also as the list lets its oldest rows go", ["\(activity.gone(of: activity.requests))"])
         (2401...2600).forEach { activity.add(event($0)) }
         ok(activity.gone(of: activity.requests) == 0, "... to the last of them")
+        // An app that restarts its own process: its next engine counts its exchanges from 1 again (#177).
+        let again = Activity()
+        (1...3).forEach { again.add(event($0), engine: 0) }
+        again.engineRestarted()
+        again.add(event(9), engine: 0); again.add(event(1), engine: 1); again.add(event(2), engine: 1)
+        ok(again.requests.map(\.id) == [1, 2, 3, 4, 5], "a restarted engine's exchanges are numbered on, and what the old one's stream still held is left out", ["\(again.requests.map(\.id))"])
+        ok(again.gone(of: again.requests) == 3 && again.engineID(of: 3) == nil && again.engineID(of: 4) == 1 && again.engineID(of: 5) == 2, "... the old engine's are dropped, and the new one's asked for by its numbers")
         ok(body("").isEmpty && body("", path: "a") == ["response body: none"], "no body is nothing, or said when a part is asked for", body("", path: "a"))
     }
 }

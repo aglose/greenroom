@@ -153,6 +153,12 @@ final class Engine {
     /// when it restarts its own process).
     private(set) lazy var supportsNoRelaunch: Bool = launcherText.contains("--no-relaunch-on-exit")
 
+    /// The option of a simulator that ends when its app restarts its own process, for what could not follow it there: a
+    /// comparison's two, whose steps are taken together, and a sign-in's, whose script would go on in another process
+    /// than it began in. (A walk's launches are crawl.py's, which reads each one's own output.) The simulators on the
+    /// stage follow it.
+    var endOnRestart: [String] { supportsNoRelaunch ? ["--no-relaunch-on-exit"] : [] }
+
     private lazy var launcherText = (try? String(contentsOf: launcher, encoding: .utf8)) ?? ""
 
     var engineState: URL { state.appendingPathComponent("engine", isDirectory: true) }

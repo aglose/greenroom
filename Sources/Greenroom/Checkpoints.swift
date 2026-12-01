@@ -87,17 +87,16 @@ enum Checkpoints {
         let end = Date().addingTimeInterval(20)
         while true {
             if let at = logged(by: sim) { return (at.package, at.slot) }
-            guard Date() < end, sim.isProcessRunning else { return nil }
+            guard Date() < end, sim.isProcessRunning else { return logged(by: sim, or: sim.lastSlotLine).map { ($0.package, $0.slot) } }
             Thread.sleep(forTimeInterval: 0.1)
         }
     }
 
     /// The same, if the line is there by now: with the process that holds the folder's lock, the JVM that runs the app.
-    private static func logged(by sim: Simulator) -> (package: String, slot: String, pid: pid_t)? {
-        guard let want = DevHooks.value("--data-slots", in: sim.options), let h = try? FileHandle(forReadingFrom: sim.log) else { return nil }
-        defer { try? h.close() }
-        let text = String(decoding: (try? h.read(upToCount: 4 << 20)) ?? Data(), as: UTF8.self)
-        guard let r = text.range(of: "(?m)^\\[apksim\\] data slot .+ pid \\d+$", options: .regularExpression),
+    /// The newest such line: an app that restarts its own process has its folder taken again, by another JVM.
+    private static func logged(by sim: Simulator, or other: String? = nil) -> (package: String, slot: String, pid: pid_t)? {
+        guard let want = DevHooks.value("--data-slots", in: sim.options), let text = sim.slotLine ?? other,
+              let r = text.range(of: "(?m)^\\[apksim\\] data slot .+ pid \\d+$", options: .regularExpression),
               let end = text[r].range(of: " pid ", options: .backwards) else { return nil }
         let path = URL(fileURLWithPath: String(text[r][..<end.lowerBound].dropFirst("[apksim] data slot ".count)))
         let package = path.deletingLastPathComponent().lastPathComponent, slot = path.lastPathComponent
@@ -114,10 +113,13 @@ enum Checkpoints {
     @discardableResult
     static func waitUntilReleased(by sim: Simulator, timeout: TimeInterval = 20) -> Bool {
         sim.waitUntilExit()
-        guard let at = logged(by: sim) else { return true }   // it ended before it took one
+        guard let at = logged(by: sim, or: sim.lastSlotLine) else { return true }   // it ended before it took one
+        // Ended while its app was restarting: the process that holds the folder, if one does, is not the one named.
+        let known = sim.slotLine != nil
         let folder = slots.appendingPathComponent(at.package, isDirectory: true).appendingPathComponent(at.slot, isDirectory: true)
+        func holds(_ pid: pid_t?) -> Bool { known ? pid == at.pid : pid != nil }
         let end = Date().addingTimeInterval(timeout)
-        while DeviceData.isHeld(at.package + "/" + at.slot) || DeviceData.lockHolder(folder) == at.pid {
+        while DeviceData.isHeld(at.package + "/" + at.slot) || holds(DeviceData.lockHolder(folder)) {
             guard Date() < end else { return false }
             Thread.sleep(forTimeInterval: 0.02)
         }

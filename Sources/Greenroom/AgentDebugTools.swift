@@ -129,7 +129,9 @@ extension AgentTools {
         let known = s.activity.gone(of: shown), end = Date().addingTimeInterval(5)
         let (gone, settled) = NetworkKept.gone(shown.map(\.id), known: known) {
             let left = end.timeIntervalSinceNow
-            return left > 0 ? NetworkKept.has(s.sendAside("network detail \($0)", timeout: left), id: $0) : nil
+            // An earlier engine's numbers are this one's too: those are gone, and nothing is asked of them.
+            guard let its = s.activity.engineID(of: $0) else { return false }
+            return left > 0 ? NetworkKept.has(s.sendAside("network detail \(its)", timeout: left), id: its) : nil
         }
         if gone > known { s.activity.setGone(shown[gone - 1]) }
         if !settled { lines[0] += " (the engine did not say which of them it has dropped" + (gone > 0 ? ": at least those marked)" : ")") }
@@ -140,8 +142,9 @@ extension AgentTools {
     private func networkDetail(_ s: Simulator, _ id: Int, _ args: [String: Any], _ part: NetworkBody.Part) throws -> String {
         guard let e = s.activity.requests.first(where: { $0.id == id }) else { throw Failure(message: "no request #\(id): call network") }
         // A refusal other than "no exchange" is an error as it was: it does not say the exchange is gone.
-        let answer = s.sendSync("network detail \(id)")
-        if NetworkKept.has(answer, id: id) == false {
+        let its = s.activity.engineID(of: id)
+        let answer = its.map { s.sendSync("network detail \($0)") } ?? ""
+        if its.map({ NetworkKept.has(answer, id: $0) == false }) ?? true {
             s.activity.setGone(e)
             let lines = NetworkKept.dropped(e)
             // A path or grep that could not be looked for is no answer: a script would read these lines as one.
@@ -381,7 +384,7 @@ extension AgentTools {
         }
         guard done.wait(timeout: .now() + 120) == .success, let new else { throw Failure(message: "the simulator did not start again: call simulators") }
         let deadline = Date().addingTimeInterval(60)
-        while DispatchQueue.main.sync(execute: { new.state }) == .starting, Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
+        while DispatchQueue.main.sync(execute: { new.state.isComing }), Date() < deadline { Thread.sleep(forTimeInterval: 0.2) }
         guard DispatchQueue.main.sync(execute: { new.state }) == .running else { throw Failure(message: "the simulator did not start again: \(tail(new, 5))") }
         new.logOffset = 0
         return new
@@ -591,7 +594,7 @@ extension AgentTools {
             let appAPK: URL
             if let a = args["app_apk"] as? String { appAPK = try apkFile(a) }
             else if let s = connection.session, let b = mainSync({ workbench?.sessions.builds[s.worktree.path] ?? workbench?.sessions.session(atWorktree: s.worktree)?.build }) { appAPK = b.apk }
-            else if !connection.asked, let s = try? sim([:]) { appAPK = s.apk }
+            else if !connection.asked, let s = try? pick([:]) { appAPK = s.apk }
             else { throw Failure(message: "tests needs app_apk: no build of this worktree and no single running simulator to take it from") }
             var config = TestRun.Config(testAPK: testAPK, appAPK: appAPK)
             config.classFilter = (args["filter"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

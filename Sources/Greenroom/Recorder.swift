@@ -11,7 +11,7 @@ import CoreMedia
 /// - Times are the stream's own (`presentMicros`), never the time of arrival: the engine drops frames for a slow
 ///   viewer and repeats a still screen. Arrival time is used only to hold the last picture on a still screen up to
 ///   the moment of `stop` (or of `mark`), by lengthening the final sample.
-/// - A size change (rotation, another device) brings new parameter sets. That file is ended cleanly (its last
+/// - A size change (rotation, another device) brings new parameter sets, as an app's restart of its own process can. That file is ended cleanly (its last
 ///   picture is held until the new keyframe) and the recording **continues in a numbered file**: `NAME.mp4`,
 ///   `NAME-2.mp4`, ... An MP4 track has one picture size, and a continuation keeps each file playable on its own.
 ///   Each file has its own `.chapters.json`, with times counted from that file's start.
@@ -166,8 +166,8 @@ final class Recorder {
 
         if let seg = live {
             guard CMTimeCompare(pts, seg.lastPTS) > 0 else { return }   // the stream's times only go forward
-            if dims.width != seg.width || dims.height != seg.height {
-                // A new size: only a keyframe may begin the continuation. The old file holds its last picture to here.
+            if dims.width != seg.width || dims.height != seg.height || !seg.takes(desc) {
+                // A new size, or the encoder of another engine (the app restarted its own process): only a keyframe may begin the continuation. The old file holds its last picture to here.
                 guard isKey else { simulatorAsksKey(); return }
                 closeSegment(at: pts)
                 guard openSegment(first: sample, desc: desc, pts: pts) else { return }
@@ -230,6 +230,7 @@ final class Recorder {
     private final class Segment {
         let target: URL, part: URL
         let width: Int32, height: Int32
+        private let desc: CMFormatDescription
         let firstPTS: CMTime
         let offset: Double
         private let writer: AVAssetWriter
@@ -247,6 +248,7 @@ final class Recorder {
             try? FileManager.default.removeItem(at: part)
             let d = CMVideoFormatDescriptionGetDimensions(desc)
             width = d.width; height = d.height
+            self.desc = desc
             self.firstPTS = firstPTS; self.offset = offset
             lastPTS = firstPTS
             guard let w = try? AVAssetWriter(outputURL: part, fileType: .mp4) else { return nil }
@@ -258,6 +260,9 @@ final class Recorder {
             guard w.startWriting() else { return nil }
             w.startSession(atSourceTime: .zero)
         }
+
+        /// Whether samples of this format go into this file: the writer takes one set of parameters a file.
+        func takes(_ other: CMFormatDescription) -> Bool { other === desc || CMFormatDescriptionEqual(other, otherFormatDescription: desc) }
 
         func append(_ sample: CMSampleBuffer, pts: CMTime) {
             if let h = held { write(h.sample, pts: h.pts, duration: CMTimeSubtract(pts, h.pts)) }

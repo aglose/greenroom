@@ -206,6 +206,9 @@ final class ScreenTree {
         }
     }
 
+    /// The app has ended and another of its processes starts: what was on screen, and every reference, is gone.
+    func forget() { lock.lock(); held = []; lock.unlock() }
+
     @discardableResult
     func update(_ fresh: [ScreenNode]) -> Change {
         lock.lock(); defer { lock.unlock() }

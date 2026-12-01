@@ -247,7 +247,7 @@ final class SimulatorView: NSView {
                 if renderer.requiresFlushToResumeDecoding { sim?.requestKeyframe() }
             }
         }
-        message.stringValue = sim == nil ? placeholder : (sim!.state == .starting ? "Starting \(sim!.name)…" : "")
+        message.stringValue = sim == nil ? placeholder : Self.comingMessage(sim!)
         lastSize = .zero
         guard let sim else { placeholderLayer.isHidden = true; return }
         waitingForFirstFrame = true
@@ -302,6 +302,11 @@ final class SimulatorView: NSView {
         sim.send("redraw")
         needsLayout = true
         window?.makeFirstResponder(self)
+    }
+
+    /// What stands over the picture of a simulator that is on its way: nothing once it runs.
+    static func comingMessage(_ sim: Simulator) -> String {
+        sim.state == .starting ? "Starting \(sim.name)…" : sim.state == .restarting ? "\(sim.name) is restarting…" : ""
     }
 
     func setMessage(_ text: String) { message.stringValue = text }
