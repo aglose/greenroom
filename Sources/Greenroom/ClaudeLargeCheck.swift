@@ -133,7 +133,7 @@ extension ClaudeScaleCheck {
         let all = ClaudeReader.read(many, cache: ClaudeReader.Cache()).sessions
         let grew = PerfCheck.footprintMB() - before
         let each = ClaudeReader.bytesRead / 400
-        expect(all.count == 400 && each <= 40_000, "400 transcripts of \(body.count / 1000) KB are 400 sessions for \(each) bytes read of each (at most 40,000)")
+        expect(all.count == 400 && each > 0 && each <= 40_000, "400 transcripts of \(body.count / 1000) KB are 400 sessions for \(each) bytes read of each (at most 40,000)")
         expect(grew <= Self.heldBudgetMB, String(format: "and reading them leaves %.1f MB more held when it ends (at most %.0f; it was 64 MB when nothing was given back until the end)", max(grew, 0), Self.heldBudgetMB))
     }
 

@@ -131,7 +131,7 @@ times the time), not only a faster figure: the figure passes on a small Mac's sm
 - The made-up files of the checks were too small to show what reading real ones costs. Their transcripts are one
   line of a few hundred bytes; Claude Code's are 1.6 MB at the median and 171 MB at the largest, with lines of
   several MB. A first read of 1,400 made-up ones of that shape (1.2 GB) held 350 MB at once: the app's peak was
-  455 MB, and afterwards its heap was 192 MB dirty with 72 MB in use. Now the peak is the window's 234 MB, the heap
+  455 MB, and afterwards its heap was 192 MB dirty with 72 MB in use. Now the peak is 234 MB (about 110 MB of it the sliders then still in panes nobody had opened, drawn once at launch; see below), the heap
   94 MB dirty, and the read takes 0.7 to 1.1 s where it took 1.5 to 2.5. Measure a reader on files of the size the
   real ones are, made up (`ClaudeLargeCheck.swift` writes some).
 - The cause was not what was read (64 KB and 32 KB of each file) but when it was given back. What Foundation makes
