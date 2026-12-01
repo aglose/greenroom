@@ -109,11 +109,37 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     private var railBadges: [String: NSTextField] = [:]
     private var railDots: [String: NSView] = [:]
     private var splitController: NSSplitViewController!
-    // The network pane (right, over the stage) and the timeline dock (hosted in BottomDock).
-    private let networkPane = NetworkPane(frame: .zero)
+    // The timeline dock (hosted in BottomDock).
     private let timeline = TimelineDock(frame: .zero)
     private var gridTrailing: NSLayoutConstraint!
-    private var networkLeading: NSLayoutConstraint!
+
+    // MARK: Panes built when first shown
+
+    // The right-hand panes and the full-stage sheets are built the first time they are shown, not with the window.
+    // Laid out with it, they were four fifths of its constraints, and Auto Layout's tables grow faster than their
+    // number: tens of megabytes at launch for panes nobody had opened. Each `…IfBuilt` is nil until its pane was
+    // shown once. Code that only asks a pane something (is it open, which overrides are on) or tells it news asks
+    // that one: a pane never built answers as an empty one would. The plain name builds the pane, on the main thread.
+    private var networkPaneIfBuilt: NetworkPane?
+    private var devicePaneIfBuilt: DevicePane?
+    private var testsPaneIfBuilt: TestsPane?
+    private var diagnosticsPaneIfBuilt: DiagnosticsPane?
+    private var recordingsPaneIfBuilt: RecordingsPane?
+    private(set) var snapshotReviewIfBuilt: SnapshotReview?
+    private(set) var screenMapIfBuilt: ScreenMap?
+    private(set) var changesSheetIfBuilt: ChangesSheet?
+    /// What lies over the stage, from the bottom up, as it was stacked when all of it was built at launch: one
+    /// built later goes in under whichever of these is already there above it.
+    private enum Layer: Int { case network, device, inspector, tests, diagnostics, recordings, agent, header, snapshots, map, changes, rail }
+    private var layers: [Layer: NSView] = [:]
+    /// The view the panes, the bar, the rail and the sheets are in.
+    private var paneHost: NSView!
+    /// The panes of the right-hand slot that are in the window: the view, the constraint that slides it, its width.
+    private var slots: [RightPane: (view: NSView, leading: NSLayoutConstraint, width: CGFloat)] = [:]
+    /// The height the tallest pane (Recordings) needs of the window. Built with the window, the panes held it this
+    /// tall from the start (more than `contentMinSize`); the window keeps that floor, so that a pane first opened
+    /// in a window at its smallest does not make it grow. `settle` says so in the log if a pane comes to need more.
+    private static let paneFloor: CGFloat = 585
     /// The right-hand slot holds one glass drawer at a time; opening one sends the one there away.
     enum RightPane { case device, inspector, network, tests, diagnostics, recordings, agent }
     private(set) var rightPane: RightPane?
@@ -124,24 +150,14 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     var showingDiagnostics: Bool { rightPane == .diagnostics }
     var showingRecordings: Bool { rightPane == .recordings }
     var showingAgent: Bool { rightPane == .agent }
-    private var inspectorLeading: NSLayoutConstraint!
     private static let inspectorWidth: CGFloat = 340
-    private var agentLeading: NSLayoutConstraint!
     private static let agentWidth: CGFloat = 360
-    private let devicePane = DevicePane(frame: .zero)
-    private var deviceLeading: NSLayoutConstraint!
     private static let deviceWidth: CGFloat = 384
     // Tests pane (right slot, shared with Device and Network).
-    private let testsPane = TestsPane(frame: .zero)
-    private var testsLeading: NSLayoutConstraint!
     private static let testsWidth: CGFloat = 520
     // Diagnostics pane (extras): performance, accessibility audit, background work, clipboard, skin.
-    private let diagnosticsPane = DiagnosticsPane(frame: .zero)
-    private var diagnosticsLeading: NSLayoutConstraint!
     private static let diagnosticsWidth: CGFloat = 420
     // Recordings pane (right slot): see RecordingsPane.swift.
-    private let recordingsPane = RecordingsPane(frame: .zero)
-    private var recordingsLeading: NSLayoutConstraint!
     private static let recordingsWidth: CGFloat = 470
     /// The APK screen (File > Run an APK…): on the stage only while `showingAPK`.
     private let emptyStage = EmptyStage(frame: .zero)
@@ -161,18 +177,15 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     let toast = Toast(frame: .zero)
     let palette = Palette(frame: .zero)
     private let scrim = Scrim()
-    // Screenshot tests (SnapshotReview.swift): a full-stage sheet.
-    let snapshotReview = SnapshotReview(frame: .zero)
-    // The screen map (ScreenMap.swift): a full-stage sheet too.
-    let screenMap = ScreenMap(frame: .zero)
+    // Screenshot tests (SnapshotReview.swift) and the screen map (ScreenMap.swift) are full-stage sheets, built
+    // when first opened: `snapshotReview` and `screenMap`, below.
     /// The running walk in the top bar, while the map is closed as well as open.
     let walkChip = WalkProgressChip()
     /// The job queue, in the top bar whichever session is shown (JobsUI.swift).
     let jobsChip = JobsChip()
     /// How many sessions are ready, need the person or are at work, in the top bar (AttentionUI.swift).
     let attentionChip = AttentionChip()
-    // Changes (ChangesSheet.swift): a build against a base, a full-stage sheet as well.
-    let changesSheet = ChangesSheet(frame: .zero)
+    // Changes (ChangesSheet.swift), a build against a base, is a full-stage sheet as well: `changesSheet`, below.
     private(set) var showingPalette = false
     private static let networkWidth: CGFloat = 600
     private var rows: [Row] = []
@@ -566,7 +579,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         if showingLog { logPanel.follow(selected) }
         if showingNetwork { networkPane.follow(selected) }
         if showingDevice { devicePane.follow(selected) }
-        testsPane.follow(selected)
+        testsPaneIfBuilt?.follow(selected)   // built, it starts from the chosen simulator
         if showingDiagnostics { diagnosticsPane.follow(selected) }
         if showingTimeline { timeline.follow(selected) }
         reloadSidebar()
@@ -1097,43 +1110,21 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         column.translatesAutoresizingMaskIntoConstraints = false
         rail.addSubview(column)
 
-        // Panes first, then the bar and rail over them, then the palette's veil and the palette on top.
-        let inspectorView = inspector.view
-        for v in [networkPane, devicePane, inspectorView, testsPane, diagnosticsPane, recordingsPane, agentHost, header, rail, scrim, palette] as [NSView] {
+        // The agent pane, then the bar and rail over it, then the palette's veil and the palette on top. The other
+        // panes and the sheets take their places among these when they are first shown (`place`).
+        paneHost = host
+        place(agentHost, at: .agent)
+        place(header, at: .header)
+        place(rail, at: .rail)
+        for v in [scrim, palette] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             host.addSubview(v)
         }
         scrim.isHidden = true
         palette.isHidden = true
-        installSnapshotReview(in: host)
-        installScreenMap(in: host)
-        installChangesSheet(in: host)
         scrim.onClick = { [weak self] in self?.hidePalette() }
         palette.onClose = { [weak self] in self?.hidePalette() }
         palette.source = { [weak self] in self?.paletteItems() ?? [] }
-        networkPane.isHidden = true
-        devicePane.isHidden = true
-        inspectorView.isHidden = true
-        agentHost.isHidden = true
-        testsPane.isHidden = true
-        testsPane.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
-        testsPane.onClose = { [weak self] in self?.setShowingTests(false) }
-        testsPane.follow(selected)
-        testsLeading = testsPane.leadingAnchor.constraint(equalTo: host.trailingAnchor, constant: 20)
-        diagnosticsPane.isHidden = true
-        wireDiagnostics()
-        diagnosticsPane.onClose = { [weak self] in self?.setShowingDiagnostics(false) }
-        diagnosticsLeading = diagnosticsPane.leadingAnchor.constraint(equalTo: host.trailingAnchor, constant: 20)
-        recordingsPane.isHidden = true
-        recordingsPane.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
-        recordingsPane.onOpenTrace = { [weak self] file in self?.view(recording: file) }
-        recordingsPane.onClose = { [weak self] in self?.setShowingRecordings(false) }
-        recordingsLeading = recordingsPane.leadingAnchor.constraint(equalTo: host.trailingAnchor, constant: 20)
-        devicePane.targets = { [weak self] in
-            guard let self else { return [] }
-            return self.devicePane.toAll ? Engine.shared.simulators.filter { $0.state == .running } : (self.live.map { [$0] } ?? [])
-        }
-        devicePane.onOverridesChange = { [weak self] in self?.refreshOverrides() }
         NotificationCenter.default.addObserver(forName: Simulator.permissionChanged, object: nil, queue: .main) { [weak self] note in
             guard let self, (note.object as AnyObject?) === self.selected else { return }
             self.refreshOverrides()
@@ -1141,20 +1132,16 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         NotificationCenter.default.addObserver(forName: Simulator.packageRead, object: nil, queue: .main) { [weak self] note in
             guard let self, (note.object as AnyObject?) === self.selected else { return }
             self.refreshOverrides()
-            self.networkPane.showExpected()
+            self.networkPaneIfBuilt?.showExpected()
         }
         // Requests arrive up to five times a second: the bar is rebuilt only when what it would say changes.
         NotificationCenter.default.addObserver(forName: Activity.requestsArrived, object: nil, queue: .main) { [weak self] note in
             guard let self, let sim = self.selected, (note.object as AnyObject?) === sim.activity else { return }
             if self.currentUnreachable(for: sim) != self.unreachable { self.refreshOverrides() }
         }
-        devicePane.onClose = { [weak self] in self?.setShowingDevice(false) }
-        deviceLeading = devicePane.leadingAnchor.constraint(equalTo: host.trailingAnchor, constant: 20)
-        inspectorLeading = inspectorView.leadingAnchor.constraint(equalTo: host.trailingAnchor, constant: 20)
-        agentLeading = agentHost.leadingAnchor.constraint(equalTo: host.trailingAnchor, constant: 20)
-        // Hidden, the pane waits just off the window's right edge; shown, it slides in beside the rail.
-        networkLeading = networkPane.leadingAnchor.constraint(equalTo: host.trailingAnchor, constant: 20)
+        mount(agentHost, as: .agent, width: Self.agentWidth)
         NSLayoutConstraint.activate([
+            host.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.paneFloor),
             header.topAnchor.constraint(equalTo: host.topAnchor, constant: 4),
             header.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 6),
             header.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -Design.margin),
@@ -1163,38 +1150,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             bar.trailingAnchor.constraint(equalTo: header.trailingAnchor),
             bar.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             rail.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
-            networkPane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
-            networkPane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            paneWidth(.network, networkPane, Self.networkWidth),
-            networkLeading,
-            inspectorView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
-            inspectorView.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            paneWidth(.inspector, inspectorView, Self.inspectorWidth),
-            inspectorLeading,
-            agentHost.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
-            agentHost.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            paneWidth(.agent, agentHost, Self.agentWidth),
-            agentLeading,
             scrim.topAnchor.constraint(equalTo: host.topAnchor), scrim.bottomAnchor.constraint(equalTo: host.bottomAnchor),
             scrim.leadingAnchor.constraint(equalTo: host.leadingAnchor), scrim.trailingAnchor.constraint(equalTo: host.trailingAnchor),
             palette.centerXAnchor.constraint(equalTo: host.centerXAnchor),
             palette.topAnchor.constraint(equalTo: host.topAnchor, constant: 110),
-            devicePane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
-            devicePane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            paneWidth(.device, devicePane, Self.deviceWidth),
-            deviceLeading,
-            testsPane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
-            testsPane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            paneWidth(.tests, testsPane, Self.testsWidth),
-            testsLeading,
-            diagnosticsPane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
-            diagnosticsPane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            paneWidth(.diagnostics, diagnosticsPane, Self.diagnosticsWidth),
-            diagnosticsLeading,
-            recordingsPane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
-            recordingsPane.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -Design.margin),
-            paneWidth(.recordings, recordingsPane, Self.recordingsWidth),
-            recordingsLeading,
             rail.trailingAnchor.constraint(equalTo: host.trailingAnchor, constant: -Design.margin),
             column.topAnchor.constraint(equalTo: rail.topAnchor),
             column.bottomAnchor.constraint(equalTo: rail.bottomAnchor),
@@ -1222,10 +1181,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             unreachableExpiry = again
             DispatchQueue.main.asyncAfter(deadline: .now() + Unreachable.window / 4, execute: again)
         }
-        let overrides = devicePane.activeOverrides(for: sim)
+        let overrides = devicePaneIfBuilt?.activeOverrides(for: sim) ?? []   // overrides are set in the pane: none before it was shown
         for o in overrides {
             let pill = makeOverridePill(symbol: o.symbol, title: o.label, color: o.color) { [weak self] in
-                self?.devicePane.clearOverride(o, on: sim)
+                self?.devicePaneIfBuilt?.clearOverride(o, on: sim)
                 self?.toast.show("Cleared \(o.label)")
             }
             overrideBar.addArrangedSubview(pill)
@@ -1233,7 +1192,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         if networkRuleCount > 0 {
             let label = networkRuleCount == 1 ? "1 Mock" : "\(networkRuleCount) Mocks"
             let pill = makeOverridePill(symbol: "theatermasks", title: label, color: Design.difference) { [weak self] in
-                self?.networkPane.clearAllRules()
+                self?.networkPaneIfBuilt?.clearAllRules()
                 self?.toast.show("Cleared all network rules")
             }
             overrideBar.addArrangedSubview(pill)
@@ -1319,7 +1278,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 if let e = NSApp.currentEvent, e.type == .leftMouseDown || e.type == .leftMouseUp, e.clickCount > 1 { return }
                 ExpectedUnreachable.add(u.address, of: package)
                 self?.refreshOverrides()
-                self?.networkPane.showExpected()
+                self?.networkPaneIfBuilt?.showExpected()
                 self?.toast.show("No more warnings about \(u.address): Network can undo it")
             }
             quiet = [b]
@@ -1434,11 +1393,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         railButtons["tests"]?.isOn = showingTests
         railButtons["diagnostics"]?.isOn = showingDiagnostics
         railButtons["recordings"]?.isOn = showingRecordings
-        railButtons["changes"]?.isOn = changesSheet.isOpen
+        railButtons["changes"]?.isOn = changesSheetIfBuilt?.isOpen ?? false
         timeline.saveButton.isEnabled = isRecording
         railButtons["agent"]?.isOn = showingAgent
-        railButtons["snapshots"]?.isOn = snapshotReview.isOpen
-        railButtons["map"]?.isOn = screenMap.isOpen
+        railButtons["snapshots"]?.isOn = snapshotReviewIfBuilt?.isOpen ?? false
+        railButtons["map"]?.isOn = screenMapIfBuilt?.isOpen ?? false
         refreshOverrides()
         updateAgentHud()
     }
@@ -1453,33 +1412,36 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     // MARK: Screenshot tests
 
-    private func installSnapshotReview(in host: NSView) {
-        snapshotReview.translatesAutoresizingMaskIntoConstraints = false
-        host.addSubview(snapshotReview, positioned: .below, relativeTo: rail)
-        NSLayoutConstraint.activate([snapshotReview.topAnchor.constraint(equalTo: host.topAnchor), snapshotReview.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-                                     snapshotReview.leadingAnchor.constraint(equalTo: host.leadingAnchor), Self.giving(snapshotReview.trailingAnchor.constraint(equalTo: host.trailingAnchor))])
-        snapshotReview.defaultAPK = { [weak self] in self?.selected?.apk }
-        snapshotReview.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
-        snapshotReview.onToggle = { [weak self] in self?.updateChrome() }
+    /// The screenshot tests' sheet, built and put in the window the first time it is asked for.
+    var snapshotReview: SnapshotReview {
+        if let sheet = snapshotReviewIfBuilt { return sheet }
+        let sheet = SnapshotReview(frame: .zero)
+        snapshotReviewIfBuilt = sheet
+        mount(sheet: sheet, at: .snapshots)
+        sheet.defaultAPK = { [weak self] in self?.selected?.apk }
+        sheet.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
+        sheet.onToggle = { [weak self] in self?.updateChrome() }
+        return sheet
     }
 
-    @objc func toggleSnapshots(_ sender: Any?) { if snapshotReview.isOpen { snapshotReview.close() } else { showSnapshots() } }
+    @objc func toggleSnapshots(_ sender: Any?) { if let open = snapshotReviewIfBuilt, open.isOpen { open.close() } else { showSnapshots() } }
 
     func showSnapshots(run: Bool = false) {
         Reports.shared.count(.snapshots)
-        if screenMap.isOpen { screenMap.close() }
-        if changesSheet.isOpen { changesSheet.close() }
+        screenMapIfBuilt?.close()   // a sheet that is not open (or was never built) has nothing to close
+        changesSheetIfBuilt?.close()
         snapshotReview.open()
         if run { snapshotReview.runIfReady() }
     }
 
     // MARK: Screen map
 
-    private func installScreenMap(in host: NSView) {
-        screenMap.translatesAutoresizingMaskIntoConstraints = false
-        host.addSubview(screenMap, positioned: .below, relativeTo: rail)   // the rail stays in reach, as over the other sheets
-        NSLayoutConstraint.activate([screenMap.topAnchor.constraint(equalTo: host.topAnchor), screenMap.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-                                     screenMap.leadingAnchor.constraint(equalTo: host.leadingAnchor), Self.giving(screenMap.trailingAnchor.constraint(equalTo: host.trailingAnchor))])
+    /// The screen map's sheet, built and put in the window the first time it is asked for.
+    var screenMap: ScreenMap {
+        if let sheet = screenMapIfBuilt { return sheet }
+        let screenMap = ScreenMap(frame: .zero)
+        screenMapIfBuilt = screenMap
+        mount(sheet: screenMap, at: .map)
         screenMap.defaultAPK = { [weak self] in self?.selected?.apk }
         screenMap.worktree = { [weak self] in
             guard let self, let sim = self.selected else { return nil }
@@ -1493,7 +1455,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         }
         screenMap.signInOnce = { [weak self] apk, key, app, done in
             guard let self else { return }
-            self.screenMap.close()   // the stage, with the device to sign in on, is under the sheet
+            self.screenMapIfBuilt?.close()   // the stage, with the device to sign in on, is under the sheet
             if !SignInOnce.begin(workbench: self, apk: apk, key: key, app: app, done: done) { done(false) }
         }
         screenMap.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
@@ -1501,6 +1463,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         screenMap.onProgress = { [weak self] p in self?.walkChip.show(p) }
         screenMap.onGo = { [weak self] screen, map in self?.goThere(screen, map) }
         screenMap.context = { [weak self] apk in await self?.mapContext(for: apk) }
+        return screenMap
     }
 
     /// The history a walk of this APK is filed in: the session whose newest build it is (the same bytes), that build's clean
@@ -1546,28 +1509,30 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         return String(hasher.finalize().map { String(format: "%02x", $0) }.joined().prefix(16))
     }
 
-    @objc func toggleMap(_ sender: Any?) { if screenMap.isOpen { screenMap.close() } else { showMap() } }
+    @objc func toggleMap(_ sender: Any?) { if let open = screenMapIfBuilt, open.isOpen { open.close() } else { showMap() } }
 
     func showMap(walk: Bool = false) {
         Reports.shared.count(.screenMap)
-        if snapshotReview.isOpen { snapshotReview.close() }
-        if changesSheet.isOpen { changesSheet.close() }
+        snapshotReviewIfBuilt?.close()
+        changesSheetIfBuilt?.close()
         screenMap.open()
         if walk, !screenMap.isWalking { screenMap.walk() }
     }
 
     // MARK: Changes
 
-    private func installChangesSheet(in host: NSView) {
-        changesSheet.translatesAutoresizingMaskIntoConstraints = false
-        host.addSubview(changesSheet, positioned: .below, relativeTo: rail)
-        NSLayoutConstraint.activate([changesSheet.topAnchor.constraint(equalTo: host.topAnchor), changesSheet.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-                                     changesSheet.leadingAnchor.constraint(equalTo: host.leadingAnchor), Self.giving(changesSheet.trailingAnchor.constraint(equalTo: host.trailingAnchor))])
-        changesSheet.controller = sessions
-        changesSheet.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
-        changesSheet.onToggle = { [weak self] in self?.updateChrome() }
-        changesSheet.onGo = { [weak self] screen, map, session in self?.goThere(screen, map, session: session) }
-        changesSheet.onLive = { [weak self] session, base in self?.compareLive(session: session, base: base) }
+    /// The Changes sheet, built and put in the window the first time it is asked for.
+    var changesSheet: ChangesSheet {
+        if let sheet = changesSheetIfBuilt { return sheet }
+        let sheet = ChangesSheet(frame: .zero)
+        changesSheetIfBuilt = sheet
+        mount(sheet: sheet, at: .changes)
+        sheet.controller = sessions
+        sheet.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
+        sheet.onToggle = { [weak self] in self?.updateChrome() }
+        sheet.onGo = { [weak self] screen, map, session in self?.goThere(screen, map, session: session) }
+        sheet.onLive = { [weak self] session, base in self?.compareLive(session: session, base: base) }
+        return sheet
     }
 
     /// Opens a session's build side by side with a base build, with mirrored input, clear Head/Base labels, and
@@ -1627,9 +1592,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     func showChanges(of session: Session, compare: Bool = true) {
-        if changesSheet.isOpen, changesSheet.session?.worktree.path == session.worktree.path { changesSheet.close(); return }
-        if snapshotReview.isOpen { snapshotReview.close() }
-        if screenMap.isOpen { screenMap.close() }
+        if let open = changesSheetIfBuilt, open.isOpen, open.session?.worktree.path == session.worktree.path { open.close(); return }
+        snapshotReviewIfBuilt?.close()
+        screenMapIfBuilt?.close()
         changesSheet.open(session: session, compare: compare)
     }
 
@@ -1652,8 +1617,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 toast.show("The selected device runs \(initialSim.apk.lastPathComponent); this map is of \(mapped)", problem: true); done?(false); return
             }
         }
-        screenMap.close()
-        changesSheet.close()
+        screenMapIfBuilt?.close()
+        changesSheetIfBuilt?.close()
         // If this session's repository has a kept sign-in and the simulator was launched without `--biometrics auto`
         // (e.g. before signing in), relaunch it seeded from the kept sign-in so signed-in routes can actually replay.
         let workspace = session?.workspace ?? sessions.session(forSimulator: initialSim)?.workspace ?? sessions.mainBuilds.workspace(for: initialSim)?.root
@@ -1906,7 +1871,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         add("snapshots.show", "Show screenshot test results", "Panes", "photo.stack", keywords: "golden snapshot visual regression review") { [weak self] in self?.showSnapshots() }
         add("map.walk", "Map the app's screens…", "Map", "point.3.connected.trianglepath.dotted", keywords: "crawl explore walk graph screens") { [weak self] in self?.showMap(walk: true) }
         add("map.show", "Show the screen map", "Map", "point.3.connected.trianglepath.dotted", keywords: "crawl explore graph screens") { [weak self] in self?.showMap() }
-        if let map = screenMap.data {
+        if let map = screenMapIfBuilt?.data {   // a map is read when the sheet first opens: none before
             for s in map.screens.prefix(30) {
                 add("map.go." + s.id, "Go to " + s.label, "Map", "arrow.forward.circle", keywords: s.activity + " " + s.texts.prefix(6).joined(separator: " ")) { [weak self] in self?.goThere(s, map) }
             }
@@ -1944,6 +1909,18 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     var tests: TestsPane { testsPane }
+
+    private var testsPane: TestsPane {
+        if let pane = testsPaneIfBuilt { return pane }
+        let pane = TestsPane(frame: .zero)
+        testsPaneIfBuilt = pane
+        mount(pane, as: .tests, at: .tests, width: Self.testsWidth)
+        pane.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
+        pane.onClose = { [weak self] in self?.setShowingTests(false) }
+        pane.follow(selected)
+        return pane
+    }
+
     func setShowingDiagnostics(_ on: Bool) { show(on ? .diagnostics : nil, closing: .diagnostics) }
 
     /// The palette's "Audit accessibility": opens the pane if needed and runs the audit.
@@ -1955,13 +1932,120 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     var diagnostics: DiagnosticsPane { diagnosticsPane }
 
     /// The pane's marks, outlines and fps chips go to the device views (the view of the simulator it names).
-    private func wireDiagnostics() {
+    private var diagnosticsPane: DiagnosticsPane {
+        if let pane = diagnosticsPaneIfBuilt { return pane }
+        let pane = DiagnosticsPane(frame: .zero)
+        diagnosticsPaneIfBuilt = pane
+        mount(pane, as: .diagnostics, at: .diagnostics, width: Self.diagnosticsWidth)
+        let grid = self.grid
         func view(_ sim: Simulator) -> SimulatorView? { grid.views.first { $0.simulator === sim } }
-        diagnosticsPane.devices = { Engine.shared.simulators.filter { $0.state == .running } }
-        diagnosticsPane.onMarks = { sim, boxes in view(sim)?.boxes = boxes }
-        diagnosticsPane.onOutline = { [weak self] sim, rect in if self?.inspecting != true { view(sim)?.outlined = rect } }
-        diagnosticsPane.onChip = { sim, text in view(sim)?.captionExtra = text ?? "" }
-        diagnosticsPane.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
+        pane.devices = { Engine.shared.simulators.filter { $0.state == .running } }
+        pane.onMarks = { sim, boxes in view(sim)?.boxes = boxes }
+        pane.onOutline = { [weak self] sim, rect in if self?.inspecting != true { view(sim)?.outlined = rect } }
+        pane.onChip = { sim, text in view(sim)?.captionExtra = text ?? "" }
+        pane.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
+        pane.onClose = { [weak self] in self?.setShowingDiagnostics(false) }
+        return pane
+    }
+
+    private var devicePane: DevicePane {
+        if let pane = devicePaneIfBuilt { return pane }
+        let pane = DevicePane(frame: .zero)
+        devicePaneIfBuilt = pane
+        mount(pane, as: .device, at: .device, width: Self.deviceWidth)
+        pane.targets = { [weak self, weak pane] in
+            guard let self else { return [] }
+            return pane?.toAll == true ? Engine.shared.simulators.filter { $0.state == .running } : (self.live.map { [$0] } ?? [])
+        }
+        pane.onOverridesChange = { [weak self] in self?.refreshOverrides() }
+        pane.onClose = { [weak self] in self?.setShowingDevice(false) }
+        return pane
+    }
+
+    private var recordingsPane: RecordingsPane {
+        if let pane = recordingsPaneIfBuilt { return pane }
+        let pane = RecordingsPane(frame: .zero)
+        recordingsPaneIfBuilt = pane
+        mount(pane, as: .recordings, at: .recordings, width: Self.recordingsWidth)
+        pane.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
+        pane.onOpenTrace = { [weak self] file in self?.view(recording: file) }
+        pane.onClose = { [weak self] in self?.setShowingRecordings(false) }
+        return pane
+    }
+
+    /// A request picked in the network pane is a moment on the timeline (shown if it was not).
+    private var networkPane: NetworkPane {
+        if let pane = networkPaneIfBuilt { return pane }
+        let pane = NetworkPane(frame: .zero)
+        networkPaneIfBuilt = pane
+        mount(pane, as: .network, at: .network, width: Self.networkWidth)
+        pane.onSelect = { [weak self] e in
+            guard let self else { return }
+            if !self.showingTimeline { self.setShowingTimeline(true) }
+            self.timeline.show(e.start)
+        }
+        pane.onRulesChange = { [weak self] count in
+            self?.networkRuleCount = count
+            self?.refreshOverrides()
+        }
+        pane.onExpectedChange = { [weak self] in self?.refreshOverrides() }
+        pane.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
+        pane.onClose = { [weak self] in self?.setShowingNetwork(false) }
+        return pane
+    }
+
+    // MARK: Putting a pane in the window
+
+    /// Adds `view` over the stage at its place in the stack (`Layer`).
+    private func place(_ view: NSView, at layer: Layer) {
+        assert(Thread.isMainThread, "a pane is built on the main thread")
+        view.translatesAutoresizingMaskIntoConstraints = false
+        let above = layers.keys.filter { $0.rawValue > layer.rawValue }.min { $0.rawValue < $1.rawValue }.flatMap { layers[$0] }
+        if let above { paneHost.addSubview(view, positioned: .below, relativeTo: above) } else { paneHost.addSubview(view) }
+        layers[layer] = view
+    }
+
+    /// A pane of the right-hand slot, when it is first shown: placed, then mounted and laid out once where it
+    /// waits, so that it slides in as one that was always there does.
+    private func mount(_ view: NSView, as pane: RightPane, at layer: Layer, width: CGFloat) {
+        place(view, at: layer)
+        mount(view, as: pane, width: width)
+        settle()
+    }
+
+    /// Hidden, a pane waits just off the window's right edge; shown, it slides in beside the rail.
+    private func mount(_ view: NSView, as pane: RightPane, width: CGFloat) {
+        view.isHidden = true
+        let leading = view.leadingAnchor.constraint(equalTo: paneHost.trailingAnchor, constant: 20)
+        NSLayoutConstraint.activate([
+            view.topAnchor.constraint(equalTo: header.bottomAnchor, constant: Design.margin),
+            view.bottomAnchor.constraint(equalTo: paneHost.bottomAnchor, constant: -Design.margin),
+            paneWidth(pane, view, width),
+            leading,
+        ])
+        slots[pane] = (view, leading, width)
+    }
+
+    /// A full-stage sheet, when it is first opened: under the rail, which stays in reach over it.
+    private func mount(sheet: NSView, at layer: Layer) {
+        place(sheet, at: layer)
+        let host: NSView = paneHost
+        NSLayoutConstraint.activate([sheet.topAnchor.constraint(equalTo: host.topAnchor), sheet.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+                                     sheet.leadingAnchor.constraint(equalTo: host.leadingAnchor), Self.giving(sheet.trailingAnchor.constraint(equalTo: host.trailingAnchor))])
+        settle()
+    }
+
+    /// Lays out what was just added, at once and unanimated: it has its size before it is first shown, as it had
+    /// when it was laid out with the window.
+    private func settle() {
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            ctx.allowsImplicitAnimation = false
+            paneHost.layoutSubtreeIfNeeded()
+        }
+        if let needs = window.contentView?.fittingSize.height, needs > Self.paneFloor + 0.5 {
+            NSLog("Greenroom: a pane needs a window %.0f points tall, more than Workbench.paneFloor (%.0f): raise it", needs, Self.paneFloor)
+        }
     }
 
     /// Puts `pane` in the right slot (nil: empties it, when `closing` is the one there now). The pane that leaves
@@ -1988,31 +2072,27 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     private func activate(_ pane: RightPane, _ on: Bool) {
         switch pane {
-        case .device: devicePane.follow(on ? selected : nil)
+        case .device: if on { devicePane.follow(selected) } else { devicePaneIfBuilt?.follow(nil) }
         case .inspector:
+            if on, slots[.inspector] == nil { mount(inspector.view, as: .inspector, at: .inspector, width: Self.inspectorWidth) }
             inspecting = on
             inspectTimer?.invalidate()
             inspectTimer = on ? Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.refreshInspector() } : nil
             refreshGrid()
             if on { refreshInspector() }
-        case .network: networkPane.follow(on ? selected : nil)
-        case .tests: testsPane.setActive(on)
-        case .diagnostics: diagnosticsPane.follow(on ? selected : nil)
-        case .recordings: recordingsPane.setShown(on, folder: recordings)
+        case .network: if on { networkPane.follow(selected) } else { networkPaneIfBuilt?.follow(nil) }
+        case .tests: if on { testsPane.setActive(true) } else { testsPaneIfBuilt?.setActive(false) }
+        case .diagnostics: if on { diagnosticsPane.follow(selected) } else { diagnosticsPaneIfBuilt?.follow(nil) }
+        case .recordings: if on { recordingsPane.setShown(true, folder: recordings) } else { recordingsPaneIfBuilt?.setShown(false, folder: recordings) }
         case .agent:
             if on { agentPanel?.refresh(); reloadReview() } else { review.endPin() }
         }
     }
 
-    /// Each pane of the slot: its view, the constraint that slides it, its width.
+    /// Each pane of the slot that is in the window (the others were never shown): its view, the constraint that
+    /// slides it, its width.
     private var slot: [(RightPane, NSView, NSLayoutConstraint, CGFloat)] {
-        [(.device, devicePane, deviceLeading, Self.deviceWidth),
-         (.inspector, inspector.view, inspectorLeading, Self.inspectorWidth),
-         (.network, networkPane, networkLeading, Self.networkWidth),
-         (.tests, testsPane, testsLeading, Self.testsWidth),
-         (.diagnostics, diagnosticsPane, diagnosticsLeading, Self.diagnosticsWidth),
-         (.recordings, recordingsPane, recordingsLeading, Self.recordingsWidth),
-         (.agent, agentHost, agentLeading, Self.agentWidth)]
+        slots.map { ($0.key, $0.value.view, $0.value.leading, $0.value.width) }
     }
 
     func setShowingRecordings(_ on: Bool) { show(on ? .recordings : nil, closing: .recordings) }
@@ -2031,7 +2111,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     private func layoutRightSlot() {
-        guard let host = networkPane.superview else { return }
+        guard let host = paneHost else { return }
         if !host.postsFrameChangedNotifications {
             // The window (or the library) resized: the pane that is open fits the new room.
             host.postsFrameChangedNotifications = true
@@ -2055,7 +2135,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     private func fitRightSlot() {
-        guard let pane = rightPane, let host = networkPane.superview, let (_, _, leading, w) = slot.first(where: { $0.0 == pane }) else { return }
+        guard let pane = rightPane, let host = paneHost, let (_, _, leading, w) = slot.first(where: { $0.0 == pane }) else { return }
         let width = fitted(w, in: host)
         guard paneWidths[pane]?.constant != width else { return }
         paneWidths[pane]?.constant = width
@@ -2103,18 +2183,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     /// The playhead dragged to a moment, as a person would (for scripted checks).
     func debugScrub(to time: Date) { timeline.show(time); timeline.onScrub?(time) }
 
-    /// A request picked in the network pane, as a moment on the timeline (shown if it was not), and the other way round.
+    /// A moment picked on the timeline, as a request in the network pane (shown if it was not); the other way round
+    /// is wired where the network pane is built.
     private func linkPanes() {
-        networkPane.onSelect = { [weak self] e in
-            guard let self else { return }
-            if !self.showingTimeline { self.setShowingTimeline(true) }
-            self.timeline.show(e.start)
-        }
-        networkPane.onRulesChange = { [weak self] count in
-            self?.networkRuleCount = count
-            self?.refreshOverrides()
-        }
-        networkPane.onExpectedChange = { [weak self] in self?.refreshOverrides() }
         timeline.onScrub = { [weak self] t in
             guard let self else { return }
             if !self.showingNetwork { self.setShowingNetwork(true) }
@@ -2122,8 +2193,6 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             self.bottomDock.setTimelineLive(false)
         }
         timeline.onSave = { [weak self] in self?.saveRecordingAndShow(nil) }
-        networkPane.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
-        networkPane.onClose = { [weak self] in self?.setShowingNetwork(false) }
         timeline.onClose = { [weak self] in self?.setBottomDock(false) }
         logPanel.onErrorCount = { [weak self] count in
             self?.logErrorCount = count

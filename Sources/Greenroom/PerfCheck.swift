@@ -17,9 +17,12 @@ enum PerfCheck {
     /// changed. About 1% here; 3% when every read asked every session's file, and 22% with the join that looked
     /// at every group for every record.
     static let sessionsCpuBudget = 4.0
-    /// The app's footprint at any step, and the most it may ever have taken (the first window's pictures, for a
-    /// second, are most of the difference).
-    static let footprintBudgetMB = 200.0, peakBudgetMB = 350.0
+    /// The app's footprint with its window up and nothing in it (47 MB here). A pane or a sheet built with the
+    /// window again, and not when first shown, is what this one catches: all of them were 50 MB more.
+    static let windowUpBudgetMB = 80.0
+    /// The app's footprint at any step (90 MB at most here, with every pane opened once), and the most it may ever
+    /// have taken (190 MB: the first window's pictures, for a second, are most of the difference).
+    static let footprintBudgetMB = 150.0, peakBudgetMB = 300.0
     /// Seconds from opening the APK to its first picture.
     static let firstPictureBudget = 15.0
     fileprivate static var failures = 0
@@ -66,7 +69,7 @@ enum PerfCheck {
         let dir = URL(fileURLWithPath: args[i + 1]).resolvingSymlinksInPath()
         let wb = app.workbench!
         wb.window.setContentSize(NSSize(width: 1440, height: 900))
-        say(footprintMB() <= footprintBudgetMB, String(format: "window up, app footprint %.0f MB (at most %.0f)", footprintMB(), footprintBudgetMB))
+        say(footprintMB() <= windowUpBudgetMB, String(format: "window up, app footprint %.0f MB (at most %.0f)", footprintMB(), windowUpBudgetMB))
         let opened = Date()
         guard let sim = wb.open(URL(fileURLWithPath: args[i + 2]), remember: false) else {
             say(false, "the APK could not be opened")

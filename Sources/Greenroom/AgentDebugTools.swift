@@ -596,7 +596,7 @@ extension AgentTools {
 
     private func snapshots(_ args: [String: Any], _ connection: Connection) throws -> String {
         guard let wb = workbench else { throw Failure(message: "Greenroom is not ready") }
-        let review = wb.snapshotReview
+        let review = DispatchQueue.main.sync { wb.snapshotReview }   // built when first asked for, which is the main thread's to do
         let action = args["action"] as? String ?? "status"
         let timeout = Double(min(max(args["timeout_s"] as? Int ?? 200, 10), 200))
         func setup() -> String {

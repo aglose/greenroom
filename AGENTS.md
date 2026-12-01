@@ -59,6 +59,9 @@ before the app starts; the others from `AppDelegate.swift`.
 - The app is open all day beside working agents. Work that follows a timer or a file-system event must cost in
   step with what changed, not with how many sessions, transcripts or worktrees there are; measure it
   (`sample PID 20 1`, `footprint PID`, `heap PID -sortBySize`) before and after, and say what you measured.
+  `.claude/skills/perf` has the commands, the two checks that hold a number and what has been measured.
+- A pane or a sheet of the main window is built when it is first shown (`Workbench`, "Panes built when first
+  shown"), not with the window: built with it, they were half the app's memory at launch.
 - Split a file when you add a type of its own to one already past a thousand lines.
 
 ## Commits and pull requests
