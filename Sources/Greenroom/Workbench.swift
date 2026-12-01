@@ -468,7 +468,27 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         return "build \(String(key.prefix(8)))"
     }
 
-    /// Redraws every simulator's caption, top bar chip, and sidebar after a displayLabel changes.
+    /// The device's menu, Rename…: a name for this simulator, shown first in its caption, the sidebar and the top
+    /// bar. An empty one gives it back the name of what it runs.
+    func rename(_ sim: Simulator) {
+        let alert = NSAlert()
+        alert.messageText = "Rename this simulator"
+        alert.informativeText = "The name is shown before \(sim.displayLabel ?? sim.name). Leave it empty to show only that."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = sim.givenName ?? ""
+        field.placeholderString = sim.displayLabel ?? sim.name
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self, weak sim] answer in
+            guard answer == .alertFirstButtonReturn, let sim else { return }
+            sim.givenName = Simulator.cleanLabel(field.stringValue, limit: Simulator.nameLimit)
+            self?.refreshCaptions()
+        }
+    }
+
+    /// Redraws every simulator's caption, top bar chip, and sidebar after a displayLabel, a name or a status changes.
     func refreshCaptions() {
         for v in grid.views { v.updateCaption() }
         if let sim = selected { window.subtitle = sim.effectiveLabel }
@@ -521,6 +541,14 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             view.onHover = { [weak self] v, inside in
                 if let sim = v.simulator { self?.matrixHover(sim, inside: inside) }
             }
+            view.describe = { [weak self] sim in
+                guard let s = self?.sessions.session(forSimulator: sim) else { return nil }
+                return "Session \(s.title) · \((s.worktree.path as NSString).abbreviatingWithTildeInPath)"
+            }
+            view.onRename = { [weak self] v in
+                if let sim = v.simulator { self?.rename(sim) }
+            }
+            view.onStatusCleared = { [weak self] in self?.refreshCaptions() }
             view.route = { [weak self] input, v in
                 guard let self else { return }
                 if self.mirror { Engine.shared.simulators.filter { $0.state == .running }.forEach { $0.perform(input) } }
@@ -801,7 +829,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         case .suggestion(let s): return Self.identity(row) + "|" + sessions.suggestionKey(for: s)
         case .main(let m): return Self.identity(row) + "|" + sessions.mainRowKey(m)
         case .pull(let p): return Self.identity(row) + "|\(p.state)|\(p.build?.key ?? "")|\(p.simulator?.state == .running)|\(p.simulator != nil)|\(p.pull.title)|\(p.repo)"
-        case .simulator(let sim): return Self.identity(row) + "|\(sim.state)|\(sim.deviceSize)|\(sim.effectiveLabel)"
+        case .simulator(let sim): return Self.identity(row) + "|\(sim.state)|\(sim.status ?? "")|\(sim.effectiveLabel)"
         case .claudeOffer(let o): return Self.identity(row) + "|\(o.count)"
         default: return Self.identity(row)
         }
@@ -1800,6 +1828,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             if grid.canTidy {
                 add("tidy", "Tidy up the simulators", "Device", "square.grid.2x2", keywords: "arrange layout tile reset size") { [weak self] in self?.tidyUp(nil) }
             }
+            if grid.canZoom {
+                add("zoom.fit", "Zoom the simulators to fit the stage", "Device", "arrow.up.left.and.arrow.down.right", "⌘9", keywords: "canvas arrange size fill larger") { [weak self] in self?.zoomStageToFit(nil) }
+                add("zoom.out", "Zoom the simulators out", "Device", "minus.magnifyingglass", "⌘-", keywords: "canvas arrange size smaller") { [weak self] in self?.zoomStageOut(nil) }
+                add("zoom.in", "Zoom the simulators in", "Device", "plus.magnifyingglass", "⌘=", keywords: "canvas arrange size larger") { [weak self] in self?.zoomStageIn(nil) }
+            }
             setting("dark", "Dark appearance", "moon", "appearance dark", keywords: "dark mode night theme")
             setting("light", "Light appearance", "sun.max", "appearance light", keywords: "light mode day theme")
             for (d, _) in [("phone", 0), ("foldable", 0), ("pixel-10-pro-fold", 0), ("watch", 0), ("tablet", 0), ("desktop", 0), ("tv", 0)] {
@@ -2509,8 +2542,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             switch sim.state {
             case .starting: detail = "\(kind) · Starting…"; symbol = "circle.dotted"
             case .running:
-                let size = sim.deviceSize
-                detail = size.width > 0 ? "\(kind) · \(Int(size.width))×\(Int(size.height))" : "\(kind) · Running"
+                // Where an agent says it stands, when it said so; the size in pixels told no two of them apart.
+                detail = "\(kind) · \(sim.status ?? "Running")"
                 symbol = "play.circle.fill"
             case .ended(let code): detail = code == 0 ? "\(kind) · Quit" : "\(kind) · Ended (exit \(code))"; symbol = "stop.circle"
             }
@@ -3300,6 +3333,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     @objc func closeSelected(_ sender: Any?) { if let s = selected { Engine.shared.close(s) } }
     /// Side by side: tiles the devices again after they were moved or resized by hand.
     @objc func tidyUp(_ sender: Any?) { grid.tidy() }
+    // The arrangement as one (SimulatorGrid, "The arrangement as one"): a step smaller or larger, or as large as fits.
+    @objc func zoomStageOut(_ sender: Any?) { grid.zoom(by: 1 / 1.2, animated: true) }
+    @objc func zoomStageIn(_ sender: Any?) { grid.zoom(by: 1.2, animated: true) }
+    @objc func zoomStageToFit(_ sender: Any?) { grid.zoomToFit() }
 
     @objc func device(_ sender: NSMenuItem) {
         guard let d = sender.representedObject as? String else { return }

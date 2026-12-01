@@ -84,8 +84,16 @@ version of it and adds the workbench.
 - **Side by Side** (⌘\\) shows every running simulator at once, sized so a phone and a tablet get about the same
   area. Device > Open Beside As starts the same APK again as another device. Drag a device by its body to move it
   (it snaps to the stage's edges and the other devices), by the grip at its corner to resize it (its shape kept, never
-  too small to use), or close it from the button at its other corner; VoiceOver has the same as actions. Moved
-  devices keep their places, also across launches, until Tidy Up (⌥⌘\\) tiles them again.
+  too small to use, and as large as the stage from wherever it stands), or close it from the button at its other
+  corner; VoiceOver has the same as actions. Moved devices keep their places, also across launches, until Tidy Up
+  (⌥⌘\\) tiles them again. A pinch, or ⌘ and the scroll wheel, makes them all smaller or larger together, their
+  places among each other kept (⌘- and ⌘= do it in steps), and Zoom to Fit (⌘9, or a two-finger double tap) makes
+  the arrangement as large as the stage holds. A stage that gets smaller (the window, a pane opening) shrinks the
+  arrangement as one rather than pushing the devices over each other, and a device that opens takes free room.
+- Under each simulator is what it runs: the session's pull request and branch, or the APK, then the kind of device,
+  and first of all the name it was given, by an agent (`label`) or by you (right-click its body, Rename…). An agent
+  can also say where it left a simulator ("ready for review on the Pages screen"): that status is shown under the
+  caption until the agent acts on the simulator again, so with several open you see which one waits for you.
 - **Memory**: once the simulators and Greenroom together take 2 GB (or a fifth of the Mac's memory if that is less),
   the stage's top left says how much.
 - **Mirror Input** (⇧⌘M) sends each touch, key and toolbar command to every simulator, at the same place on each

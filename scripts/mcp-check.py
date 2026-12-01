@@ -181,6 +181,8 @@ cp "{built_apk}" "$GREENROOM_OUT"
         sims, _ = a.call("simulators")
         expect("simulators lists it with its session's branch and data slot",
                "(session feat-a)" in sims and f"--data-slots {slot(trees['a'])}" in sims, sims)
+        expect("... with what the person sees it as, and its worktree",
+               re.search(r' \| shown as "feat-a[^"]*" \| worktree \S*' + re.escape(os.path.basename(trees["a"])) + "$", sims, re.M) is not None, sims)
         t, err = b.call("launch")
         expect("the other worktree gets a simulator of its own", not err and "for feat-b" in t, t)
         sims, _ = b.call("simulators")
@@ -2048,8 +2050,8 @@ def rpc(method, params=None):
         sys.exit("mcp-check: the shim closed its output")
     return json.loads(line)
 
-def call(name, **args):
-    answer = rpc("tools/call", {"name": name, "arguments": args})
+def call(tool, /, **args):   # the tool's name by position alone: `label` has an argument called name
+    answer = rpc("tools/call", {"name": tool, "arguments": args})
     if "result" not in answer:
         return "no result: " + json.dumps(answer)[:300], True, []
     r = answer["result"]
@@ -2161,6 +2163,22 @@ try:
     expect("check passes on what is there", t.startswith("PASS"), t)
     t, err, _ = call("check", visible=["Not on this screen"])
     expect("check fails on what is not, and says what", t.startswith("FAIL") and "Not on this screen" in t, t)
+    # A name and a status for the person: label and simulators answer them, reading leaves the status, acting takes it away.
+    t, err, _ = call("label", name="Trips flow", status="ready for review\non the Trips screen")
+    expect("label names a simulator and says where it stands, in one line",
+           not err and t.startswith('s1 | name "Trips flow" | status "ready for review on the Trips screen"\n'), t)
+    t, err, _ = call("check", visible=["Italian vacation"])
+    sims, _, _ = call("simulators")
+    expect("simulators answers both, and reading the screen leaves the status",
+           t.startswith("PASS") and ' | name "Trips flow" | status "ready for review on the Trips screen"' in sims, sims)
+    t, err, _ = call("label", status="x" * 121)
+    expect("a status too long for its line is refused", err and "status is at most 120 characters" in t, t)
+    call("tap", text="Home", changes="none")
+    call("tap", text="Trips", changes="none")
+    t, err, _ = call("label")
+    expect("acting on the simulator takes the status away and leaves the name", not err and t == 's1 | name "Trips flow"', t)
+    t, err, _ = call("label", name="")
+    expect("an empty name clears it", not err and t == "s1 has no name and no status" and " | name " not in call("simulators")[0], t)
     # A sequence: several steps, one answer.
     t, err, _ = call("sequence", steps=[{"tool": "tap", "text": "Home"}, {"tool": "wait_for", "text": "FAB clicks", "timeout_ms": 5000},
                                         {"tool": "tap", "text": "Add"}, {"tool": "check", "visible": ["FAB clicks: 3"]}])

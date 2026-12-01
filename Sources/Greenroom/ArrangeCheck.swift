@@ -3,7 +3,8 @@ import AppKit
 extension AppDelegate {
     /// `Greenroom --arrange-check DIR APK`: three devices side by side, then arranged by hand through the views' own
     /// mouse handling: one moved by its body, one shrunk past its minimum and grown past the stage, one snapped beside
-    /// another, one closed with its button, and Tidy Up. Prints one `[greenroom] arrange:` line per step, with `FAIL`
+    /// another, one grown from the stage's bottom corner, all of them made smaller and fitted as one, kept apart on a
+    /// smaller window, named and given a status, one closed with its button, and Tidy Up. Prints one `[greenroom] arrange:` line per step, with `FAIL`
     /// where a rule does not hold, and captures the window at each stage. The memory label is shown whatever the
     /// reading (`GREENROOM_MEMORY_LABEL_MB`, which the check sets to 1 unless it is set).
     func arrangeCheckIfAsked() {
@@ -61,6 +62,17 @@ extension AppDelegate {
                 self.captureWindow(to: dir.appendingPathComponent("1-tiled.png"))
                 guard views.count == 3 else { NSApp.terminate(nil); return }
                 let (a, b, c) = (views[0], views[1], views[2])
+                // The caption says what the simulator runs and the kind of device, not its size in pixels.
+                check(views.allSatisfy { !$0.captionText.contains("×") && !$0.captionText.isEmpty } && a.captionText.hasPrefix(first.name),
+                      "captions name the simulators without a resolution: " + views.map { "\"\($0.captionText)\"" }.joined(separator: ", "))
+                let room = { grid.room }
+                /// The devices' pictures on the stage, and how much any two of them overlap.
+                func pictures() -> [CGRect] { grid.views.map { $0.convert($0.pictureFrame, to: grid) } }
+                func overlap(_ rects: [CGRect]) -> CGFloat {
+                    var most: CGFloat = 0
+                    for i in rects.indices { for j in rects.indices where j > i { let x = rects[i].intersection(rects[j]); if !x.isNull { most = max(most, x.width * x.height) } } }
+                    return most
+                }
 
                 // A click on a device's caption only chooses it; a drag from the screen's corner is a touch, not a resize.
                 drag(a, from: body(a), by: .zero)
@@ -78,7 +90,7 @@ extension AppDelegate {
                 let bAfter = b.convert(b.pictureFrame, to: grid)
                 check(abs(bAfter.minX - bPicture.minX) <= 1.5 && abs(bAfter.minY - bPicture.minY) <= 1.5 && abs(bAfter.width - bPicture.width) <= 2,
                       "the others' pictures stay put: \(r(bPicture)) -> \(r(bAfter))")
-                check(grid.bounds.contains(a.frame), "the moved device stays on the stage")
+                check(room().contains(a.frame), "the moved device stays on the stage")
 
                 // Shrink far past the minimum: it stops there, its shape kept.
                 drag(b, from: grip(b), by: CGSize(width: -3000, height: -3000))
@@ -88,13 +100,13 @@ extension AppDelegate {
                 check(abs(shape - want) < 0.02, String(format: "shape kept: %.3f against the device's %.3f", shape, want))
                 // Grow far past the stage: it stops at the stage's edge.
                 drag(b, from: grip(b), by: CGSize(width: 4000, height: 4000))
-                check(grid.bounds.insetBy(dx: -1, dy: -1).contains(b.frame), "grown to the stage's edge: \(r(b.frame)) in \(r(grid.bounds))")
+                check(room().insetBy(dx: -1, dy: -1).contains(b.frame), "grown to the stage's edge: \(r(b.frame)) in \(r(room()))")
                 drag(b, from: grip(b), by: CGSize(width: -260, height: -260))
                 self.captureWindow(to: dir.appendingPathComponent("2-arranged.png"))
 
                 // Snap: dropped a few points off the tablet's left edge, the phone lines up with it.
                 drag(c, from: body(c), by: CGSize(width: -3000, height: -3000))
-                check(c.frame.minX == 0 && c.frame.minY == 0, "pushed into the corner stops at it: \(r(c.frame))")
+                check(c.frame.minX == room().minX && c.frame.minY == room().minY, "pushed into the corner stops at it, its body near the stage's edge: \(r(c.frame))")
                 let target = CGPoint(x: c.frame.maxX + 6, y: 40)
                 drag(a, from: body(a), by: CGSize(width: target.x - a.frame.minX, height: target.y - a.frame.minY))
                 check(a.frame.minX == c.frame.maxX, "snapped beside the other device: \(Int(a.frame.minX)) against \(Int(c.frame.maxX))")
@@ -113,20 +125,86 @@ extension AppDelegate {
                 grid.layoutSubtreeIfNeeded()
                 check(b.pictureLongSide < longBefore && b.frame.minX > xBefore, "smaller and moved right by its actions: \(Int(longBefore)) -> \(Int(b.pictureLongSide)), x \(Int(xBefore)) -> \(Int(b.frame.minX))")
 
+                // From the stage's bottom right corner a device still grows: it is moved up and left as it does.
+                drag(a, from: body(a), by: CGSize(width: 3000, height: 3000))
+                check(abs(a.frame.maxX - room().maxX) <= 1 && abs(a.frame.maxY - room().maxY) <= 1, "pushed into the bottom right corner: \(r(a.frame)) in \(r(room()))")
+                let cornered = a.pictureLongSide
+                drag(a, from: grip(a), by: CGSize(width: 200, height: 200))
+                check(a.pictureLongSide > cornered + 100 && room().insetBy(dx: -1, dy: -1).contains(a.frame),
+                      "grown from the bottom right corner, moved up and left: long side \(Int(cornered)) -> \(Int(a.pictureLongSide)), \(r(a.frame))")
+                drag(a, from: grip(a), by: CGSize(width: -200, height: -200))
+
+                // The arrangement as one: smaller about the stage's middle, every picture by the same factor and its
+                // centre that much nearer the middle; then as large as the stage holds.
+                let middle = CGPoint(x: grid.bounds.midX, y: grid.bounds.midY)
+                let was = pictures()
+                let zoomed = grid.zoom(by: 0.8, about: middle)
+                grid.layoutSubtreeIfNeeded()
+                let smaller = pictures()
+                let factors = zip(was, smaller).map { $1.width / $0.width }
+                let moved = zip(was, smaller).map { hypot($1.midX - middle.x - 0.8 * ($0.midX - middle.x), $1.midY - middle.y - 0.8 * ($0.midY - middle.y)) }
+                check(zoomed && factors.allSatisfy { abs($0 - 0.8) < 0.02 } && moved.allSatisfy { $0 < 3 },
+                      "zoomed out as one: factors " + factors.map { String(format: "%.2f", $0) }.joined(separator: " ") + ", off by " + moved.map { String(format: "%.1f", $0) }.joined(separator: " "))
+                check(overlap(smaller) <= overlap(was) + 1, "... and no picture went over another (\(Int(overlap(was))) -> \(Int(overlap(smaller))) points²)")
+                for _ in 0..<30 { grid.zoom(by: 0.8, about: middle) }
+                grid.layoutSubtreeIfNeeded()
+                check(grid.views.allSatisfy { abs($0.pictureLongSide - $0.minimumLongSide) <= 2 } && !grid.zoom(by: 0.8),
+                      "zooming out stops with every device at its minimum: " + grid.views.map { "\(Int($0.pictureLongSide))" }.joined(separator: " "))
+                grid.zoomToFit()
+                grid.layoutSubtreeIfNeeded()
+                let all = grid.views.map(\.frame).reduce(CGRect.null) { $0.union($1) }
+                check(room().insetBy(dx: -1, dy: -1).contains(all) && (room().width - all.width < 3 || room().height - all.height < 3),
+                      "zoomed to fit: the arrangement \(r(all)) fills the stage \(r(room())) one way")
+                check(!grid.zoom(by: 1.2), "... and zooming in stops there")
+
+                // A smaller window makes the whole arrangement smaller rather than pushing the devices over each other,
+                // and the window as it was shows them where they were put.
+                let fitted = grid.views.map(\.frame), apart = overlap(pictures())
+                wb.window.setContentSize(NSSize(width: 1100, height: 720))
+                wb.window.contentView?.layoutSubtreeIfNeeded()
+                grid.layoutSubtreeIfNeeded()
+                let squeezed = pictures()
+                let ratios = zip(fitted, grid.views.map(\.frame)).map { $1.height / $0.height }
+                check(grid.views.allSatisfy { room().insetBy(dx: -1, dy: -1).contains($0.frame) } && overlap(squeezed) <= apart + 1 && ratios.allSatisfy { $0 < 0.95 },
+                      "a smaller window shrinks the arrangement as one, nothing over anything: " + grid.views.map { r($0.frame) }.joined(separator: " | "))
+                wb.window.setContentSize(NSSize(width: 1500, height: 1000))
+                wb.window.contentView?.layoutSubtreeIfNeeded()
+                grid.layoutSubtreeIfNeeded()
+                check(grid.views.map(\.frame) == fitted, "... and the window as it was puts them back")
+
+                // A name and a status, as an agent's label gives them: the name first in the caption, the status under it.
+                a.simulator?.givenName = "Checkout flow"
+                a.simulator?.status = "ready for review on the Pages screen"
+                wb.refreshCaptions()
+                grid.layoutSubtreeIfNeeded()
+                let pill = a.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == a.statusText }?.frame ?? .zero
+                check(a.captionText.hasPrefix("Checkout flow") && a.captionText.contains(first.name) && a.statusText == "ready for review on the Pages screen"
+                      && a.bounds.contains(pill) && pill.width > 40,
+                      "named and given a status: \"\(a.captionText)\", \"\(a.statusText)\" at \(r(pill)) in \(r(a.bounds))")
+                check(a.accessibilityLabel()?.contains("Checkout flow") == true && a.accessibilityLabel()?.contains("ready for review") == true, "VoiceOver reads both: \(a.accessibilityLabel() ?? "")")
+
                 // Kept across a relaunch: forgotten in memory, read back from what was saved.
                 let framesBefore = grid.views.map(\.frame)
                 let saved = UserDefaults.standard.dictionary(forKey: "stageArrangement")?.count ?? 0
                 grid.reloadSavedForCheck()
                 check(saved == 3 && grid.isArranged && grid.views.map(\.frame) == framesBefore, "saved (\(saved) places) and put back: " + grid.views.map { r($0.frame) }.joined(separator: " | "))
 
-                // A device opened now gets a free spot rather than the tiles.
+                // A device opened now gets a free spot rather than the tiles: on this stage, which the others fill,
+                // they are made smaller as one until there is room for it.
+                let sizesBefore = grid.views.map(\.pictureLongSide)
                 wb.openBeside(apk: apk, device: "phone")
                 after(4) {
                     grid.layoutSubtreeIfNeeded()
                     let fresh = grid.views.last!
                     let overlaps = grid.views.dropLast().filter { $0.frame.insetBy(dx: 8, dy: 8).intersects(fresh.frame) }.count
                     check(grid.views.count == 4 && grid.isArranged, "a fourth device joins the arrangement")
-                    print("[greenroom] arrange: the fourth at \(r(fresh.frame)), overlapping \(overlaps)")
+                    check(overlaps == 0 && room().insetBy(dx: -1, dy: -1).contains(fresh.frame), "... in free room, over no other: \(r(fresh.frame)), overlapping \(overlaps)")
+                    let sizesAfter = grid.views.dropLast().map(\.pictureLongSide)
+                    check(zip(sizesBefore, sizesAfter).allSatisfy { $1 < $0 - 1 }, "... the others made smaller for it where the stage was full: "
+                          + zip(sizesBefore, sizesAfter).map { "\(Int($0)) -> \(Int($1))" }.joined(separator: ", "))
+                    // The four as large as the stage holds: what the next picture shows (the window is drawn between
+                    // the steps that wait, not within one).
+                    grid.zoomToFit()
                     // The memory label.
                     after(4) {
                         check(!grid.memoryLabel.isHidden, "memory label shown: \"\(grid.memoryLabel.stringValue)\" (\(grid.memoryLabel.toolTip ?? "")) at \(r(grid.memoryLabel.frame))")
