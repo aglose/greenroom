@@ -186,7 +186,9 @@ version of it and adds the workbench.
   engine's trace viewer, as does opening a `.apkrec` file. Bundles replay with `apksim replay`.
 - **Agents** drive the same simulators over the Model Context Protocol: the screen as compact text with stable
   references, every action answered with what changed, checks and waits in one call, several steps in one
-  (`sequence`), app data saved as checkpoints to start later launches on, and named launch settings
+  (`sequence`), app data saved as checkpoints to start later launches on, and named launch settings (one of which can be a
+  repository's default launch profile, also in Settings, that every simulator of its sessions, main and pull
+  requests starts with)
   ([docs/AGENTS-INTERFACE.md](docs/AGENTS-INTERFACE.md)). The toolbar's Agent button (⌥⌘A) shows the chosen session's
   panel, or every agent's calls, and can pause them all. For Claude Code there is a plugin, with the tools, the status hooks and a skill that verifies a change with them:
   `/plugin marketplace add aglose/greenroom`, then `/plugin install greenroom@greenroom`.
