@@ -316,7 +316,7 @@ final class ReviewController {
             } else {
                 st.specSource = "Declared by the agent"
             }
-            st.dropped = (spec.dropped ?? []).map { "Taken out after it had \($0.state == .failed ? "failed" : "passed"): \u{201C}\($0.text)\u{201D}" }
+            st.dropped = (spec.dropped ?? []).map { "Taken out after it had \($0.how): \u{201C}\($0.text)\u{201D}" }
             let live = workbench.agentTools?.recording.recording(for: path).flatMap { $0.live ? $0.file.path : nil }
             st.criteria = spec.criteria.enumerated().map { i, c in
                 var detail = ""
@@ -325,7 +325,7 @@ final class ReviewController {
                 case .passed: detail = "Passed" + (c.at.map { " " + Self.ago($0) } ?? "") + (c.said.map { " · the agent's word" + ($0.isEmpty ? "" : ": " + $0) } ?? "")
                 case .failed: detail = "Failed" + (c.at.map { " " + Self.ago($0) } ?? "") + (c.note.map { " · " + $0 } ?? "")
                 }
-                if c.state != .none, build != nil, c.build != build { detail += " · on an older build" }
+                if c.state != .none, let on = c.on(build) { detail += " · " + on }
                 if c.state != .none, work.checkedByAnother(c) { detail += " · by a second agent" }
                 // A recording still being written cannot be played yet.
                 let playable = c.recording.map { $0 != live && FileManager.default.fileExists(atPath: $0) } ?? false

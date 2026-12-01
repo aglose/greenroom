@@ -14,6 +14,8 @@ struct Work: Codable, Equatable {
         var summary: String
         /// The key of the build it ran on, when the session had one.
         var build: String?
+        /// Set when it ran on a simulator that is not the session's: what that one runs (`Criterion.beside`).
+        var beside: String?
     }
 
     /// What the session is for, as its agent declared it (`spec`).
@@ -38,12 +40,26 @@ struct Work: Codable, Equatable {
             /// That agent was a second one: it ran beside an agent that built the app or declared the spec, and was
             /// not one of them. Whether it still counts is asked of `Work.checkedByAnother`.
             var other: Bool?
+            /// Set when it was checked on a simulator that is not the session's: what that one runs (its APK's file
+            /// name, never a path). `build` is then nil: an APK from anywhere is not claimed to be the session's build.
+            var beside: String?
+
+            /// What it was checked on, when that is not BUILD, the session's build now. Nil: that build (or, with
+            /// none known and nothing beside it, whatever ran).
+            func on(_ build: String?) -> String? {
+                if let beside { return "on \(beside), beside the session" }
+                return build != nil && self.build != build ? "on an older build" : nil
+            }
         }
         /// A criterion that was taken out of the spec after it had been checked, and how it stood then.
         struct Dropped: Codable, Equatable {
             var text: String
             var state: Criterion.State
             var at: Date
+            /// The criterion's own (`Criterion.beside`): put back, it still says what it was checked on.
+            var beside: String?
+            /// "failed", "passed on app-ci.apk, beside the session".
+            var how: String { (state == .failed ? "failed" : "passed") + (beside.map { " on \($0), beside the session" } ?? "") }
         }
         var title: String
         var text: String
@@ -135,8 +151,9 @@ struct Work: Codable, Equatable {
     var asked: String?
     var askedAt: Date?
 
-    /// The checks that ran on BUILD (nil: on whatever ran, for a session with no filed build).
-    func checks(on build: String?) -> [Check] { checks.filter { $0.build == build } }
+    /// The checks that ran on BUILD (nil: on whatever ran, for a session with no filed build). One on an APK beside
+    /// the session is of neither.
+    func checks(on build: String?) -> [Check] { checks.filter { $0.build == build && $0.beside == nil } }
 
     /// The comments the agent has not been given.
     var pending: [Comment] { comments.filter { $0.delivered == nil } }
@@ -228,15 +245,17 @@ final class WorkStore {
         onChange?()
     }
 
-    /// The `check` tool answered, on a simulator of this session. `criteria`: the spec's criteria it was about (their
+    /// The `check` tool answered, on a simulator of this session, or on one that is not (`beside`: what that runs,
+    /// and `build` is then nil). `criteria`: the spec's criteria it was about (their
     /// indices), ticked or marked failed with `why` and the moment in the recording.
     /// `said`: the verdict is the agent's own word, and what it said. `by`: the agent, and `other` whether it is a
     /// second one (AgentReviewTools.noteCheck).
     func noteCheck(_ worktree: String, passed: Bool, summary: String, build: String?, criteria: [Int] = [], why: String? = nil,
-                   moment: (recording: String, second: Double)? = nil, said: String? = nil, by: String? = nil, other: Bool = false) {
+                   moment: (recording: String, second: Double)? = nil, said: String? = nil, by: String? = nil, other: Bool = false,
+                   beside: String? = nil) {
         change(worktree) { w in
             let now = Self.now()
-            w.checks.append(Work.Check(at: now, passed: passed, summary: summary, build: build))
+            w.checks.append(Work.Check(at: now, passed: passed, summary: summary, build: build, beside: beside))
             if w.checks.count > Self.kept { w.checks.removeFirst(w.checks.count - Self.kept) }
             for i in criteria where w.spec?.criteria.indices.contains(i) == true {
                 w.spec?.criteria[i].state = passed ? .passed : .failed
@@ -248,6 +267,7 @@ final class WorkStore {
                 w.spec?.criteria[i].said = said
                 w.spec?.criteria[i].by = by
                 w.spec?.criteria[i].other = other ? true : nil
+                w.spec?.criteria[i].beside = beside
             }
         }
     }
@@ -267,10 +287,10 @@ final class WorkStore {
             let next = criteria.map { words -> Work.Spec.Criterion in
                 if let kept = old.first(where: { $0.text == words }) { return kept }
                 guard let back = before.last(where: { $0.text == words }) else { return Work.Spec.Criterion(text: words) }
-                return Work.Spec.Criterion(text: words, state: back.state, note: back.state == .failed ? "taken out of the spec and put back" : nil, at: back.at)
+                return Work.Spec.Criterion(text: words, state: back.state, note: back.state == .failed ? "taken out of the spec and put back" : nil, at: back.at, beside: back.beside)
             }
             var dropped = before.filter { !criteria.contains($0.text) }
-            for c in old where c.state != .none && !criteria.contains(c.text) { dropped.append(Work.Spec.Dropped(text: c.text, state: c.state, at: now)) }
+            for c in old where c.state != .none && !criteria.contains(c.text) { dropped.append(Work.Spec.Dropped(text: c.text, state: c.state, at: now, beside: c.beside)) }
             if dropped.count > Self.keptDropped { dropped.removeFirst(dropped.count - Self.keptDropped) }
             w.spec = Work.Spec(title: title, text: text, criteria: next, link: link, at: now, file: file?.relative, fileDigest: file?.digest,
                                fileState: file?.state, dropped: dropped.isEmpty ? nil : dropped)

@@ -426,7 +426,8 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
 - **`spec`** (`title`, `text`, `criteria`, `link`) says what the session is for, before the work. The person sees
   it in the session panel, beside the simulator. Calling it again replaces it: a criterion whose words did not
   change keeps its tick, so a spec can be refined mid-task. With no arguments it answers the spec as it stands,
-  each criterion `[ ]`, `[passed]` or `[FAILED]` (and "on an older build" when the build has changed since).
+  each criterion `[ ]`, `[passed]` or `[FAILED]` (and "on an older build" when the build has changed
+  since, or "on ci.apk, beside the session").
   A criterion that was checked and is then left out is not gone unseen: the person is shown it as taken out, with
   how it stood, and if its words come back it stands as it stood.
 - **`spec` with `file`** reads the spec from a Markdown file of the worktree (`specs/HS-12.md`) in place of
@@ -444,6 +445,14 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
 - **`check`** takes `criterion`: the criterion's number (1 is the first; `"2,3"` for several) or its words. A
   `PASS` ticks it and a `FAIL` marks it failed with what was wrong, at that second of the session's recording, so
   the person can play the moment. A criterion the spec does not have adds a line to the answer and fails nothing.
+  The answer's last line names the criteria left: `not checked yet: 1, 4; failed: 2`.
+  On a simulator of no session (`launch` with an `apk` that is not the session's build, say one that CI made) `check`
+  ticks the named `worktree`'s criteria, or with none named the calling session's, and the person, and the comment on
+  the pull request, are told the APK's file name and that it ran beside the session: Greenroom does not take it for
+  the session's build (unless it is the stored file of that build). Such a check does not count among the checks of
+  that build, and has no moment in a recording.
+  `link_apk`, then `launch` with no `apk`, makes an APK the session's build instead. With `worktree` named, texts seen
+  on another session's simulator tick nothing; the agent's word given there is kept with what that simulator runs.
   For what texts cannot show, `check` with `criterion`, `passed` and `note` (and no `visible` or `absent`) records
   the agent's own judgement: its answer reads `PASS | Activity | the agent's word: ...`, and the person is shown
   it as the agent's word.
@@ -482,8 +491,8 @@ delivered the same way. `spec`, `review` and `feedback` work while agents are pa
 **On the pull request.** What was checked can be said where the rest of the team reads it: the session panel's
 **Post What Was Checked** adds a comment to the session's pull request, as the person's GitHub account (`gh pr
 comment`), for the commit the session is at. It holds the spec's title and text, its file linked at that commit
-when it is committed, each criterion with how it stands (seen on screen, the agent's word, on an older build),
-which were checked by a second agent, what was taken out of the spec after it was checked, and whether the
+when it is committed, each criterion with how it stands (seen on screen, the agent's word, on an older build, on
+an APK that ran beside the session), which were checked by a second agent, what was taken out of the spec after it was checked, and whether the
 person approved that commit. It never holds what the person told the agent, a recording, a picture or a path of
 the Mac. With Settings > Agents > "Post what was checked to the pull request" on (off unless turned on), Approve
 posts it and Merge posts it first when what stands is more than was posted. The same is never posted twice. No

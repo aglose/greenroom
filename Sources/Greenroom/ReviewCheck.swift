@@ -14,7 +14,8 @@ import SwiftUI
 /// checked on real simulators by scripts/mcp-check.py --sessions. Also a spec read from a Markdown file of a third
 /// worktree through the `spec` tool itself, the file read again when it changes, a criterion taken out after it
 /// failed, one ticked by a second agent, and what was checked posted to the pull request through the stand-in `gh`:
-/// by the panel's button, and with the person's switch on by Approve and before Merge. Pictures are written to DIR
+/// by the panel's button, and with the person's switch on by Approve and before Merge; and criteria ticked on an APK
+/// beside the session, with what they were seen on. Pictures are written to DIR
 /// (review.png, review-spec-file.png).
 /// One `[greenroom] review: ok|FAIL ...` line per step, then `review check: PASS|FAIL`; exits 0 or 1.
 enum ReviewCheck {
@@ -572,6 +573,59 @@ enum ReviewCheck {
                    && comment().contains("| 2 | Nothing asks for a sign-in not even on a cold start | passed, seen on screen |"),
                    "... and merging first says what stands now, when that is more than was posted: \(order.suffix(2).map { $0.prefix(20) })")
             PullVerdict.auto = false
+
+            // An APK launched beside the session (issue 162): texts seen on it tick the named worktree's criteria, and
+            // what they were seen on is said. No engine is started: the simulators are only named.
+            func strange(_ apk: URL, _ line: String, _ args: [String: Any]) async -> String {
+                await withCheckedContinuation { cont in
+                    DispatchQueue.global().async {
+                        var c = connection(author, claims2)
+                        c.asked = true
+                        agentTools.currentSim = Simulator(apk: apk, log: base.appendingPathComponent("none.log"))
+                        defer { agentTools.currentSim = nil }
+                        cont.resume(returning: agentTools.noteCheck(line, args, c) ?? "")
+                    }
+                }
+            }
+            let ciAPK = base.appendingPathComponent("app-ci.apk")
+            try? Data("not an apk, for a check".utf8).write(to: ciAPK)
+            store.setSpec(claimsPath, title: "Beside", text: "", criteria: ["One", "Two", "Three", "Four"], link: nil)
+            said = await strange(ciAPK, "PASS | ClaimActivity", ["criterion": "2", "visible": ["Two"]])
+            expect(said.contains("criterion 2 passed: Two") && said.contains("on app-ci.apk, beside the session") && said.hasSuffix("not checked yet: 1, 3, 4"),
+                   "texts seen on an APK beside the session tick, say what on, and the criteria left are named: \(said)")
+            said = await strange(ciAPK, "FAIL | ClaimActivity | not on screen: \"Three\"", ["criterion": "3", "visible": ["Three"]])
+            expect(said.contains("criterion 3 FAILED: Three") && said.hasSuffix("not checked yet: 1, 4; failed: 3"), "... and a fail marks it failed: \(said)")
+            said = await strange(ciAPK, "PASS | ClaimActivity | the agent's word: blue", ["criterion": "1", "passed": true, "note": "blue"])
+            func standing(_ i: Int) -> Work.Spec.Criterion? { store.work(claimsPath).spec?.criteria[i] }
+            expect(said.contains("criterion 1 passed: One") && said.contains("on app-ci.apk, beside the session") && standing(0)?.said == "blue" && standing(0)?.beside == "app-ci.apk" && standing(0)?.build == nil,
+                   "the agent's word there is kept the same way: \(said)")
+            expect(standing(1)?.beside == "app-ci.apk" && standing(1)?.build == nil && standing(1)?.recording == nil && store.work(claimsPath).checks(on: nil).allSatisfy { $0.beside == nil },
+                   "it claims no build and no recording, and is not counted among the session's checks")
+            choose(claims2)
+            wb.reloadReview()
+            expect(state()?.criteria[1].detail == "Passed just now · on app-ci.apk, beside the session" && state()?.criteria[0].detail == "Passed just now · the agent's word: blue · on app-ci.apk, beside the session",
+                   "the panel says so: \(state()?.criteria.map(\.detail) ?? [])")
+            func verdict(_ build: String?) -> String { PullVerdict.markdown(store.work(claimsPath), head: claims2.head, build: build, repository: nil) }
+            expect(verdict(nil).contains("| 2 | Two | passed, seen on screen (on app-ci.apk, beside the session) |") && verdict("key-now").contains("(on app-ci.apk, beside the session)")
+                   && verdict(nil).contains("- Criteria 1, 2 and 3 were checked on an APK that ran beside the session") && !verdict(nil).contains(base.path),
+                   "... and the comment on the pull request, with the file's name and no path")
+            store.setSpec(claimsPath, title: "Beside", text: "", criteria: ["One"], link: nil)
+            expect(verdict(nil).contains("after it had passed on app-ci.apk, beside the session: \u{201C}Two\u{201D}"), "one that is taken out is said to have been checked there")
+            store.setSpec(claimsPath, title: "Beside", text: "", criteria: ["One", "Two", "Three", "Four"], link: nil)
+            expect(standing(1)?.state == .passed && standing(1)?.beside == "app-ci.apk", "taken out and put back, it still says so")
+            let signed = PullVerdict.signature(store.work(claimsPath), head: claims2.head)
+            store.noteCheck(claimsPath, passed: true, summary: "PASS | ClaimActivity", build: nil, criteria: [1])
+            expect(standing(1)?.beside == nil && signed != PullVerdict.signature(store.work(claimsPath), head: claims2.head), "checked on the session's own since, it no longer does, and the comment is another")
+            // A stored build is known by its folder: the session's own is its own wherever it ran.
+            let storedAPK = sessions.store.folder(of: "0123456789abcdef").appendingPathComponent("app.apk")
+            try? fm.createDirectory(at: storedAPK.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data("not an apk, for a check".utf8).write(to: storedAPK)
+            said = await strange(storedAPK, "PASS | ClaimActivity", ["criterion": "4", "visible": ["Four"]])
+            expect(said.contains("on build 01234567, beside the session") && standing(3)?.build == nil && standing(3)?.on("key-now") == "on build 01234567, beside the session",
+                   "a stored build that is not the session's is said to be that build: \(said)")
+            sessions.adopt(Build(key: "0123456789abcdef", apk: storedAPK, source: .local, sha: claims2.head, ref: nil, dirty: false, date: clock), forWorktree: claimsPath)
+            said = await strange(storedAPK, "PASS | ClaimActivity", ["criterion": "4", "visible": ["Four"]])
+            expect(!said.contains("beside") && standing(3)?.beside == nil && standing(3)?.build == "0123456789abcdef", "... and the session's build is that: \(said)")
             expect(!AgentTools.tools.contains { $0.name.contains("post") || $0.name.contains("comment") } && AgentTools.reviewTools.first { $0.name == "spec" }?.description.contains("file") == true,
                    "no tool of the agent interface posts to a pull request; spec says it reads a file")
 

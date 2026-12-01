@@ -352,6 +352,19 @@ def worktree_argument(repo, trees, root, key_of, built_apk, state_dir, apk, othe
         expect("... a check on another session's simulator does not, and says so", "is feat-b's, not feat-deep's, so nothing was ticked" in t, t)
     else:
         expect("feat-b's simulator still runs", False, sims)
+    # An APK launched beside the session (issue 162): texts tick as the agent's word does, and it is said what they were seen on.
+    ci = root + "/ci.apk"
+    shutil.copy(apk, ci)
+    t, err = shim.call("launch", apk=ci, worktree=deep)
+    sim_ci = (re.match(r"(s\d+)", t) or [None, "s0"])[1]
+    expect("an APK from elsewhere runs beside the session", not err and "launched ci.apk" in t and "for feat-deep" not in t, t)
+    t, err = shim.call("check", sim=sim_ci, visible=["FAB clicks"], criterion="1", worktree=deep)
+    expect("check with worktree on it ticks, and says what on", t.startswith("PASS") and "criterion 1 passed" in t and "on ci.apk, beside the session" in t, t)
+    t, _ = shim.call("spec", worktree=deep)
+    expect("... as does spec", "1. [passed on ci.apk, beside the session] It counts" in t, t)
+    t, err = shim.call("check", sim=sim_ci, criterion="1", passed=True, note="it looks right", worktree=deep)
+    expect("... the agent's word there says it too", "criterion 1 passed" in t and "on ci.apk, beside the session" in t, t)
+    shim.call("close", sim=sim_ci)
     t, err = shim.call("check", visible=["FAB clicks"], criterion="1", worktree=deep)
     expect("check with worktree and no sim looks at that worktree's simulator, of the several that run", t.startswith("PASS") and "criterion 1 passed" in t, t)
     t, err = shim.call("sequence", worktree=deep, steps=[{"tool": "check", "visible": ["FAB clicks"], "criterion": "1"}])
@@ -773,9 +786,9 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
            not err and t.startswith("the person now sees: Count the taps") and "1. [ ] The counter shows the taps" in t and "3. [ ] The header is green" in t and "tick each with check" in t, t)
     expect("session says the spec", session_line("spec: ") == 'spec: "Count the taps", 0 of 3 criteria passed', a.call("session")[0])
     t, err = a.call("check", sim=sim, visible=["FAB clicks"], criterion="1")
-    expect("check with a criterion ticks it", not err and t.startswith("PASS") and "criterion 1 passed: The counter shows the taps" in t and "2 not checked yet" in t, t)
+    expect("check with a criterion ticks it", not err and t.startswith("PASS") and "criterion 1 passed: The counter shows the taps" in t and "not checked yet: 2, 3" in t, t)
     t, err = a.call("check", sim=sim, absent=["FAB clicks"], criterion="No sign-in is asked for")
-    expect("... named by its words, a failed check marks it failed", t.startswith("FAIL") and "criterion 2 FAILED: No sign-in is asked for" in t and "1 not checked yet, 1 failed" in t, t)
+    expect("... named by its words, a failed check marks it failed", t.startswith("FAIL") and "criterion 2 FAILED: No sign-in is asked for" in t and "not checked yet: 3; failed: 2" in t, t)
     t, err = a.call("spec")
     expect("spec answers how each stands, the failed one with why", "1. [passed] The counter" in t and "2. [FAILED] No sign-in is asked for (on screen but should not be" in t, t)
     t, err = a.call("check", sim=sim, absent=["Sign in to continue"], criterion="2")
