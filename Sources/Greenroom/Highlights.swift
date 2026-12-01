@@ -1,0 +1,380 @@
+import AppKit
+
+/// One thing an agent points out on a simulator's screen for the person at the Mac: a node, an area, or only a
+/// gesture, with a note beside it. Positions are device pixels, as everywhere the agent tools speak of the screen.
+struct Highlight: Equatable {
+    /// What the person is shown to do there. A swipe is named by the way the finger goes, as the `swipe` tool's
+    /// direction is: up shows later content.
+    enum Gesture: String, CaseIterable {
+        case tap, longPress = "long_press"
+        case swipeUp = "swipe_up", swipeDown = "swipe_down", swipeLeft = "swipe_left", swipeRight = "swipe_right"
+
+        /// The finger's way with y downwards, or nil for a touch that stays where it is.
+        var direction: CGVector? {
+            switch self {
+            case .tap, .longPress: return nil
+            case .swipeUp: return CGVector(dx: 0, dy: -1)
+            case .swipeDown: return CGVector(dx: 0, dy: 1)
+            case .swipeLeft: return CGVector(dx: -1, dy: 0)
+            case .swipeRight: return CGVector(dx: 1, dy: 0)
+            }
+        }
+
+        var words: String {
+            switch self {
+            case .tap: return "tap"
+            case .longPress: return "touch and hold"
+            default: return rawValue.replacingOccurrences(of: "_", with: " ")
+            }
+        }
+    }
+
+    enum Target: Equatable {
+        /// A node, found again on every screen by its label; one without a label by its resource id, and one with
+        /// neither only where it was. `loose` until it is first found: a step written before its screen is there
+        /// names a node by a part of its text, as `tap` does, and keeps to the node that text first found.
+        case node(label: String, id: String, bounds: CGRect, loose: Bool)
+        case area(CGRect)
+        /// Nothing on the screen: a gesture at its centre, or a note alone.
+        case none
+    }
+
+    var target: Target
+    var note = ""
+    var gesture: Gesture?
+    /// Where it is on the screen now; nil while its node is not there (scrolled away, another screen).
+    var frame: CGRect?
+    /// The box a touch on it lands in (the row a label was folded into): where the person's tap counts as done.
+    var touch: CGRect?
+
+    var isNode: Bool { if case .node = target { return true }; return false }
+
+    /// What the agent is told it pointed at: `"Save"`, `120,300 200x80`, `the screen`.
+    var name: String {
+        switch target {
+        case .node(let label, let id, let b, _):
+            if !label.isEmpty { return ScreenNode.quote(label) }
+            if !id.isEmpty { return id }
+            return "the node at \(Int(b.minX)),\(Int(b.minY))"
+        case .area(let r): return "\(Int(r.minX)),\(Int(r.minY)) \(Int(r.width))x\(Int(r.height))"
+        case .none: return "the screen"
+        }
+    }
+}
+
+/// What an agent is pointing out on one simulator (main thread only): the marks of a screen, or a path of steps
+/// shown one at a time and walked by the person. It follows the screen while it shows: a mark stays on its node as
+/// the person scrolls, goes when the node does and comes back with it.
+///
+/// What following costs: a timer of 8 a second that reads one counter, only while something is highlighted, and
+/// one `nodes` question to the engine for a tick in which the picture changed. A screen that keeps changing with no
+/// mark moving (a spinner) is asked once a second.
+final class Highlights {
+    /// Posted (main thread) when what is to be drawn changed; the object is the simulator.
+    static let changed = Notification.Name("GreenroomHighlightsChanged")
+
+    enum End: Equatable {
+        case finished            // the person walked the path to its end
+        case dismissed           // the person closed it
+        case expired, cleared, replaced
+    }
+
+    private(set) var steps: [[Highlight]] = []
+    /// Steps the person walks, one shown at a time; false for the marks of one screen, all shown together.
+    private(set) var isPath = false
+    private(set) var index = 0
+    /// Counts up whenever other marks are to be drawn (shown, a step on, ended): the drawing is made anew then, and
+    /// only moved otherwise.
+    private(set) var generation = 0
+    /// Whether the marks shown were looked for on the screen as it is now. Right after a step is done they were
+    /// not yet (the app is still on its way to the next screen), and nothing is drawn until they were.
+    private(set) var ready = false
+    private(set) var dims = true
+    /// When it goes by itself, by `clock`; nil for one that stays until it is cleared or closed.
+    private(set) var until: CFTimeInterval?
+    /// How the last one ended and how far the person was then, for the agent's question.
+    private(set) var last: (end: End, step: Int, of: Int, path: Bool)?
+    /// Told how it ended (the agent of the session hears of a path walked or closed).
+    var onEnd: ((End, _ step: Int, _ of: Int) -> Void)?
+
+    var isShowing: Bool { !steps.isEmpty }
+    /// The marks to draw now.
+    var marks: [Highlight] { isShowing && ready ? steps[index] : [] }
+    /// Whether the note of the step shown has a way on: a path's step, done by hand.
+    var stepsOn: Bool { isPath && isShowing }
+    var isLast: Bool { index + 1 >= steps.count }
+
+    // What it reads the screen through: a simulator's, or a check's made-up one.
+    var framesShown: () -> Int = { 0 }
+    var askNodes: (@escaping ([ScreenNode]) -> Void) -> Void = { _ in }
+    var alive: () -> Bool = { true }
+    /// The time everything here goes by (a check moves it).
+    var clock: () -> CFTimeInterval = { CACurrentMediaTime() }
+    weak var owner: AnyObject?
+
+    private var timer: Timer?
+    private var seenFrames = -1
+    private var asking = false
+    private var lastAsked: CFTimeInterval = 0
+    /// Not looked at before this: a tap that ends a step starts the app's change of screen, and its nodes are neither
+    /// screen's for a moment.
+    private var quietUntil: CFTimeInterval = 0
+    /// Answers in a row that moved nothing: after a dozen the screen is asked once a second, until something moves
+    /// or the person touches it.
+    private var still = 0
+    private var down: CGPoint?
+    private var swiped = false
+
+    init() {}
+
+    deinit {
+        // A timer is taken off its run loop on the thread that put it there.
+        guard let t = timer else { return }
+        if Thread.isMainThread { t.invalidate() } else { DispatchQueue.main.async { t.invalidate() } }
+    }
+
+    /// The highlights of a simulator: they read its screen and end with it.
+    convenience init(_ sim: Simulator) {
+        self.init()
+        owner = sim
+        framesShown = { [weak sim] in sim?.framesShown ?? 0 }
+        alive = { [weak sim] in sim?.isAlive ?? false }
+        askNodes = { [weak sim] answer in
+            guard let sim else { return }
+            sim.send("nodes") { raw in
+                // The answer is read off the main thread: a screen of a few hundred nodes is a few milliseconds of
+                // regular expressions, eight times a second while the person scrolls.
+                Highlights.reading.async {
+                    let nodes = ScreenNode.parse(raw)
+                    DispatchQueue.main.async { answer(nodes) }
+                }
+            }
+        }
+    }
+
+    private static let reading = DispatchQueue(label: "greenroom.highlights", qos: .userInitiated)
+
+    // MARK: Showing and ending
+
+    /// Shows these marks instead of whatever was shown. `nodes` is the screen as it is now.
+    func show(_ steps: [[Highlight]], path: Bool, seconds: TimeInterval?, dims: Bool = true, nodes: [ScreenNode]) {
+        if isShowing { end(.replaced) }
+        guard !steps.isEmpty, steps.allSatisfy({ !$0.isEmpty }) else { return }
+        self.steps = steps
+        isPath = path
+        self.dims = dims
+        index = 0
+        generation += 1
+        ready = false
+        until = seconds.map { clock() + $0 }
+        last = nil
+        still = 0
+        swiped = false
+        down = nil
+        quietUntil = 0
+        seenFrames = framesShown()
+        resolve(nodes)
+        guard isShowing, timer == nil else { return }
+        let t = Timer(timeInterval: 0.125, repeats: true) { [weak self] _ in self?.tick() }
+        t.tolerance = 0.03
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    func clear() { if isShowing { end(.cleared) } }
+
+    /// The person closed it.
+    func dismiss() { if isShowing { end(.dismissed) } }
+
+    /// The person pressed the note's button of the step shown: on to the next, whatever its gesture was.
+    func next() {
+        guard stepsOn else { return }
+        advance(quiet: 0)
+    }
+
+    private func end(_ how: End) {
+        let step = index + 1, of = steps.count
+        last = (how, how == .finished ? of : step, of, isPath)
+        steps = []
+        index = 0
+        ready = false
+        until = nil
+        generation += 1
+        timer?.invalidate()
+        timer = nil
+        post()
+        onEnd?(how, how == .finished ? of : step, of)
+    }
+
+    private func advance(quiet: CFTimeInterval) {
+        guard isShowing else { return }
+        if isLast { end(.finished); return }
+        index += 1
+        generation += 1
+        ready = false
+        swiped = false
+        down = nil
+        still = 0
+        quietUntil = clock() + quiet
+        post()
+    }
+
+    private func post() { NotificationCenter.default.post(name: Self.changed, object: owner) }
+
+    // MARK: Following the screen
+
+    func tick() {
+        guard isShowing else { return }
+        guard alive() else { end(.cleared); return }
+        let now = clock()
+        if let until, now >= until { end(.expired); return }
+        guard !asking, now >= quietUntil else { return }
+        let frames = framesShown()
+        guard frames != seenFrames || !ready else { return }
+        if still >= 12, ready, now - lastAsked < 1 { return }
+        seenFrames = frames
+        asking = true
+        lastAsked = now
+        askNodes { [weak self] nodes in
+            guard let self else { return }
+            self.asking = false
+            // A step done while the question was out: its answer is of the screen before the tap.
+            if self.clock() < self.quietUntil { self.seenFrames = -1; return }
+            self.resolve(nodes)
+        }
+    }
+
+    /// Finds the marks shown on the screen as it is now, and on a path, sees whether the person is already further.
+    func resolve(_ nodes: [ScreenNode]) {
+        guard isShowing else { return }
+        if isPath {
+            // At most the whole path in one look: each step on asks the same of the next.
+            var hops = steps.count
+            while hops > 0, stepIsDone(on: nodes) {
+                hops -= 1
+                if isLast { end(.finished); return }
+                index += 1
+                generation += 1
+                ready = false
+                swiped = false
+                down = nil
+            }
+        }
+        var moved = !ready
+        for i in steps[index].indices {
+            var mark = steps[index][i]
+            let found = Self.place(mark, in: nodes)
+            if found?.frame != mark.frame { moved = true }
+            mark.frame = found?.frame
+            mark.touch = found?.touch
+            if let label = found?.label, case .node(_, let id, let b, true) = mark.target { mark.target = .node(label: label, id: id, bounds: b, loose: false) }
+            steps[index][i] = mark
+        }
+        ready = true
+        still = moved ? 0 : still + 1
+        if moved { post() }
+    }
+
+    /// Whether the step shown is behind the person on this screen: what the next step points at is there and this
+    /// step's own node is not (they got there another way), or its swipe was made and brought the next into view.
+    private func stepIsDone(on nodes: [ScreenNode]) -> Bool {
+        guard let mark = steps[index].first else { return false }
+        let next = isLast ? nil : steps[index + 1].first
+        let nextThere = next.map { $0.isNode && Self.place($0, in: nodes) != nil } ?? false
+        if mark.gesture?.direction != nil {
+            // A swipe leads to what the next step shows. With nothing to find there (the last step, or one that
+            // points at no node) the person's swipe is all there is to see.
+            if nextThere { return true }
+            return swiped && !(next?.isNode ?? false)
+        }
+        return mark.isNode && nextThere && Self.place(mark, in: nodes) == nil
+    }
+
+    /// What the person did on the simulator, as it is sent (`Simulator.perform`).
+    func person(_ input: SimulatorInput, device: CGSize) {
+        guard isShowing else { return }
+        still = 0
+        guard isPath, ready, let mark = steps[index].first, device.width > 0 else { return }
+        func px(_ f: CGPoint) -> CGPoint { CGPoint(x: f.x * device.width, y: f.y * device.height) }
+        switch input {
+        case .touch("down", let f): down = px(f)
+        case .touch("up", let f):
+            guard let from = down else { return }
+            down = nil
+            let to = px(f), dx = to.x - from.x, dy = to.y - from.y
+            if let way = mark.gesture?.direction {
+                // A drag the gesture's way for a twelfth of the screen is the swipe; whether it is enough is seen on
+                // the screen it leaves (stepIsDone).
+                if dx * way.dx + dy * way.dy >= min(device.width, device.height) / 12 { swiped = true; seenFrames = -1 }
+            } else if mark.gesture != nil, let box = mark.touch ?? mark.frame,
+                      box.insetBy(dx: -12, dy: -12).contains(from), hypot(dx, dy) < min(device.width, device.height) / 12 {
+                advance(quiet: 0.45)
+            }
+        case .wheel:
+            // The scroll wheel is a swipe along its axis; which way it turns the content is the app's to say.
+            if mark.gesture?.direction != nil { swiped = true; seenFrames = -1 }
+        default: break
+        }
+    }
+
+    // MARK: Finding a mark on a screen
+
+    /// Where a mark is among these nodes: its frame, the box a tap on it lands in, and the label it was found by.
+    static func place(_ mark: Highlight, in nodes: [ScreenNode]) -> (frame: CGRect, touch: CGRect, label: String)? {
+        switch mark.target {
+        case .none: return nil
+        case .area(let r): return (r, r, "")
+        case .node(let label, let id, let bounds, let loose):
+            func own(_ n: ScreenNode) -> CGRect { CGRect(x: n.left, y: n.top, width: n.right - n.left, height: n.bottom - n.top) }
+            var found: [ScreenNode]
+            if !label.isEmpty {
+                found = nodes.filter { $0.label == label }
+                if found.isEmpty, loose { found = nodes.filter { $0.label.localizedCaseInsensitiveContains(label) } }
+            } else if !id.isEmpty {
+                found = nodes.filter { $0.resourceId == id && $0.label.isEmpty }
+            } else {
+                found = nodes.filter { own($0) == bounds }
+            }
+            found = found.filter { $0.right > $0.left && $0.bottom > $0.top }
+            guard !found.isEmpty else { return nil }
+            // Several of one label (the rows of a list): the one nearest to where the mark was, so it stays on its
+            // own row while the list scrolls; before it was anywhere, the one that takes a tap.
+            let anchor = mark.frame ?? (bounds.isEmpty ? nil : bounds)
+            let pick: ScreenNode
+            if let anchor {
+                func far(_ n: ScreenNode) -> CGFloat { let r = own(n); return hypot(r.midX - anchor.midX, r.midY - anchor.midY) }
+                pick = found.min { far($0) < far($1) }!
+            } else {
+                pick = found.first { $0.click || $0.field } ?? found[0]
+            }
+            return (own(pick), pick.frame, pick.label)
+        }
+    }
+
+    // MARK: What the agent is told
+
+    /// A line for the agent's question of how far the person is.
+    var status: String {
+        if isShowing {
+            let left = until.map { " (\(max(1, Int(($0 - clock()).rounded()))) s left)" } ?? " (until it is cleared or the person closes it)"
+            if isPath {
+                let mark = steps[index].first
+                let what = mark.map { $0.note.isEmpty ? $0.name : ScreenNode.quote($0.note) } ?? ""
+                let there = (mark?.isNode ?? false) && ready && mark?.frame == nil ? ", not on screen now" : ""
+                return "step \(index + 1) of \(steps.count) is showing (\(what)\(there)); the person did \(index)" + left
+            }
+            let names = steps[index].map(\.name).joined(separator: ", ")
+            let gone = steps[index].filter { $0.isNode && $0.frame == nil }.count
+            let away = !ready || gone == 0 ? "" : steps[index].count == 1 ? " (not on screen now)" : " (\(gone) of them not on screen now)"
+            return "highlighting \(names)" + away + left
+        }
+        guard let last else { return "nothing is highlighted" }
+        switch last.end {
+        case .finished: return "the person walked all \(last.of) steps: nothing is highlighted now"
+        case .dismissed: return last.path ? "the person closed it at step \(last.step) of \(last.of): nothing is highlighted now"
+                                          : "the person closed it: nothing is highlighted now"
+        case .expired: return "its time was over: nothing is highlighted now"
+        case .cleared, .replaced: return "nothing is highlighted"
+        }
+    }
+}

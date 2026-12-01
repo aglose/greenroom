@@ -1,0 +1,407 @@
+import AppKit
+
+/// `Greenroom --highlight-check`: what an agent points out on a screen (Highlights), from made-up screens and a
+/// made-up person: a mark finds its node again and follows it, a path goes on when its step is done, and following
+/// asks the engine only when the picture changed. Then where the outline and the note are put. No window, no engine.
+///
+/// `Greenroom --highlight-check DIR` goes on to draw every kind of mark over a made-up phone in a window of its own
+/// and saves the pictures to DIR, for a person to look at.
+enum HighlightCheck {
+    static func run(dir: URL?) -> Never {
+        var ok = true
+        func expect(_ good: Bool, _ what: String) {
+            if !good { ok = false }
+            print("[greenroom] highlight: \(good ? "ok  " : "FAIL") \(what)")
+        }
+        logic(expect)
+        geometry(expect)
+        print(ok ? "[greenroom] highlight: all ok" : "[greenroom] highlight: FAILED")
+        guard ok, let dir else { exit(ok ? 0 : 1) }
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let looks = Looks(dir: dir)
+        DispatchQueue.main.async { looks.start() }
+        app.run()
+        exit(1)
+    }
+
+    // MARK: Made-up screens
+
+    static let device = CGSize(width: 1080, height: 2340)
+
+    static func node(_ label: String, _ x: Int, _ y: Int, _ w: Int, _ h: Int, click: Bool = false, id: String = "") -> ScreenNode {
+        var n = ScreenNode()
+        (n.left, n.top, n.right, n.bottom) = (x, y, x + w, y + h)
+        n.text = label
+        n.click = click
+        n.resourceId = id
+        return n
+    }
+
+    /// A list of trips under a title, with a tab bar; `scrolled` pixels up.
+    static func trips(scrolled: Int = 0) -> [ScreenNode] {
+        var nodes = [node("Trips", 60, 150, 300, 90)]
+        for (i, name) in ["Lisbon", "Oslo", "Kyoto", "Lima", "Hobart", "Tromsø", "Nairobi"].enumerated() {
+            let y = 330 + i * 250 - scrolled
+            if y > 240, y < 2000 { nodes.append(node(name, 60, y, 960, 200, click: true)) }
+        }
+        nodes.append(node("Trips", 120, 2180, 200, 100, click: true))
+        nodes.append(node("Settings", 760, 2180, 200, 100, click: true))
+        nodes.append(node("", 880, 1900, 140, 140, click: true, id: "app:id/add"))
+        return nodes
+    }
+
+    static func settings(scrolled: Int = 0) -> [ScreenNode] {
+        var nodes = [node("Settings", 60, 150, 400, 90)]
+        for (i, name) in ["Account", "Notifications", "Appearance", "Units", "Privacy", "Storage", "Help", "About", "Version 2.4"].enumerated() {
+            let y = 330 + i * 250 - scrolled
+            if y > 240, y < 2000 { nodes.append(node(name, 60, y, 960, 200, click: true)) }
+        }
+        nodes.append(node("Trips", 120, 2180, 200, 100, click: true))
+        nodes.append(node("Settings", 760, 2180, 200, 100, click: true))
+        return nodes
+    }
+
+    /// A model that reads a screen the check changes, by a clock the check moves.
+    final class World {
+        let model = Highlights()
+        var nodes: [ScreenNode] = HighlightCheck.trips()
+        var frames = 0
+        var asked = 0
+        var now: CFTimeInterval = 100
+        var ends: [Highlights.End] = []
+
+        init() {
+            model.framesShown = { [unowned self] in self.frames }
+            model.clock = { [unowned self] in self.now }
+            model.askNodes = { [unowned self] answer in self.asked += 1; answer(self.nodes) }
+            model.onEnd = { [unowned self] end, _, _ in self.ends.append(end) }
+        }
+
+        /// The app drew something: the next tick looks.
+        func screen(_ nodes: [ScreenNode]) { self.nodes = nodes; frames += 1 }
+        func pass(_ seconds: CFTimeInterval, ticks: Int = 1) { for _ in 0..<ticks { now += seconds / Double(ticks); model.tick() } }
+        func touch(_ kind: String, _ x: CGFloat, _ y: CGFloat) {
+            model.person(.touch(kind, CGPoint(x: x / HighlightCheck.device.width, y: y / HighlightCheck.device.height)), device: HighlightCheck.device)
+        }
+        func tap(_ x: CGFloat, _ y: CGFloat) { touch("down", x, y); touch("up", x, y) }
+        func drag(_ x: CGFloat, _ y: CGFloat, to x2: CGFloat, _ y2: CGFloat) { touch("down", x, y); touch("move", x2, y2); touch("up", x2, y2) }
+    }
+
+    static func named(_ label: String, loose: Bool = false, note: String = "", gesture: Highlight.Gesture? = nil) -> Highlight {
+        Highlight(target: .node(label: label, id: "", bounds: .zero, loose: loose), note: note, gesture: gesture)
+    }
+
+    // MARK: The model
+
+    private static func logic(_ expect: (Bool, String) -> Void) {
+        // Finding a mark among nodes.
+        let list = trips()
+        let oslo = Highlights.place(named("Oslo"), in: list)
+        expect(oslo?.frame == CGRect(x: 60, y: 580, width: 960, height: 200), "a node is found by its label: \(String(describing: oslo?.frame))")
+        expect(Highlights.place(named("osl"), in: list) == nil, "a part of a label finds nothing once the node is known")
+        expect(Highlights.place(named("osl", loose: true), in: list)?.label == "Oslo", "a part of a label finds a node not yet seen, as tap does")
+        expect(Highlights.place(named("Trips"), in: list)?.frame.minY == 2180, "of two nodes of one label the one that takes a tap is taken first")
+        var title = named("Trips")
+        title.frame = CGRect(x: 60, y: 150, width: 300, height: 90)
+        expect(Highlights.place(title, in: list)?.frame.minY == 150, "... and afterwards the one nearest to where the mark was")
+        let add = Highlight(target: .node(label: "", id: "app:id/add", bounds: .zero, loose: false))
+        expect(Highlights.place(add, in: list)?.frame == CGRect(x: 880, y: 1900, width: 140, height: 140), "a node without a label is found by its resource id")
+        let bare = Highlight(target: .node(label: "", id: "", bounds: CGRect(x: 880, y: 1900, width: 140, height: 140), loose: false))
+        expect(Highlights.place(bare, in: list) != nil && Highlights.place(bare, in: trips(scrolled: 0).dropLast()) == nil, "one with neither only where it was")
+        let area = Highlight(target: .area(CGRect(x: 10, y: 20, width: 30, height: 40)))
+        expect(Highlights.place(area, in: [])?.frame == CGRect(x: 10, y: 20, width: 30, height: 40), "an area is where it was given")
+        expect(Highlights.place(Highlight(target: .none, gesture: .swipeUp), in: list) == nil, "a gesture alone is nowhere on the screen")
+
+        // Marks of one screen: they follow their nodes, go with them and come back.
+        var w = World()
+        var posts = 0
+        let seen = NotificationCenter.default.addObserver(forName: Highlights.changed, object: nil, queue: nil) { _ in posts += 1 }
+        defer { NotificationCenter.default.removeObserver(seen) }
+        w.model.show([[named("Kyoto", note: "The new trip"), named("Settings")]], path: false, seconds: 8, nodes: w.nodes)
+        expect(w.model.marks.count == 2 && w.model.marks[0].frame?.minY == 830, "two marks are shown where their nodes are")
+        w.pass(1, ticks: 8)
+        expect(w.asked == 0, "a still screen is not asked for its nodes: \(w.asked)")
+        w.screen(trips(scrolled: 300))
+        w.pass(0.125)
+        expect(w.asked == 1 && w.model.marks[0].frame?.minY == 530, "the person scrolls and the mark is on its node again within a tick")
+        w.screen(trips(scrolled: 900))
+        w.pass(0.125)
+        expect(w.model.marks[0].frame == nil && w.model.marks[1].frame != nil && w.model.isShowing, "a node scrolled away takes its mark with it; the other stays")
+        w.screen(trips(scrolled: 300))
+        w.pass(0.125)
+        expect(w.model.marks[0].frame?.minY == 530, "... and brings it back")
+        expect(w.model.status.hasPrefix("highlighting \"Kyoto\", \"Settings\""), "the agent is told what shows: \(w.model.status)")
+        // A screen that keeps drawing with nothing of ours moving (a spinner) is asked once a second.
+        let before = w.asked
+        for _ in 0..<80 { w.frames += 1; w.pass(0.125) }
+        w.now -= 4   // the ten seconds above are not this highlight's life
+        expect(w.asked - before <= 12 + 10 && w.asked - before >= 12, "a screen that keeps drawing is asked a dozen times, then once a second: \(w.asked - before) in 10 s")
+        w.pass(9)
+        expect(!w.model.isShowing && w.ends == [.expired] && w.model.status.contains("its time was over"), "it goes when its seconds are over")
+        let after = w.asked
+        w.frames += 5
+        w.pass(1, ticks: 8)
+        expect(w.asked == after, "nothing is asked once nothing is highlighted")
+        expect(posts > 0, "what is to be drawn is announced")
+
+        // Replacing, clearing, closing.
+        w = World()
+        w.model.show([[named("Oslo")]], path: false, seconds: nil, nodes: w.nodes)
+        w.model.show([[named("Lima")]], path: false, seconds: nil, nodes: w.nodes)
+        expect(w.ends == [.replaced] && w.model.marks.first?.name == "\"Lima\"", "a new highlight takes the old one's place")
+        w.pass(700)
+        expect(w.model.isShowing, "one that is held stays")
+        w.model.dismiss()
+        expect(w.ends.last == .dismissed && !w.model.isShowing && w.model.status.hasPrefix("the person closed it"), "the person closes it: \(w.model.status)")
+        w.model.clear()
+        expect(w.ends.count == 2, "clearing nothing ends nothing")
+
+        // A path: tap Settings, swipe up to the last row, look at it.
+        w = World()
+        let path = [[named("Settings", loose: true, note: "Open Settings", gesture: .tap)],
+                    [Highlight(target: .none, note: "Scroll to the end", gesture: .swipeUp)],
+                    [named("Version", loose: true, note: "The new version row")]]
+        w.model.show(path, path: true, seconds: nil, nodes: w.nodes)
+        expect(w.model.index == 0 && w.model.marks.first?.frame?.minX == 760, "a path shows its first step: \(w.model.status)")
+        w.tap(300, 700)
+        expect(w.model.index == 0, "a tap elsewhere does not do the step")
+        w.drag(540, 1500, to: 540, 600)
+        w.pass(0.125)
+        expect(w.model.index == 0, "nor does a swipe when a tap was asked")
+        let gen = w.model.generation
+        w.tap(860, 2230)
+        expect(w.model.index == 1 && w.model.marks.isEmpty && w.model.generation != gen, "a tap on it does: the next step waits for the app's new screen")
+        w.screen(settings())
+        w.pass(0.2)
+        expect(w.model.marks.isEmpty, "... which is not looked at for a moment after the tap")
+        w.pass(0.4)
+        expect(w.model.marks.count == 1 && w.model.marks[0].gesture == .swipeUp, "then the second step shows: \(w.model.status)")
+        w.drag(540, 600, to: 540, 1500)
+        w.pass(0.125)
+        expect(w.model.index == 1, "a swipe the other way is not the step")
+        w.drag(540, 1500, to: 540, 900)
+        w.screen(settings(scrolled: 300))
+        w.pass(0.125)
+        expect(w.model.index == 1, "a swipe that did not bring the next step's node into view leaves the step up")
+        w.drag(540, 1500, to: 540, 600)
+        w.screen(settings(scrolled: 900))
+        w.pass(0.125)
+        expect(w.model.index == 2 && w.model.marks.first?.frame != nil, "one that did goes on to it: \(w.model.status)")
+        expect(w.model.marks.first?.name == "\"Version 2.4\"", "the step keeps to the node its text first found")
+        expect(w.model.isLast && w.model.stepsOn, "the last step waits for the person")
+        w.model.next()
+        expect(!w.model.isShowing && w.ends == [.finished] && w.model.status.hasPrefix("the person walked all 3 steps"), "its button ends the path: \(w.model.status)")
+
+        // Getting there another way, skipping by hand, and a path whose end is a swipe.
+        w = World()
+        w.model.show([[named("Lisbon", gesture: .tap)], [named("Privacy", loose: true)]], path: true, seconds: nil, nodes: w.nodes)
+        w.screen(settings())
+        w.pass(0.125)
+        expect(w.model.index == 1 && w.model.marks.first?.frame != nil, "a step whose node is gone while the next one's is there is behind the person")
+        w = World()
+        w.model.show([[named("Lisbon", gesture: .longPress)], [Highlight(target: .none, gesture: .swipeLeft)]], path: true, seconds: nil, nodes: w.nodes)
+        w.model.next()
+        w.pass(0.125)
+        expect(w.model.index == 1 && w.model.marks.count == 1, "the note's button goes on without the gesture")
+        w.model.person(.wheel(CGPoint(x: 0.5, y: 0.5), 3), device: device)
+        w.pass(0.125)
+        expect(w.ends == [.finished], "a last step that is a swipe is done by the swipe (the scroll wheel is one)")
+        w = World()
+        w.model.show([[Highlight(target: .none, gesture: .swipeUp)], [named("Kyoto")]], path: true, seconds: nil, nodes: w.nodes)
+        expect(w.model.index == 1, "a swipe towards what is already on screen is not asked for")
+        w.model.alive = { false }
+        w.pass(0.125)
+        expect(!w.model.isShowing, "it ends with its simulator")
+    }
+
+    // MARK: Where things are drawn
+
+    private static func geometry(_ expect: (Bool, String) -> Void) {
+        // A phone's picture at a third of its pixels, in a view with the stage's margins.
+        let picture = CGRect(x: 28, y: 24, width: 360, height: 780)
+        let place = HighlightOverlay.Place(picture: picture, device: device, radius: 30, bounds: CGRect(x: 0, y: 0, width: 416, height: 858))
+        func near(_ a: CGRect?, _ b: CGRect) -> Bool {
+            guard let a else { return false }
+            return abs(a.minX - b.minX) < 0.01 && abs(a.minY - b.minY) < 0.01 && abs(a.width - b.width) < 0.01 && abs(a.height - b.height) < 0.01
+        }
+        let row = HighlightOverlay.ring(CGRect(x: 60, y: 580, width: 960, height: 200), place)
+        expect(near(row?.rect, CGRect(x: 44, y: 24 + 580 / 3.0 - 4, width: 328, height: 200 / 3.0 + 8)), "an outline is its node with a little air: \(String(describing: row?.rect))")
+        let dot = HighlightOverlay.ring(CGRect(x: 500, y: 500, width: 2, height: 2), place)
+        expect(near(dot?.rect, CGRect(x: 28 + 501 / 3.0 - 13, y: 24 + 501 / 3.0 - 13, width: 26, height: 26)) && abs((dot?.radius ?? 0) - 13) < 0.01, "a point's outline is a fingertip's circle")
+        let all = HighlightOverlay.ring(CGRect(x: 0, y: 60, width: 1080, height: 2280), place)
+        expect(all?.rect == picture.insetBy(dx: 2, dy: 2) && all?.radius == 28, "a mark that fills the screen has the screen's shape")
+        expect(HighlightOverlay.ring(CGRect(x: 0, y: 2400, width: 1080, height: 200), place) == nil, "what is below the screen has no outline")
+        let edge = HighlightOverlay.ring(CGRect(x: 0, y: 2200, width: 1080, height: 300), place)
+        expect(edge.map { $0.rect.maxY <= picture.maxY + 3 } == true, "one that runs off the screen is cut at its edge")
+
+        let size = CGSize(width: 200, height: 34)
+        let under = HighlightOverlay.note(size: size, around: row!.rect, picture: picture, bounds: place.bounds, taken: [])
+        expect(under.tailUp == true && under.body.minY > row!.rect.maxY && under.body.midX == row!.rect.midX, "a note goes under its mark, pointing up at it")
+        let low = CGRect(x: 60, y: 730, width: 300, height: 60)
+        let over = HighlightOverlay.note(size: size, around: low, picture: picture, bounds: place.bounds, taken: [])
+        expect(over.tailUp == false && over.body.maxY < low.minY, "over it where the screen ends under it")
+        let second = HighlightOverlay.note(size: size, around: row!.rect, picture: picture, bounds: place.bounds, taken: [under.body])
+        expect(!second.body.intersects(under.body), "not on another note")
+        let corner = HighlightOverlay.note(size: size, around: CGRect(x: 350, y: 400, width: 30, height: 30), picture: picture, bounds: place.bounds, taken: [])
+        expect(corner.body.maxX <= place.bounds.maxX - 4 && corner.tailX > 100 && corner.tailX <= size.width - 20, "a note at the screen's edge stays in the view, its tail still on the mark")
+        let alone = HighlightOverlay.note(size: size, around: nil, picture: picture, bounds: place.bounds, taken: [])
+        expect(alone.tailUp == nil && alone.body.midX == picture.midX && alone.body.maxY < picture.maxY, "a note about nothing on the screen sits over its lower part")
+        let whole = HighlightOverlay.note(size: size, around: all!.rect, picture: picture, bounds: place.bounds, taken: [])
+        expect(picture.contains(whole.body) && whole.tailUp == nil, "a note on a mark that fills the screen is inside it")
+    }
+
+    // MARK: Pictures
+
+    /// Every kind of mark over a made-up phone, a window capture of each.
+    private final class Looks: NSObject {
+        let dir: URL
+        let window: NSWindow
+        let stage = Stage(frame: NSRect(x: 0, y: 0, width: 900, height: 900))
+        let world = World()
+
+        init(dir: URL) {
+            self.dir = dir
+            window = NSWindow(contentRect: stage.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.title = "Highlight check"
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.backgroundColor = Design.stage
+            super.init()
+            window.contentView = stage
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            stage.model = world.model
+            NotificationCenter.default.addObserver(forName: Highlights.changed, object: nil, queue: .main) { [weak self] _ in self?.stage.sync() }
+        }
+
+        func note(_ what: String) { print("[greenroom] highlight: \(what)"); fflush(stdout) }
+        func after(_ s: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
+
+        func capture(_ name: String) {
+            let file = dir.appendingPathComponent(name + ".png")
+            typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+            let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+            if !locked, let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+               let image = unsafeBitCast(sym, to: Capture.self)(.null, 8, UInt32(window.windowNumber), 9)?.takeRetainedValue() {
+                try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
+                note("saved \(file.lastPathComponent)")
+            } else if let root = window.contentView?.layer {
+                // With the screen locked the window cannot be read: Core Animation's own drawing of the layers then,
+                // which leaves out what only the window server does (the light on the outline, shadows, animations).
+                let scale = window.backingScaleFactor, size = stage.bounds.size
+                guard let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                ctx.setFillColor(Design.stage.cgColor)
+                ctx.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+                ctx.scaleBy(x: scale, y: scale)
+                // The stage is a flipped view: its layers are drawn from the top.
+                ctx.translateBy(x: 0, y: size.height)
+                ctx.scaleBy(x: 1, y: -1)
+                root.render(in: ctx)
+                if let image = ctx.makeImage() { try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file) }
+                note("saved \(file.lastPathComponent) (the screen is locked: the layers as drawn here, not the window)")
+            }
+        }
+
+        func start() {
+            let trips = HighlightCheck.trips()
+            typealias Scene = (name: String, show: () -> Void, at: [Double])
+            let w = world
+            let scenes: [Scene] = [
+                ("1-tap", { w.model.show([[HighlightCheck.named("Oslo", note: "Open this trip", gesture: .tap)]], path: false, seconds: nil, nodes: trips) }, [0.25, 1.2]),
+                ("2-marks", { w.model.show([[HighlightCheck.named("Kyoto", note: "New: the trip you added"),
+                                             Highlight(target: .node(label: "", id: "app:id/add", bounds: .zero, loose: false), note: "Adds another", gesture: .longPress),
+                                             HighlightCheck.named("Trips")]], path: false, seconds: nil, nodes: trips) }, [1.4]),
+                ("3-path-tap", { w.model.show([[HighlightCheck.named("Settings", loose: true, note: "Open Settings", gesture: .tap)],
+                                               [Highlight(target: .none, note: "Scroll to the end of the list", gesture: .swipeUp)],
+                                               [HighlightCheck.named("Version", loose: true, note: "The version row now says 2.4")]],
+                                              path: true, seconds: nil, nodes: trips) }, [1.2]),
+                ("4-path-swipe", { [unowned self] in w.tap(860, 2230); self.stage.app = "Settings"; w.screen(HighlightCheck.settings()) }, [1.1, 1.45]),
+                ("5-path-look", { [unowned self] in w.drag(540, 1500, to: 540, 600); self.stage.scrolled = 900; w.screen(HighlightCheck.settings(scrolled: 900)) }, [1.3]),
+                ("6-screen", { [unowned self] in
+                    self.stage.app = "Trips"; self.stage.scrolled = 0
+                    w.model.show([[Highlight(target: .area(CGRect(x: 0, y: 0, width: 1080, height: 2340)), note: "The whole screen is new in this build")]],
+                                 path: false, seconds: nil, nodes: trips) }, [0.5, 1.3]),
+                ("7-swipe-left", { w.model.show([[HighlightCheck.named("Lima", note: "Swipe the row away to delete it", gesture: .swipeLeft)]],
+                                                path: false, seconds: nil, dims: false, nodes: trips) }, [0.55, 0.9]),
+                ("8-small", { [unowned self] in
+                    self.stage.long = 300
+                    w.model.show([[HighlightCheck.named("Oslo", note: "Open this trip", gesture: .tap), HighlightCheck.named("Settings", note: "Then here")]],
+                                 path: false, seconds: nil, nodes: trips) }, [1.3]),
+            ]
+            var t = 0.4
+            for scene in scenes {
+                after(t) { scene.show() }
+                for (i, at) in scene.at.enumerated() { after(t + at) { [unowned self] in self.capture(scene.at.count > 1 ? "\(scene.name)-\(i + 1)" : scene.name) } }
+                t += (scene.at.max() ?? 1) + 0.35
+            }
+            after(t) { [unowned self] in
+                self.note("looks: \(scenes.count) scenes drawn, pictures in \(self.dir.path)")
+                exit(0)
+            }
+            // The model's own timer is the app's; here the check's clock is the real one.
+            world.model.clock = { CACurrentMediaTime() }
+        }
+    }
+
+    /// A phone drawn by hand with the overlay on it: what SimulatorView does, without a simulator.
+    private final class Stage: NSView {
+        var model: Highlights?
+        var app = "Trips" { didSet { needsDisplay = true } }
+        var scrolled = 0 { didSet { needsDisplay = true } }
+        var long: CGFloat = 780 { didSet { needsLayout = true; needsDisplay = true } }
+        private var overlay: HighlightOverlay?
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+        }
+
+        required init?(coder: NSCoder) { fatalError("not used") }
+        override var isFlipped: Bool { true }
+
+        var picture: CGRect {
+            let w = long * HighlightCheck.device.width / HighlightCheck.device.height
+            return CGRect(x: (bounds.midX - w / 2).rounded(), y: (bounds.midY - long / 2).rounded(), width: w.rounded(), height: long)
+        }
+
+        override func layout() { super.layout(); sync() }
+
+        func sync() {
+            guard overlay != nil || model?.isShowing == true else { return }
+            let o = overlay ?? HighlightOverlay(host: self)
+            overlay = o
+            o.update(model, HighlightOverlay.Place(picture: picture, device: HighlightCheck.device, radius: picture.width * 0.085, bounds: bounds))
+        }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let p = picture, k = p.width / HighlightCheck.device.width
+            NSColor(white: 0.02, alpha: 1).setFill()
+            NSBezierPath(roundedRect: p.insetBy(dx: -8, dy: -8), xRadius: p.width * 0.085 + 8, yRadius: p.width * 0.085 + 8).fill()
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(roundedRect: p, xRadius: p.width * 0.085, yRadius: p.width * 0.085).addClip()
+            NSColor(srgbRed: 0.96, green: 0.96, blue: 0.94, alpha: 1).setFill()
+            p.fill()
+            let nodes = app == "Trips" ? HighlightCheck.trips(scrolled: scrolled) : HighlightCheck.settings(scrolled: scrolled)
+            for n in nodes {
+                let r = CGRect(x: p.minX + CGFloat(n.left) * k, y: p.minY + CGFloat(n.top) * k, width: CGFloat(n.right - n.left) * k, height: CGFloat(n.bottom - n.top) * k)
+                if n.label.isEmpty {
+                    NSColor(srgbRed: 0.1, green: 0.45, blue: 0.35, alpha: 1).setFill()
+                    NSBezierPath(ovalIn: r).fill()
+                    continue
+                }
+                let row = n.click && n.top < 2100, heading = n.top < 300
+                if row {
+                    NSColor.white.setFill()
+                    NSBezierPath(roundedRect: r, xRadius: 14 * k * 3, yRadius: 14 * k * 3).fill()
+                }
+                let font = NSFont.systemFont(ofSize: (heading ? 78 : 44) * k, weight: heading ? .bold : .medium)
+                let text = NSAttributedString(string: n.label, attributes: [.font: font, .foregroundColor: NSColor(white: 0.12, alpha: 1)])
+                text.draw(at: CGPoint(x: r.minX + (row ? 40 * k : 0), y: r.midY - text.size().height / 2))
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+}

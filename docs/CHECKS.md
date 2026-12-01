@@ -73,6 +73,7 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `jobs` | plain (or `DIR`, for pictures) | the job queue's order, lanes, limit, holds and gates | hand | 1 s |
 | `unreachable` | plain | the stage's "Can't reach" notice | CI | 1 s |
 | `device-shape` | plain | which body a screen is drawn in | CI | 1 s |
+| `highlight` | plain (or `DIR`, for pictures) | what an agent points out: a mark follows its node, a path goes on with the person, where the outline and note go | CI | 1 s |
 | `git` | plain | git's turns beside a scan, a timeout with the pool full | CI | 12 s |
 | `claude-scale` | plain | joining thousands of Claude Code sessions costs in step | CI | 1 s |
 | `connect` | dir | Connect, against stand-in `claude`, `codex` and Cursor | CI | 13 s |

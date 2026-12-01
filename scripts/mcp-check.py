@@ -1011,7 +1011,7 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     sessions, jobs, pull requests and agent activity; and which of them answer while the agent is paused."""
     listed = {t["name"] for t in a.rpc("tools/list")["result"]["tools"]}
     want = {"network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "devtools", "recorder", "replay",
-            "tests", "snapshots", "app", "workspace", "sessions", "session_action", "jobs", "pull_requests", "matrix", "agent_activity", "launch_settings", "checkpoint"}
+            "tests", "snapshots", "app", "workspace", "sessions", "session_action", "jobs", "pull_requests", "matrix", "agent_activity", "launch_settings", "checkpoint", "highlight"}
     expect("tools/list has the tools for the rest of Greenroom", want <= listed, sorted(want - listed))
     t, err = a.call("launch")
     sim = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else None
@@ -1045,6 +1045,32 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     ref = next((l.split()[0] for l in screen.split("\n")[1:] if l.startswith("e")), None)
     t, err = a.call("inspect", sim=sim, ref=ref or "e1")
     expect("inspect describes a node: bounds, tap point, accessibility", not err and "bounds: [" in t and "a tap lands at" in t and "accessibility:" in t, t)
+    # Pointing things out to the person at the Mac: drawn over the picture, nothing sent to the app.
+    t, err = a.call("highlight", sim=sim)
+    expect("highlight without arguments says nothing is highlighted", not err and "nothing is highlighted" in t, t)
+    t, err = a.call("highlight", sim=sim, ref=ref or "e1", note="look here", gesture="tap", seconds=30)
+    expect("highlight points at a node for the person", not err and t.startswith(f"{sim} highlighted tap ") and "for 30 s" in t, t)
+    t2, _ = a.call("highlight", sim=sim)
+    expect("... and answers what shows", "highlighting " in t2 and "s left" in t2, t2)
+    after, _ = a.call("screen", sim=sim)
+    expect("... without touching the app", after.split("\n")[0] == screen.split("\n")[0], after)
+    t, err = a.call("highlight", sim=sim, marks=[{"ref": ref or "e1", "note": "one"}, {"x": 40, "y": 300, "w": 200, "h": 120, "note": "two"}], hold=True)
+    expect("highlight takes several marks, held until cleared", not err and "40,300 200x120" in t and "until you clear it" in t, t)
+    t, err = a.call("highlight", sim=sim, text="no such text anywhere")
+    expect("highlight refuses a node that is not on screen", err and "no node with text" in t, t)
+    t, err = a.call("highlight", sim=sim, gesture="tap")
+    expect("... and a tap with no place", err and "needs a place" in t, t)
+    t, err = a.call("highlight", sim=sim, ref=ref or "e1", steps=[{"gesture": "swipe_up"}])
+    expect("... and a mark with steps beside it", err and "not several of them" in t, t)
+    t2, _ = a.call("highlight", sim=sim)
+    expect("a refused highlight leaves the one that shows", "highlighting " in t2 and "until it is cleared" in t2, t2)
+    t, err = a.call("highlight", sim=sim, steps=[{"ref": ref or "e1", "gesture": "tap", "note": "first"}, {"gesture": "swipe_up"}, {"text": "not there yet", "note": "then this"}])
+    expect("highlight lays out steps for the person", not err and "3 steps" in t and "(not on screen yet)" in t and "2 swipe up" in t, t)
+    t2, _ = a.call("highlight", sim=sim)
+    expect("... and says how far they are", "step 1 of 3 is showing" in t2, t2)
+    t, err = a.call("highlight", sim=sim, clear=True)
+    t2, _ = a.call("highlight", sim=sim)
+    expect("highlight clear takes it away", not err and "cleared" in t and "nothing is highlighted" in t2, t + "\n" + t2)
     t, err = a.call("set", sim=sim, setting="statusbar", value="off")
     expect("set takes the Device pane's controls (statusbar off)", not err and t.startswith(f"{sim} statusbar off"), t)
     t, err = a.call("set", sim=sim, setting="thermal", value="melting")
@@ -1166,6 +1192,9 @@ def more_tools(a, away, trees, state_dir, apk, expect):
         expect("paused: network_rule clear is refused", err and "paused" in t, t)
         t, err = a.call("clipboard", sim=sim, text="x")
         expect("paused: clipboard set is refused", err and "paused" in t, t)
+        t, err = a.call("highlight", sim=sim, x=10, y=10, note="here")
+        t2, err2 = a.call("highlight", sim=sim)
+        expect("paused: highlight is refused, and still answers what shows", err and "paused" in t and not err2 and "nothing is highlighted" in t2, t + "\n" + t2)
     finally:
         os.remove(state_dir + "/agent-paused-check")
     t, err = a.call("matrix", apk=apk, devices=["phone"], appearances=["light", "dark"])
@@ -2074,7 +2103,7 @@ try:
     release_words = ("Drives Android apps in Greenroom on this Mac; the person there sees the same simulators. launch an APK, then tap/type/key/swipe: "
                      "each action answers with the nodes that changed (+ added, - removed, ~ changed; refs like e3 stay the same while a node is on screen), "
                      "or on another screen its main nodes (changes none, summary or full answers less or more), "
-                     "so call screen or screenshot only when you need all of it. check verifies texts in one call; sequence runs steps that must follow each other at once. In a worktree: spec says what you set out to do, "
+                     "so call screen or screenshot only when you need all of it. check verifies texts in one call; sequence runs steps that must follow each other at once; highlight points a node out to the person, or lays out steps for them to repeat what you verified. In a worktree: spec says what you set out to do, "
                      "check with criterion ticks it for the person, review asks them to look and waits for approved or their comments; a block that begins "
                      "\"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
                      "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed (scripts lists them; propose_script offers them a new one): "

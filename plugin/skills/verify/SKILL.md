@@ -55,7 +55,16 @@ person sees that and can undo it.
 8. **`screenshot`**: only for what text does not show (pictures, layout, colours), or as evidence at the end. A
    criterion only a picture can settle is ticked with `check`'s `criterion`, `passed` and a `note` of what you saw:
    the person is shown it as your word, not as something Greenroom saw.
-9. **`review`**: when you are done, with a `summary` of what you did and checked. The session is filed as ready for
+9. **`highlight`**: before you ask the person to look, show them where. `ref` or `text` puts a glowing outline
+   round a node, with a `note` beside it ("The total now has two decimals") and a `gesture` shown on it (`tap`,
+   `long_press`, `swipe_up`, `swipe_down`, `swipe_left`, `swipe_right`); `marks` takes several on one screen.
+   `steps` lays out the way to repeat what you verified, one step shown at a time:
+   `[{"text": "Settings", "gesture": "tap"}, {"gesture": "swipe_up", "note": "Scroll to the end"}, {"text": "Version", "note": "Now says 2.4"}]`.
+   A step is done when the person makes its gesture, and later steps name their node by `text`, as their screens
+   are not there yet: bring the simulator to the screen the first step starts on. Nothing is sent to the app. A
+   mark shows for 8 seconds unless `hold` (steps stay until walked); `clear` takes it away, and without arguments
+   it answers how far the person is. You are told when they have walked the steps.
+10. **`review`**: when you are done, with a `summary` of what you did and checked. The session is filed as ready for
    review and the call waits for the person. It answers `approved`, or `changes requested:` with their comments; one
    pinned to a node names the node, where it is, and comes with a picture. Make the changes, check again, call
    `review` again. If it answers `still waiting`, end your turn: the answer reaches you with your next call or when

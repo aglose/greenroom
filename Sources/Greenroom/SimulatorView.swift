@@ -14,6 +14,8 @@ extension Simulator {
     func perform(_ input: SimulatorInput) {
         onPerform?(input)
         let size = deviceSize
+        // A path an agent laid out goes on when the person does its step (Highlights).
+        highlights?.person(input, device: size)
         func px(_ f: CGPoint) -> (CGFloat, CGFloat) {
             (min(max(f.x * size.width, 0), max(size.width - 1, 0)), min(max(f.y * size.height, 0), max(size.height - 1, 0)))
         }
@@ -112,6 +114,10 @@ final class SimulatorView: NSView {
     private var morphOnce = false
     private var lastSize = CGSize.zero
 
+    /// What an agent points out on this screen (Highlights), drawn over the picture: made when there is first
+    /// something to show, as most devices never have any.
+    private var highlightOverlay: HighlightOverlay?
+    private var highlightObserver: NSObjectProtocol?
     private var recorderObserver: NSObjectProtocol?
     /// Asks for a keyframe when the renderer loses its decoder, so a still screen comes back too (no new frame would
     /// otherwise arrive to notice it).
@@ -119,11 +125,16 @@ final class SimulatorView: NSView {
     deinit {
         if let o = recorderObserver { NotificationCenter.default.removeObserver(o) }
         if let o = flushObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = highlightObserver { NotificationCenter.default.removeObserver(o) }
     }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         recorderObserver = NotificationCenter.default.addObserver(forName: Recorder.didChange, object: nil, queue: .main) { [weak self] _ in self?.updateCaption(detail: false) }
+        highlightObserver = NotificationCenter.default.addObserver(forName: Highlights.changed, object: nil, queue: .main) { [weak self] note in
+            guard let self, let sim = self.simulator, note.object as AnyObject? === sim else { return }
+            self.syncHighlights()
+        }
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
         display.videoGravity = .resizeAspect
@@ -522,7 +533,23 @@ final class SimulatorView: NSView {
         if !statusLabel.isHidden { bodyRect = bodyRect.union(statusLabel.frame) }
         placeQuickSignIn()
         updateOutline()
+        syncHighlights()
     }
+
+    /// Draws what an agent points out where the picture is now. Called when the marks change (several times a
+    /// second while one follows a scroll) and when the view is laid out.
+    private func syncHighlights() {
+        let model = simulator?.highlights
+        guard highlightOverlay != nil || model?.isShowing == true else { return }
+        let overlay = highlightOverlay ?? HighlightOverlay(host: self)
+        highlightOverlay = overlay
+        let r = pictureRect
+        overlay.update(model, HighlightOverlay.Place(picture: r, device: simulator?.deviceSize ?? .zero,
+                                                     radius: simulator?.shape.screenRadius(short: min(r.width, r.height)) ?? 0, bounds: bounds))
+    }
+
+    /// The overlay, for a check that looks at where it drew.
+    var highlightsDrawn: HighlightOverlay? { highlightOverlay }
 
     private static let chip: CGFloat = 22
 
@@ -726,7 +753,9 @@ final class SimulatorView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard arrangeable, arranger?.isArranged == true, let superview else { return super.hitTest(point) }
-        return bodyRect.contains(convert(point, from: superview)) ? super.hitTest(point) : nil
+        let p = convert(point, from: superview)
+        // A note an agent put beside a mark can hang over the body's edge: its buttons are still the device's.
+        return bodyRect.contains(p) || highlightOverlay?.noteFrames.contains { $0.contains(p) } == true ? super.hitTest(point) : nil
     }
 
     override func mouseDown(with event: NSEvent) {

@@ -244,6 +244,7 @@ The answers are built to be cheap to read:
 | `set` | appearance, locale, font scale, rotation, network, device, time zone, animation scale, permissions, GPS location (`"LAT LON"` or a moving route `run`/`bike`/`drive`, `none` clears it), `skin NAME` or `off` (this simulator only); home, resume, lock, unlock, recreate, restart, process-death |
 | `screen`, `check`, `wait_for`, `screenshot`, `logs` | reading and verifying |
 | `sequence` | `steps`, run in order on one simulator (below) |
+| `highlight` | points something out on the screen to the person, or lays out `steps` for them to repeat what the agent verified; nothing is sent to the app (below) |
 | `session` | this worktree's session: branch and commit, clean or not, its build (age, source, current or stale), the default recipe, the base, the repository's skin and launch options, whether its simulator runs, the Claude session's title when known |
 | `launch_settings` | the repository's device skin and custom apksim launch options, used by every simulator Greenroom starts for it and by its walks and comparisons (a walk with other options is another map history). Without arguments it answers them and the stored skins; `skin` (a name, or `""`/`off`) and `options` (the whole line) change them. A running simulator takes a new skin at once, new options at its next launch. It also keeps the launch profiles, named options for launches of any APK (`launch`'s `profile`), kept on this Mac and the same from any folder: listed without arguments, `profile` with `options` saves or replaces one, with `remove` removes it, alone answers it. `--fresh` and Greenroom's own options are left out of a profile. A profile changes no repository's settings and no walk. `default_profile` names the profile that every simulator Greenroom starts for the repository has, after the repository's own skin and options: the sessions' own (the one that starts by itself when the build it was opened for lands included), main's, pull requests' and those `launch` starts for a session; `""` names none, as at first. Walks, and the comparisons `changes` makes, do not have it. When the named profile is removed, simulators start without it, and `launch`, `session` and the person are told |
 | `build` | run a recipe for the session and wait (`recipe`, `timeout_s`: 10 to 200 s, default 200): answers the build's key and age, or the log's last error lines |
@@ -293,6 +294,46 @@ The answers are built to be cheap to read:
 - Pausing agents or taking the device over stops it before its next step, a `wait_for` at once, and it does not go on
   when the person resumes. While paused it is refused whatever its steps are. Each step is in the recording and in
   the list of calls as a call of its own, and its simulator's other calls wait until it is done.
+
+### Pointing things out to the person
+
+`highlight` draws over the simulator's picture in Greenroom's window: the rest of the screen dims, an outline with a
+light running round it settles on the node, a note stands beside it, and a fingertip shows the gesture. Nothing is
+sent to the app, and the picture an agent's `screenshot` answers does not have it.
+
+```json
+{"ref": "e12", "note": "The total now has two decimals"}
+{"marks": [{"text": "Total", "note": "was 12.5"}, {"x": 40, "y": 300, "w": 400, "h": 160, "note": "new banner"}], "hold": true}
+{"steps": [{"text": "Settings", "gesture": "tap", "note": "Open Settings"},
+           {"gesture": "swipe_up", "note": "Scroll to the end"},
+           {"text": "Version", "note": "Now says 2.4"}]}
+```
+
+- A mark is a node (`ref`, or `text` as `tap` finds it), an area (`x`, `y`, `w`, `h`; without `w` and `h` a point),
+  a swipe with no place (shown in the middle of the screen) or a `note` alone. `gesture` is `tap`, `long_press`,
+  `swipe_up`, `swipe_down`, `swipe_left` or `swipe_right`: the finger's way, as `swipe`'s direction is. A note is one
+  line of at most 140 characters. `marks` takes up to 6 at once, all on the screen as it is now; a node that is not
+  there is refused.
+- **A mark follows its node.** While something is highlighted Greenroom reads the screen's nodes whenever the
+  picture changed (at most 8 times a second, and once a second for a screen that keeps drawing with no mark
+  moving), so the outline stays on its row while the person scrolls, goes when the node leaves the screen and comes
+  back with it. A node is found again by its label, one without a label by its resource id, and one with neither
+  only where it was.
+- **`steps` is a path for the person**, up to 12 steps, one shown at a time with its number (`2/3`). A step is done
+  when the person makes its gesture: a tap on its node, or a swipe its way that brings the next step's node into
+  view. A step with no gesture ("look at this") has a Next button, the last one Done, and every other a Skip. A
+  step is also done when its own node is gone and the next step's is on screen: the person got there another way.
+  Steps after the first name their node by `text`, since their screens are not there yet; a step whose node is not
+  on screen shows its note alone.
+- It shows for `seconds` (1 to 600, default 8). With `hold`, and for `steps` unless `seconds` is given, it stays
+  until `clear`, another `highlight`, the person's × on the note, or the simulator's end.
+- Without arguments it answers what shows: `s1 step 2 of 3 is showing ("Scroll to the end"); the person did 1`,
+  `s1 the person walked all 3 steps: nothing is highlighted now`, `s1 nothing is highlighted`. The agent of a
+  session is also told once, on its next answer, when the person walked its steps to the end or closed them.
+- It is an action: refused while agents are paused or the session's device is taken over; asking what shows is not.
+  The recording of the agent's session lists the call as `highlight`, without its notes.
+- With reduced motion on (System Settings > Accessibility > Display) nothing turns or travels: the outline, the
+  fingertip and the note stand still.
 
 ### Debugging: what the panes show
 

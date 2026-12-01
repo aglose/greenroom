@@ -16,6 +16,12 @@ enum Design {
     static let difference = NSColor(srgbRed: 1.0, green: 0.435, blue: 0.812, alpha: 1)
     static let agent = NSColor(srgbRed: 0.357, green: 0.294, blue: 0.839, alpha: 1)
     static let warning = NSColor(srgbRed: 1.0, green: 0.753, blue: 0.302, alpha: 1)
+    // What an agent points out on a screen (HighlightOverlay): the agent's violet lit up, and the light that runs
+    // round its outline, from that violet through pink to white and the app's own green.
+    static let agentGlow = NSColor(srgbRed: 0.584, green: 0.494, blue: 1.0, alpha: 1)
+    static let comet: [NSColor] = [agent, agentGlow, difference, NSColor(white: 1, alpha: 1), accent, agent, agent]
+    static let cometStops: [NSNumber] = [0, 0.30, 0.52, 0.64, 0.78, 0.94, 1]
+    static let noteFill = NSColor(srgbRed: 0.098, green: 0.090, blue: 0.157, alpha: 0.96)
 
     // Shapes.
     static let barHeight: CGFloat = 48

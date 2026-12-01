@@ -41,6 +41,10 @@ if arguments.contains("--answers-check") { AnswersCheck.run() }
 if arguments.contains("--unreachable-check") { UnreachableCheck.run() }
 // `Greenroom --device-shape-check`: which body a screen is drawn in, from made-up launches and sizes (DeviceShapeCheck).
 if arguments.contains("--device-shape-check") { DeviceShapeCheck.run() }
+// `Greenroom --highlight-check [DIR]`: what an agent points out on a screen, from made-up screens; with DIR it draws them too (HighlightCheck).
+if let i = arguments.firstIndex(of: "--highlight-check") {
+    HighlightCheck.run(dir: i + 1 < arguments.count && !arguments[i + 1].hasPrefix("--") ? URL(fileURLWithPath: arguments[i + 1]) : nil)
+}
 // `Greenroom --recent-labels-check`: what the sidebar's Recent rows say of an APK, from made-up worktrees and builds (RecentLabelsCheck).
 if arguments.contains("--recent-labels-check") { RecentLabelsCheck.run() }
 // `Greenroom --git-check`: git's turns beside a scan of every worktree, and a timeout with the thread pool full (GitCheck).
