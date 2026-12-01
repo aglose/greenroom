@@ -84,14 +84,20 @@ enum DeviceData {
         release(slot, looks: 1)
     }
 
-    /// Something of the engine can still hold the slot's lock when the app looks, ten seconds after the simulator
-    /// ended (a busy Mac, a program the engine left to finish): one look then left the copy, a few hundred MB, until
+    /// Something can still hold the slot when the app looks, ten seconds after the simulator ended (the engine's
+    /// lock on a busy Mac, a checkpoint being saved from it): one look then left the copy, a few hundred MB, until
     /// the app was next opened. So it looks again, six times in all, a minute.
     private static func release(_ slot: String, looks: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
             let engine = Engine.shared
             let used = (engine.simulators + engine.closing).contains { $0.isAlive && DevHooks.value("--data-slots", in: $0.options) == slot }
-            guard !used, !isHeld(slot) else { return }   // another simulator's: its own ending asks again
+            if used { return }   // another simulator's now: its own ending asks again
+            // Held while a checkpoint is saved from it, which can take longer than this: asked again, as no
+            // simulator's ending will if the one that was to start on it did not.
+            if isHeld(slot) {
+                if looks < 6 { release(slot, looks: looks + 1) }
+                return
+            }
             let root = engine.engineState.appendingPathComponent("cache/data", isDirectory: true)
             DispatchQueue.global(qos: .utility).async {
                 if !remove(slot, in: root), looks < 6 { release(slot, looks: looks + 1) }
@@ -125,6 +131,7 @@ enum DeviceData {
                 let data = e.lastPathComponent.hasSuffix(".device") ? pkg.appendingPathComponent(String(e.lastPathComponent.dropLast(7))) : e
                 guard !inUse(data) else { all = false; continue }
                 try? fm.removeItem(at: e)
+                if fm.fileExists(atPath: e.path) { all = false }   // not removed, whatever the reason: looked at again
             }
         }
         return all

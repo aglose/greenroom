@@ -1359,7 +1359,7 @@ def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, 
                 return True
             except OSError:
                 return False
-        got = wait(taken, 30)   # the engine lets go of it as it exits
+        got = wait(taken, 120)   # the engine lets go of it as it exits
         time.sleep(14)          # past the app's first look
         still = os.path.exists(held)
         lock.close()
