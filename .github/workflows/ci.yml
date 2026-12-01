@@ -39,6 +39,11 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}  # also when `changes` failed
     runs-on: macos-15
     timeout-minutes: 30
+    # The image's default Xcode is 16.4 (Swift 6.1, the macOS 15 SDK). The app is written and tried against Xcode 26
+    # (README: Building), and a release built with the older one is another app: other system controls, another
+    # compiler. A version the image no longer has fails the first step that needs a compiler, by name.
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Engine cache
