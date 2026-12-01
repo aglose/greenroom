@@ -163,12 +163,14 @@ extension AgentTools {
     /// `check` answered: it counts for the session whose simulator it looked at, else the caller's (WorkStore), and
     /// ticks the criteria it named. Answers the lines to add to the tool's answer about those. A call that names its
     /// worktree ticks that session's: its own word, or texts seen on a simulator of that session or of none (an APK
-    /// launched beside it, which is said with the tick). Never texts seen on another session's simulator.
+    /// launched beside it, which is said with the tick). Never texts seen on another session's simulator. The agent's
+    /// word with no simulator counts for the named worktree's session, else the caller's.
     func noteCheck(_ line: String, _ args: [String: Any], _ connection: Connection) -> String? {
-        let sim = currentSim ?? (try? self.sim(args))
+        let word = AgentTools.word(args)
+        // The agent's word with no simulator (`call` names the one it may be of): not whichever one happens to run.
+        let sim = currentSim ?? (AgentTools.wordAlone("check", args) ? nil : try? self.sim(args))
         let named: String? = (args["criterion"] as? String) ?? (args["criterion"] as? Int).map(String.init)
         let owner = sim.flatMap { self.sessionOf($0) }
-        let word = args["passed"] is Bool && ((args["visible"] as? [String]) ?? []).isEmpty && ((args["absent"] as? [String]) ?? []).isEmpty
         // A spec that is a file is read again first, so a criterion is ticked in the spec as the file has it now.
         var changed: String?
         if named != nil, let target = connection.asked && word ? connection.session : owner ?? connection.session { changed = refreshSpec(of: target, whole: false) }

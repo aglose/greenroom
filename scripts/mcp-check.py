@@ -265,6 +265,7 @@ cp "{built_apk}" "$GREENROOM_OUT"
         adoption(repo3, repo4, state_dir, Shim, expect)
         default_base(fresh, bases, Shim, wait, expect)
         default_profile(repo, root, state_dir, apk, git, wait, expect, Shim)
+        own_word(trees, apk, root, wait, expect, Shim)
         if "--tools" not in sys.argv:
             restarts(expect)
     finally:
@@ -283,6 +284,42 @@ cp "{built_apk}" "$GREENROOM_OUT"
         remove(root)
     print(f"mcp-check --sessions: {len(failures)} failed" if failures else "mcp-check --sessions: all passed")
     sys.exit(1 if failures else 0)
+
+def own_word(trees, apk, root, wait, expect, Shim):
+    """The agent's word on a criterion, given while the only simulator that runs is another session's, then one of no session
+    (issue 171): it needs neither, and is not taken to be of the other's. Last, as it closes every simulator."""
+    # (A folder no call has been made from: what the others named as worktree is not this connection's.)
+    os.makedirs(trees["a"] + "/own-word", exist_ok=True)
+    mine, theirs = Shim(trees["a"] + "/own-word"), Shim(trees["b"])
+    def running():
+        return [l.split()[0] for l in mine.call("simulators")[0].split("\n") if re.match(r"s\d+ ", l) and "ended" not in l]
+    for s in running():
+        mine.call("close", sim=s)
+    expect("every simulator is closed", wait(lambda: not running(), 60), mine.call("simulators")[0])
+    mine.call("spec", title="Mine", criteria=["One", "Two", "Three"])
+    theirs.call("spec", title="Theirs", criteria=["Uno", "Dos", "Tres"])
+    t, err = theirs.call("launch")
+    expect("only another session's simulator runs", not err and len(running()) == 1 and "(session feat-b)" in mine.call("simulators")[0], t)
+    t, err = mine.call("check", criterion="1", passed=True, note="read the code")
+    expect("the agent's word with no sim is the calling session's", not err and t.startswith("PASS | no simulator | the agent's word: read the code\ncriterion 1 passed: One\nnot checked yet: 2, 3"), t)
+    t, err = Shim(trees["b"] + "/app").call("check", criterion="2", passed=True, note="read it", worktree=trees["a"])
+    expect("... or the named worktree's", not err and t.startswith("PASS | no simulator | the agent's word: read it\ncriterion 2 passed: Two\nnot checked yet: 3"), t)
+    t, _ = theirs.call("spec")
+    expect("... and ticks nothing of the one whose simulator runs", "1. [ ] Uno" in t and "2. [ ] Dos" in t, t)
+    t, _ = mine.call("spec")
+    expect("... and says nothing of what that runs", "1. [passed] One" in t and "2. [passed] Two" in t, t)
+    t, err = theirs.call("check", criterion="3", passed=True)
+    expect("... whose own agent's word is seen on it", not err and t.startswith("PASS | ") and "no simulator" not in t and "criterion 3 passed: Tres" in t, t)
+    for s in running():
+        mine.call("close", sim=s)
+    wait(lambda: not running(), 60)
+    other = root + "/word.apk"
+    shutil.copy(apk, other)
+    mine.call("launch", apk=other)
+    t, err = mine.call("check", criterion="3", passed=True)
+    expect("an APK of no session that alone runs is what it was seen on", not err and "criterion 3 passed: Three" in t and "on word.apk, beside the session" in t, t)
+    for s in running():
+        mine.call("close", sim=s)
 
 def adoption(repo3, repo4, state_dir, Shim, expect):
     """A repository adds itself (docs/AGENT-FIRST-SPEC.md): the first call from a worktree with an Android app in it adds
@@ -375,6 +412,8 @@ def worktree_argument(repo, trees, root, key_of, built_apk, state_dir, apk, othe
     expect("... and its steps name none of their own", err and "a step takes no worktree" in t, t)
     t, err = shim.call("screenshot", worktree=repo)
     expect("... and with none running says so, rather than show another's", err and "main has no simulator running" in t, t)
+    t, err = shim.call("check", worktree=repo, criterion="1", passed=True, note="read the code")
+    expect("... while the agent's word needs none", not err and t.startswith("PASS | no simulator | the agent's word: read the code") and "this session has no spec yet" in t, t)
     t, err = shim.call("screenshot", worktree=deep, screen="nonesuch")
     expect("a stored picture is asked of the named worktree", err and "feat-deep" in t, t)
     t, err = shim.call("matrix", worktree=repo)
@@ -806,6 +845,14 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     t, err = a.call("check", sim=sim, criterion="3", passed=True, note="green in the screenshot")
     expect("a criterion texts cannot show is the agent's word, and said to be",
            t.startswith("PASS") and "the agent's word: green in the screenshot" in t and "criterion 3 passed" in t and "every criterion has passed: call review" in t, t)
+    n = sum(1 for l in a.call("simulators")[0].split("\n") if re.match(r"s\d+ \S.* running ", l))
+    t, err = a.call("check", criterion="3", passed=True, note="green still")
+    expect(f"with no sim it is the session's own simulator's, of the {n} that run",
+           not err and t.startswith("PASS | ") and not t.startswith("PASS | no simulator") and "criterion 3 passed" in t and "beside" not in t, t)
+    t, err = a.call("check", criterion="3", passed=True, sim="s999")
+    expect("... and a sim that does not run is refused", err and "no running simulator s999" in t, t)
+    t, err = away.call("check", criterion="3", passed=True)
+    expect("... as is the word of a caller in no session", err and "nothing was ticked" in t and "worktree" in t, t)
     t, err = a.call("spec", title="Count the taps", criteria=["The counter shows the taps", "Nothing asks for a sign-in", "The header is green"])
     expect("a spec declared again keeps the ticks of criteria whose words did not change",
            "1. [passed] The counter" in t and "2. [ ] Nothing asks for a sign-in" in t and "3. [passed] The header is green" in t and "Each tap on Add is counted." in t, t)

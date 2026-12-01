@@ -546,7 +546,11 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
   on another session's simulator tick nothing; the agent's word given there is kept with what that simulator runs.
   For what texts cannot show, `check` with `criterion`, `passed` and `note` (and no `visible` or `absent`) records
   the agent's own judgement: its answer reads `PASS | Activity | the agent's word: ...`, and the person is shown
-  it as the agent's word.
+  it as the agent's word. It needs no simulator: with no `sim` it ticks the named `worktree`'s criteria, else the
+  calling session's, with the session's own simulator when that runs (or, with no worktree named, the only one that
+  runs when it is no session's), and otherwise reads `PASS | no simulator | ...` and has no moment in a recording.
+  Another session's simulator is never taken for it, except the only one that runs when that is of a worktree the
+  agent named before: the call is then that session's. A caller in no session is told to name `worktree` or `sim`.
   Who ticked is kept too. An agent is told from another by its process (its id and when it started), which is what Greenroom can see: a
   second session or another harness is another agent, subagents of one harness are one. A criterion ticked by an
   agent that neither built the session's app (`build`) nor declared its spec, while one that did still runs, is

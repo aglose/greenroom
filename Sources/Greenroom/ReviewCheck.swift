@@ -626,6 +626,46 @@ enum ReviewCheck {
             sessions.adopt(Build(key: "0123456789abcdef", apk: storedAPK, source: .local, sha: claims2.head, ref: nil, dirty: false, date: clock), forWorktree: claimsPath)
             said = await strange(storedAPK, "PASS | ClaimActivity", ["criterion": "4", "visible": ["Four"]])
             expect(!said.contains("beside") && standing(3)?.beside == nil && standing(3)?.build == "0123456789abcdef", "... and the session's build is that: \(said)")
+            // The agent's word with no simulator named, where several or none run (issue 171), as the server calls it.
+            func call(_ args: [String: Any], _ c: AgentTools.Connection) async -> String {
+                await withCheckedContinuation { cont in
+                    DispatchQueue.global().async {
+                        do { cont.resume(returning: (try agentTools.call("check", args, connection: c).first?["text"] as? String) ?? "") }
+                        catch { cont.resume(returning: "error: " + ((error as? AgentTools.Failure)?.message ?? "\(error)")) }
+                    }
+                }
+            }
+            let mine = connection(author, claims2)
+            store.setSpec(claimsPath, title: "Word", text: "", criteria: ["Red", "Green", "Blue"], link: nil)
+            async let red = call(["criterion": "1", "passed": true, "note": "red"], mine)
+            async let green = call(["criterion": "2", "passed": true, "note": "green"], mine)
+            async let blue = call(["criterion": "3", "passed": true, "note": "blue"], mine)
+            let words = await [red, green, blue]
+            // Each counts from the state after its own: what is left after one is part of what was left after the one before.
+            let lefts = words.compactMap { $0.split(separator: "\n").last.map(String.init) }.sorted { $0.count > $1.count }
+            let sets = words.map { w -> Set<Substring> in w.range(of: "not checked yet: ").map { Set(w[$0.upperBound...].split(separator: ",").map { $0.drop { $0 == " " } }) } ?? [] }
+            expect(sets.map(\.count).sorted() == [0, 1, 2] && sets.indices.allSatisfy { !sets[$0].contains(Substring(String($0 + 1))) }
+                   && sets.allSatisfy { a in sets.allSatisfy { a.isSubset(of: $0) || $0.isSubset(of: a) } } && words.filter { $0.contains("every criterion has passed") }.count == 1,
+                   "three given at once each answer what is left after their own: \(lefts)")
+            expect(words[0].hasPrefix("PASS | no simulator | the agent's word: red\ncriterion 1 passed: Red"), "the agent's word needs no simulator: \(words[0])")
+            expect(standing(0)?.said == "red" && standing(0)?.build == "0123456789abcdef" && standing(0)?.on("key-now") != nil && standing(0)?.recording == nil && standing(0)?.beside == nil,
+                   "... and is of the session's build, with no moment of a recording")
+            said = await call(["criterion": "2", "passed": false, "note": "it is teal"], mine)
+            expect(said.hasPrefix("FAIL | no simulator | the agent's word: it is teal") && standing(1)?.note == "the agent's word: it is teal", "a fail keeps what was said: \(said)")
+            var named = connection(author, total)
+            (named.asked, named.session) = (true, claims2)
+            said = await call(["criterion": "2", "passed": true], named)
+            expect(said.hasPrefix("PASS | no simulator | the agent's word\ncriterion 2 passed: Green"), "with worktree it is that session's: \(said)")
+            said = await call(["criterion": "2", "visible": ["Green"], "passed": true], named)
+            expect(said.hasPrefix("error: ") && said.contains("has no simulator running"), "... while texts still need its simulator: \(said)")
+            said = await call(["criterion": "2", "visible": ["Green"]], mine)
+            expect(said == "error: no simulator is running: launch an APK first", "... or one that runs: \(said)")
+            said = await call(["criterion": "2", "passed": true, "sim": "s999"], mine)
+            expect(said == "error: no running simulator s999: call simulators", "a simulator that does not run is still refused: \(said)")
+            said = await call(["criterion": "2", "passed": true], AgentTools.Connection())
+            expect(said.hasPrefix("error: nothing was ticked: this folder is not a worktree") && said.hasSuffix("with worktree, or its simulator with sim"), "from no session it is refused, and says how: \(said)")
+            said = await call(["passed": true], AgentTools.Connection())
+            expect(said.hasPrefix("error: passed goes with criterion"), "with no criterion that is what is said: \(said)")
             expect(!AgentTools.tools.contains { $0.name.contains("post") || $0.name.contains("comment") } && AgentTools.reviewTools.first { $0.name == "spec" }?.description.contains("file") == true,
                    "no tool of the agent interface posts to a pull request; spec says it reads a file")
 
