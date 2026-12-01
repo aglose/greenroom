@@ -539,7 +539,7 @@ final class ClaudeSessions {
         let roots = self.roots, cache = self.cache
         lock.lock(); scans += 1; lock.unlock()
         queue.async { [weak self] in
-            let result = ClaudeReader.read(roots, cache: cache)
+            let result = Signpost.interval("Claude sessions read") { ClaudeReader.read(roots, cache: cache) }
             self?.lock.lock(); self?.scans -= 1; self?.lock.unlock()
             DispatchQueue.main.async {
                 guard let self, mine == self.generation, self.enabled else { return }

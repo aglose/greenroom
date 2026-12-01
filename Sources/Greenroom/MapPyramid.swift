@@ -120,7 +120,7 @@ final class MapPyramid {
         let op = BlockOperation()
         op.addExecutionBlock { [weak self, weak op] in
             guard let self, let op, !op.isCancelled else { return }
-            let image = self.make(blob, tier, isCancelled: { op.isCancelled })
+            let image = Signpost.interval("Map picture") { self.make(blob, tier, isCancelled: { op.isCancelled }) }
             DispatchQueue.main.async { self.finish(k, image) }
         }
         pending[k] = (op, [ticket])

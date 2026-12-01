@@ -59,14 +59,15 @@ enum Git {
     /// Runs git in `dir` and gives its standard output, or nil when it failed or took longer than `timeout`.
     static func run(_ args: [String], in dir: URL, lane: Lane = .caller, timeout: TimeInterval = 20) async -> String? {
         guard available else { return nil }
-        return await exec(git, safe + args, in: dir, lane: lane, timeout: timeout)
+        return await exec(git, safe + args, in: dir, lane: lane, timeout: timeout, named: "git " + (args.first ?? ""))
     }
 
     /// Runs a program as `run` runs git: when its turn comes, on a thread of its own, stopped after `timeout`
     /// (counted from its start). Never on the shared thread pools: a call blocks its thread until the program ends,
     /// and a few hundred of them at once (86 worktrees, five calls each) left no thread for anything else that
     /// uses the pool, an agent's call included (issue 112).
-    static func exec(_ program: URL, _ args: [String], in dir: URL, lane: Lane = .caller, timeout: TimeInterval = 20) async -> String? {
+    /// `named` is what a recording calls the run (Signpost): the program, and git's subcommand; never its other arguments.
+    static func exec(_ program: URL, _ args: [String], in dir: URL, lane: Lane = .caller, timeout: TimeInterval = 20, named: String? = nil) async -> String? {
         await withCheckedContinuation { cont in
             turns.run(lane) {
                 let p = Process()
@@ -85,8 +86,11 @@ enum Git {
                 guard (try? p.run()) != nil else { cont.resume(returning: nil); return }
                 let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
                 timeouts.asyncAfter(deadline: .now() + timeout, execute: killer)
-                let data = out.fileHandleForReading.readDataToEndOfFile()
-                p.waitUntilExit()
+                let data = Signpost.interval("Program run", detail: named ?? program.lastPathComponent) { () -> Data in
+                    let data = out.fileHandleForReading.readDataToEndOfFile()
+                    p.waitUntilExit()
+                    return data
+                }
                 killer.cancel()
                 cont.resume(returning: p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil)
             }

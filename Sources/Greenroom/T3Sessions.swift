@@ -302,7 +302,7 @@ final class T3Sessions {
         reading = true
         var cache = self.cache
         queue.async { [weak self] in
-            let result = T3Reader.read(roots: roots, cache: &cache)
+            let result = Signpost.interval("T3 sessions read") { T3Reader.read(roots: roots, cache: &cache) }
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.reading = false

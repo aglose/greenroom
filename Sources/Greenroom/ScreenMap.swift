@@ -1158,8 +1158,10 @@ final class ScreenMap: NSView {
 
     /// The stored snapshots of a profile, oldest first, the newest fifty.
     nonisolated static func loadStored(_ store: MapStore, profile: String) -> [MapSnapshot] {
-        let all = store.commits(profile: profile).compactMap { store.snapshot(profile: profile, commit: $0) }.sorted { ($0.walked, $0.commit) < ($1.walked, $1.commit) }
-        return Array(all.suffix(50))
+        Signpost.interval("Map snapshots load") {
+            let all = store.commits(profile: profile).compactMap { store.snapshot(profile: profile, commit: $0) }.sorted { ($0.walked, $0.commit) < ($1.walked, $1.commit) }
+            return Array(all.suffix(50))
+        }
     }
 
     private func show(_ made: Made, animated: Bool) {
