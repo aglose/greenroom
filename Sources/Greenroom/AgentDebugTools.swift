@@ -453,7 +453,8 @@ extension AgentTools {
         let done = DispatchSemaphore(value: 0)
         var found: [Recording] = []
         AgentTools.recordingStore.load(from: folder) { found = $0; done.signal() }
-        _ = done.wait(timeout: .now() + 20)
+        // A list that comes after the wait is over is written on the main thread: it is not read here then.
+        guard done.wait(timeout: .now() + 20) == .success else { return [] }
         return found.sorted { $0.date > $1.date }
     }
 

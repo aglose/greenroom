@@ -573,7 +573,8 @@ final class ScriptWindow: NSWindowController, NSWindowDelegate {
             let before = sim.flatMap(SignInOffers.capture)
             let o = run.runSync(timeout: 600)
             var after: SignInOffers.Print?
-            if o.code == 0, o.failure == nil, before?.looksLikeSignIn == true, let sim, sim.isAlive { after = SignInOffers.capture(sim) }
+            // Whether it still runs is the main thread's to say.
+            if o.code == 0, o.failure == nil, before?.looksLikeSignIn == true, let sim, DispatchQueue.main.sync(execute: { sim.isAlive }) { after = SignInOffers.capture(sim) }
             DispatchQueue.main.async { [weak self] in
                 if let simID { QuickSignIn.scriptRunning.remove(simID) }
                 self?.done(o)

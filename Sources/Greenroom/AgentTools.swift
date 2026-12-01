@@ -40,8 +40,13 @@ final class AgentTools {
         var worktrees: Set<String> = []
     }
 
-    /// The person at the Mac paused the agent: actions are refused until it is lifted.
-    var paused = false { didSet { if paused, !oldValue { takenLock.lock(); pauses += 1; takenLock.unlock() } } }
+    /// The person at the Mac paused the agent: actions are refused until it is lifted. Set on the main thread and
+    /// asked by every call on its own thread, so it is kept under `takenLock` as the count of pauses is.
+    var paused: Bool {
+        get { takenLock.lock(); defer { takenLock.unlock() }; return isPaused }
+        set { takenLock.lock(); if newValue, !isPaused { pauses += 1 }; isPaused = newValue; takenLock.unlock() }
+    }
+    private var isPaused = false
     private var pauses = 0
 
     private var ids: [ObjectIdentifier: String] = [:]
@@ -503,8 +508,11 @@ final class AgentTools {
 
     func all() -> [Simulator] { DispatchQueue.main.sync { Engine.shared.simulators } }
 
+    /// The simulators that run now. A simulator's state is the main thread's, so it is read there.
+    func running() -> [Simulator] { DispatchQueue.main.sync { Engine.shared.simulators.filter { $0.state == .running } } }
+
     func sim(_ args: [String: Any]) throws -> Simulator {
-        let live = all().filter { $0.state == .running }
+        let live = running()
         if let want = args["sim"] as? String {
             guard let s = live.first(where: { id($0) == want }) else { throw Failure(message: "no running simulator \(want): call simulators") }
             return s
@@ -768,7 +776,7 @@ final class AgentTools {
     func simulator(ofSession s: Session) -> Simulator? {
         let own: Simulator? = DispatchQueue.main.sync { workbench?.sessions.simulator(for: s) }
         if let own, DispatchQueue.main.sync(execute: { own.state == .running }) { return own }
-        return all().first { $0.state == .running && sessionOf($0)?.worktree.path == s.worktree.path }
+        return running().first { sessionOf($0)?.worktree.path == s.worktree.path }
     }
 
     private func simulators() -> String {
@@ -1100,7 +1108,7 @@ final class AgentTools {
     }
 
     private func compare(_ args: [String: Any]) throws -> [[String: Any]] {
-        let live = all().filter { $0.state == .running }
+        let live = running()
         func pick(_ key: String, _ fallback: Int) throws -> Simulator {
             if let want = args[key] as? String {
                 guard let s = live.first(where: { id($0) == want }) else { throw Failure(message: "no running simulator \(want): call simulators") }

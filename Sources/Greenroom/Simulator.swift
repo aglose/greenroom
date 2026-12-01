@@ -14,22 +14,35 @@ final class Simulator {
     let log: URL
     private(set) var state: State = .starting { didSet { if state != oldValue { onState?(state); NotificationCenter.default.post(name: Self.stateChanged, object: self) } } }
     private(set) var control: ControlChannel?
-    private(set) var deviceSize = CGSize.zero
+    /// The picture's size, set on the frame reader's thread when a frame of another size arrives.
+    private(set) var deviceSize: CGSize {
+        get { lock.lock(); defer { lock.unlock() }; return size }
+        set { lock.lock(); size = newValue; lock.unlock() }
+    }
+    private var size = CGSize.zero
     /// The device it runs as: what its launch names, then what the engine says (main thread only).
     private var device = "phone"
     /// The shape the device is drawn in (main thread only).
     var shape: DeviceShape { DeviceShape(device: device, pictured: deviceSize) }
-    private(set) var framesShown = 0
+    /// The frames decoded so far, counted on the frame reader's thread.
+    var framesShown: Int { lock.lock(); defer { lock.unlock() }; return shown }
+    private var shown = 0
 
     /// Each decodable frame, on the frame reader's thread.
-    var onSample: ((CMSampleBuffer) -> Void)?
+    var onSample: ((CMSampleBuffer) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return listener }
+        set { lock.lock(); listener = newValue; lock.unlock() }
+    }
+    private var listener: ((CMSampleBuffer) -> Void)?
     /// A second listener for each decodable frame (the Recorder's), on the frame reader's thread; nil unless recording.
     var sampleTap: ((CMSampleBuffer) -> Void)? {
-        get { tapLock.lock(); defer { tapLock.unlock() }; return tap }
-        set { tapLock.lock(); tap = newValue; tapLock.unlock() }
+        get { lock.lock(); defer { lock.unlock() }; return tap }
+        set { lock.lock(); tap = newValue; lock.unlock() }
     }
     private var tap: ((CMSampleBuffer) -> Void)?
-    private let tapLock = NSLock()
+    /// Guards what the frame reader's thread, the reader of the engine's output and agents' calls share with the main
+    /// thread: the picture's size, the count of frames, both listeners, the control port and the log's offset.
+    private let lock = NSLock()
     /// Posted (main thread) when `state` changes; the object is the simulator.
     static let stateChanged = Notification.Name("GreenroomSimulatorStateChanged")
     /// Called on the main thread.
@@ -60,7 +73,12 @@ final class Simulator {
     private let decoder = VideoDecoder()
     private var logHandle: FileHandle?
     private var pendingOutput = Data()
-    private var port: Int?
+    /// The control port, set by the reader of the engine's output once the engine names it.
+    private var port: Int? {
+        get { lock.lock(); defer { lock.unlock() }; return named }
+        set { lock.lock(); named = newValue; lock.unlock() }
+    }
+    private var named: Int?
     /// The control channel's token, when the engine can be told to want one (Engine.supportsControlToken).
     private var token: String?
     private var tokenFile: URL?
@@ -75,8 +93,13 @@ final class Simulator {
     /// The control channel's port and token, for a script the person runs against this simulator (Scripts).
     var controlPort: Int? { port }
     var controlToken: String? { token }
-    /// How much of the log an agent has already been given.
-    var logOffset: UInt64 = 0
+    /// How much of the log an agent has already been given. A launch sets it from its own lane while a call in the
+    /// simulator's lane reads the log (AgentServer).
+    var logOffset: UInt64 {
+        get { lock.lock(); defer { lock.unlock() }; return given }
+        set { lock.lock(); given = newValue; lock.unlock() }
+    }
+    private var given: UInt64 = 0
     /// The launch options this simulator was started with (shown to agents).
     private(set) var options: [String] = []
     /// The worktree of the session an agent opened this simulator for (main thread only), whatever data it runs on.
@@ -239,7 +262,8 @@ final class Simulator {
             DispatchQueue.main.async { [weak self] in self?.process.terminate() }
             return
         }
-        frames.onFrame = { [weak self] frame in
+        // The channel keeps this closure, so the closure must not keep the channel: neither would ever be released.
+        frames.onFrame = { [weak self, weak frames] frame in
             guard let self else { return }
             let size = CGSize(width: frame.width, height: frame.height)
             if size != self.deviceSize {
@@ -247,22 +271,25 @@ final class Simulator {
                 DispatchQueue.main.async { self.onSize?(size); Engine.shared.onChange?(); self.askDevice() }
             }
             if let sample = self.decoder.sampleBuffer(for: frame) {
-                self.framesShown += 1
+                self.lock.lock(); self.shown += 1; self.lock.unlock()
                 self.activity.frameShown()
                 self.onSample?(sample)
                 self.sampleTap?(sample)
             } else {
-                frames.requestKeyframe()
+                frames?.requestKeyframe()
             }
         }
-        self.frames = frames
         // The app's requests, when the engine was started with its network inspector (a third connection; none otherwise).
-        if options.contains("--network-inspect"), let feed = NetFeed(port: port, token: token) {
-            netFeed = feed
-            feed.start(into: activity)
-        }
+        let feed = options.contains("--network-inspect") ? NetFeed(port: port, token: token) : nil
+        feed?.start(into: activity)
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            // The engine ended while its channels were being opened: its exit found none to close, so they are closed
+            // here, and it stays ended.
+            if case .ended = self.state { frames.close(); control.close(); feed?.close(); return }
+            // Kept on the main thread, which closes them when the engine ends.
+            self.frames = frames
+            self.netFeed = feed
             self.control = control
             self.state = .running
             frames.start()
@@ -295,9 +322,10 @@ final class Simulator {
     func sendSync(_ command: String, timeout: TimeInterval = 30) -> String {
         precondition(!Thread.isMainThread)
         let done = DispatchSemaphore(value: 0)
-        var answer = "error: no answer within \(Int(timeout)) s"
+        var answer = ""
         DispatchQueue.main.async { self.send(command) { answer = $0; done.signal() } }
-        _ = done.wait(timeout: .now() + timeout)
+        // An answer that comes after the wait is over is written on the main thread: it is not read here then.
+        guard done.wait(timeout: .now() + timeout) == .success else { return "error: no answer within \(Int(timeout)) s" }
         return answer
     }
 

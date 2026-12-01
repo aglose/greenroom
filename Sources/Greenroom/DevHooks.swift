@@ -444,8 +444,11 @@ private final class ActionItem: NSMenuItem {
 final class LogWatcher {
     private let file: URL
     private let regex: NSRegularExpression
+    /// The main thread's: it starts the source and stops it.
     private var source: DispatchSourceFileSystemObject?
     private var offset: UInt64 = 0
+    /// Whether the line was found (on the queue): events that come before the main thread has stopped the source read no more.
+    private var matched = false
     private let queue = DispatchQueue(label: "greenroom-logwatch", qos: .utility)
     var onMatch: ((String) -> Void)?
 
@@ -468,7 +471,7 @@ final class LogWatcher {
     func stop() { source?.cancel(); source = nil }
 
     private func scan() {
-        guard let h = try? FileHandle(forReadingFrom: file) else { return }
+        guard !matched, let h = try? FileHandle(forReadingFrom: file) else { return }
         defer { try? h.close() }
         try? h.seek(toOffset: offset)
         guard let data = try? h.readToEnd(), !data.isEmpty else { return }
@@ -477,8 +480,8 @@ final class LogWatcher {
         if let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), m.numberOfRanges > 1,
            let r = Range(m.range(at: 1), in: text) {
             let found = String(text[r])
-            source?.cancel(); source = nil
-            DispatchQueue.main.async { [weak self] in self?.onMatch?(found) }
+            matched = true
+            DispatchQueue.main.async { [weak self] in self?.stop(); self?.onMatch?(found) }
         }
     }
 }
