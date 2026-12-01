@@ -84,9 +84,9 @@ times the time), not only a faster figure: the figure passes on a small Mac's sm
 ## What is known (2026-11-30, debug build, this Mac)
 - Idle with one device and every pane in turn: 0.3% to 1.0% of a core. Footprint 104 MB with the window up, 122 MB
   with a device.
-- A Claude session writing beside 1,200 transcripts: 3.4% of a core (22% with the join that looked at every group
-  for every record). What is left is listing 300 folders and asking 1,230 files their time at every read; the
-  file-system event already names the file that changed.
+- A Claude session writing beside 1,200 transcripts: 0.4% to 1.2% of a core. It was 3.4% while every read listed
+  300 folders and asked 1,230 files their time, and 22% with the join that looked at every group for every record.
+  A read that follows the watcher's events asks only the files they name; everything is read again every 5 minutes.
 - The first second builds about 85 MB of heap before any session exists; laying out the whole window at once
   (`window.contentViewController = split`, then its size) is about 38 MB of it, in Auto Layout's own tables.
 - When the window first shows, about 112 MB of graphics memory is held for a second, then given back: the peak
