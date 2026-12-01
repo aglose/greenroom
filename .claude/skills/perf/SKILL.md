@@ -52,8 +52,11 @@ malloc_history PID -allBySize > OUT.txt      # every live allocation with its st
 Leave out stacks whose single allocation is above 32 KB when ranking the heap: those are reserved address space,
 not memory in use. Rank the rest by the innermost `(Greenroom)` frame.
 
-**A spike** lasts about a second: poll `footprint PID` in a loop from launch and read the kind that jumps.
-`Owned physical footprint (unmapped) (graphics)` is window and layer pictures held by the system for us.
+**A spike** lasts about a second, which `footprint PID` in a loop mostly misses: read it inside the process, twenty
+times a second (`Surfaces.Watch` in SurfaceCheck.swift keeps the most it was). `Owned physical footprint (unmapped)
+(graphics)` is memory of the graphics card's counted against us, and `Surfaces.graphicsMB()` the same figure from
+inside. It is not the window's pictures: on macOS 26 nearly all of it is what the system takes to draw a slider
+or a switch ("What is known", below). `footprint -v PID | grep unmapped` lists its regions, in pages of 16 KB.
 
 **What was held at the most**, and who made it, needs every allocation recorded, not only the live ones:
 ```bash
@@ -80,12 +83,20 @@ you add work that runs often or long; a name is a fixed word, never a path or a 
 ```bash
 .build/debug/Greenroom --claude-scale-check     # the join and a re-read of 1,200 transcripts: seconds, no window
 GREENROOM_STATE=EMPTY GREENROOM_ENGINE=ENGINE .build/debug/Greenroom --background --agent-check --perf-check DIR APK
+GREENROOM_STATE=EMPTY GREENROOM_ENGINE=ENGINE .build/debug/Greenroom --background --agent-check --surface-check DIR
 ```
 `--claude-scale-check` is in `scripts/bundle.sh --check`, so in CI. `--perf-check` takes two minutes and a quiet Mac,
 so it is run by hand before a release and after a change this skill was used for: it prints `ok` or `FAIL` a step
 against the budgets at the top of `PerfCheck.swift` and ends `perf check: PASS|FAIL`. ENGINE is
 `/Applications/Greenroom.app/Contents/Resources/engine` and APK the `engine-testapp.apk` beside it (or the ones
 `scripts/fetch-engine.sh` put in `build/engine-cache`).
+
+`--surface-check` takes a minute and holds the window's graphics memory: at its first picture, and when the screens
+change after each thing that has a slider or a switch was opened and closed. It makes those states itself (it says
+the screens changed, and proves with a hidden slider of its own that saying so is answered), so the answer does not
+depend on what else is on the screen; it reads the window in front and ordered out as well, and a bare window of
+the same size beside it. DIR gets `layers.txt`, every layer that holds a picture of its own or is drawn apart, and
+a still of each state. `--perf-check` reads each step's footprint without graphics memory, and holds that apart.
 
 A fix for a cost that grows with a number gets a check of that growth beside it (four times the input, about four
 times the time), not only a faster figure: the figure passes on a small Mac's small state and the growth does not.
@@ -99,9 +110,23 @@ times the time), not only a faster figure: the figure passes on a small Mac's sm
 - The right-hand panes and the full-stage sheets are built when first shown. Built with the window they were four
   fifths of its 11,700 layout constraints, and laying them all out at once was 37 MB of Auto Layout's own tables:
   the window was up at 99 MB. A pane's first opening costs 26 to 116 ms.
-- When the window first shows, about 110 MB of graphics memory is held for a second, then given back: the peak
-  (190 MB at launch) is that, not the heap. The same happens for a moment now and then later; `--perf-check` reads
-  a step's footprint again when it is over its budget.
+- Graphics memory is not the window's pictures, and not held while the window is visible. A bare window of the
+  workbench's size has 0 to 3 MB of it, and so has the workbench when still: in front, covered or ordered out. The
+  104 to 116 MB that came and went is what macOS 26 takes to draw the knob of one slider or one switch, AppKit's
+  or SwiftUI's: regions of 4 MB, the same total whatever the size of the control or of the window, for about 1.2 s.
+  macOS draws each when it first shows, and all of them again whenever the system says the screens or the power
+  changed, which on this Mac, with other apps starting and quitting, was every few seconds; a hidden one and one
+  in a closed window as well, one in no window not. A segmented control, a pop-up button, a checkbox, a search
+  field, a table or a spinner costs none of it. A window opened with `--background` is drawn like any other, with
+  the screen locked too.
+- So a slider or a switch is in the window only while it shows (`WhileShown`), and Settings and Feedback drop what
+  they show when closed. Before that, four sliders in panes nobody had opened were 116 MB at the first picture and
+  108 to 185 MB at every such change; built when first shown, they were the same again once their pane had been
+  opened and closed. Now 0 to 3 MB at each, and about 110 MB for a second when one comes on screen and at each
+  change while it is there, which is the system's price for the control.
+- The layers that hold a picture of their own are 19 MB of pixels at 1440x900 on a 2x display, 15.5 MB of them the
+  stage's drop target, which overrides `draw(_:)`. It draws nothing unless a file is dragged over it, and a
+  picture nothing was drawn into is not memory in use: a view like it in a bare window is 0.1 MB.
 - No leak was found in a copy that had run for an hour.
 - The made-up files of the checks were too small to show what reading real ones costs. Their transcripts are one
   line of a few hundred bytes; Claude Code's are 1.6 MB at the median and 171 MB at the largest, with lines of

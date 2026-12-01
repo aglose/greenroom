@@ -97,7 +97,7 @@ struct SettingsCopyChip: View {
 }
 
 /// Greenroom > Settings… (⌘,): dark-glass sidebar navigation over General, Variables, Scripts, Agents, Build Recipes & Privacy.
-final class SettingsWindow: NSWindowController {
+final class SettingsWindow: NSWindowController, NSWindowDelegate {
     static let shared = SettingsWindow()
     private var initialTab: SettingsTab = .general
     private var initialWorkspacePath: String?
@@ -114,14 +114,21 @@ final class SettingsWindow: NSWindowController {
         window.contentView = NSHostingView(rootView: SettingsView(initialTab: .general, initialWorkspacePath: nil))
         window.center()
         super.init(window: window)
+        window.delegate = self
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(tab: SettingsTab? = nil, workspacePath: String? = nil) {
+    /// A closed window's switches are still drawn again at every change of the screens (WhileShown says what that
+    /// costs), so what the window shows goes when it closes; `show` builds it again.
+    func windowWillClose(_ notification: Notification) { window?.contentView = NSView() }
+
+    /// `activate`: false for a check, which must not take the keyboard from whoever is at the Mac.
+    func show(tab: SettingsTab? = nil, workspacePath: String? = nil, activate: Bool = true) {
         if let tab { initialTab = tab }
         if let workspacePath { initialWorkspacePath = workspacePath }
         window?.contentView = NSHostingView(rootView: SettingsView(initialTab: initialTab, initialWorkspacePath: initialWorkspacePath))
+        guard activate else { window?.orderFront(nil); return }
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()

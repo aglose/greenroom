@@ -843,7 +843,8 @@ final class ConnectStage: NSView {
         super.init(frame: frame)
         appearance = NSAppearance(named: .darkAqua)
         let floor = StageBackground()
-        let host = NSHostingView(rootView: ConnectFlowView(model: .shared, flow: flow))
+        // The flow has a switch: in the window only while the screen is on the stage (WhileShown says why).
+        let host = WhileShown(NSHostingView(rootView: ConnectFlowView(model: .shared, flow: flow)), sizesItself: false)
         for v in [floor, host] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             addSubview(v)

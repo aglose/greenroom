@@ -3,7 +3,8 @@ import AppKit
 /// `Greenroom --perf-check DIR APK`: what the app itself costs. Time from opening an APK to its first picture; the
 /// app's own CPU (not the engine's) idle with one device running, with each pane open in turn, with a Claude session
 /// writing beside 1,200 made-up transcripts (written under DIR; the real `~/.claude` is never read), and after closing
-/// everything (nothing may keep polling); its memory footprint at each step, and the most it ever took.
+/// everything (nothing may keep polling); its memory footprint at each step, the graphics memory it held through
+/// the step, and the most it ever took.
 ///
 /// Each figure has a budget, a few times what this check measures on a quiet Mac, so that it fails on work that
 /// should not be there and not on a busy afternoon: `[greenroom] perf: ok|FAIL ...` a step, then `perf check:
@@ -20,11 +21,16 @@ enum PerfCheck {
     /// The app's footprint with its window up and nothing in it (47 MB here). A pane or a sheet built with the
     /// window again, and not when first shown, is what this one catches: all of them were 50 MB more.
     static let windowUpBudgetMB = 80.0
-    /// The app's footprint at any step (90 MB at most here, with every pane opened once), and the most it may ever
-    /// have taken (190 MB: the first window's pictures, for a second, are most of the difference).
+    /// The app's footprint at any step, graphics memory apart (95 MB at most here, with every pane opened once),
+    /// and the most it may ever have taken, graphics memory and all (195 MB: the device pane's slider, drawn, is
+    /// about 110 MB of it for a second).
     static let footprintBudgetMB = 150.0, peakBudgetMB = 300.0
     /// Seconds from opening the APK to its first picture.
     static let firstPictureBudget = 15.0
+    /// The graphics memory the app may hold through a step with no slider or switch on screen, in MB, a change of
+    /// the screens included. One of those drawn is 108 to 116 MB for a second (`WhileShown`), and one left in the
+    /// window while hidden is drawn at every such change.
+    static let graphicsBudgetMB = 20.0
     fileprivate static var failures = 0
 
     static func cpuSeconds() -> Double {
@@ -77,29 +83,25 @@ enum PerfCheck {
             exit(1)
         }
         func after(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
-        /// The footprint once it has settled. The system holds the window's pictures for us (about 110 MB) for a
-        /// second now and then, as it does when the window first shows: that is the peak's budget to judge, not a
-        /// step's. A reading over the budget is taken again, up to three times a second and a half apart, and the
-        /// lowest counts; `spike` is the first reading when it was passed over.
-        func settled(_ then: @escaping (_ mb: Double, _ spike: Double?) -> Void) {
-            let first = footprintMB()
-            func again(_ lowest: Double, _ left: Int) {
-                guard lowest > footprintBudgetMB, left > 0 else { then(lowest, lowest < first ? first : nil); return }
-                after(1.5) { again(min(lowest, footprintMB()), left - 1) }
-            }
-            again(first, 3)
-        }
-        /// The app's CPU over `seconds`, as a percent of one core.
-        func measure(_ label: String, _ seconds: Double, budget: Double = cpuBudget, then: @escaping () -> Void) {
+        /// Graphics memory comes and goes by the second: about 110 MB each time macOS draws a slider or a switch,
+        /// which it does again whenever the screens change (`WhileShown`). So a step's footprint is read without
+        /// it, and it is held apart: the most it was through the step, read twenty times a second.
+        let graphics = Surfaces.Watch()
+        /// The app's CPU over `seconds`, as a percent of one core, and its memory. `still` is a step with no slider
+        /// or switch on screen: it starts by saying the screens changed, which is when one left in the window
+        /// while hidden would be drawn, and holds the graphics memory to its budget.
+        func measure(_ label: String, _ seconds: Double, budget: Double = cpuBudget, still: Bool = false, then: @escaping () -> Void) {
+            if still { Surfaces.sayTheScreensChanged() }
+            _ = graphics.takePeak()
             let c0 = cpuSeconds(), t0 = Date()
             after(seconds) {
                 let pct = (cpuSeconds() - c0) / Date().timeIntervalSince(t0) * 100
-                settled { mb, spike in
-                    let held = spike.map { String(format: "; %.0f MB for a moment", $0) } ?? ""
-                    say(pct <= budget && mb <= footprintBudgetMB,
-                        String(format: "%@: app CPU %.1f%% of a core (at most %.0f), footprint %.0f MB (at most %.0f)%@", label, pct, budget, mb, footprintBudgetMB, held))
-                    then()
-                }
+                let mb = footprintMB() - Surfaces.graphicsMB(), held = graphics.takePeak()
+                let allowed = still ? String(format: " (%.0f allowed)", graphicsBudgetMB) : ""
+                say(pct <= budget && mb <= footprintBudgetMB && (!still || held <= graphicsBudgetMB),
+                    String(format: "%@: app CPU %.1f%% of a core (at most %.0f), footprint %.0f MB without graphics (at most %.0f), graphics memory %.0f MB at most%@",
+                           label, pct, budget, mb, footprintBudgetMB, held, allowed))
+                then()
             }
         }
         /// A Claude Code session at work beside 1,200 others: one transcript written to four times a second, which
@@ -172,7 +174,7 @@ enum PerfCheck {
                         after(1.5) {
                             sessions {
                                 after(1.5) {
-                                    measure("idle again, every pane closed", 10) {
+                                    measure("idle again, every pane closed", 10, still: true) {
                                         say(peakFootprintMB() <= peakBudgetMB, String(format: "the most the app ever took: %.0f MB (at most %.0f)", peakFootprintMB(), peakBudgetMB))
                                         print("perf check: " + (failures == 0 ? "PASS" : "FAIL"))
                                         fflush(stdout)
@@ -186,7 +188,7 @@ enum PerfCheck {
                     panes[k].1()
                     after(1.5) { measure(panes[k].0 + " open", 6) { step(k + 1) } }
                 }
-                measure("idle, one device, no panes", 10) { step(0) }
+                measure("idle, one device, no panes", 10, still: true) { step(0) }
             }
         }
     }
