@@ -4,6 +4,19 @@ import Foundation
 /// One running APK: the engine process (headless), its control channel and its screen stream.
 /// The picture is shown by whoever sets `onSample`; input goes back through `control`.
 final class Simulator {
+    /// What the engine does with the app's sound: played, decoded but silent, or not decoded at all (a launch option,
+    /// which nothing changes while it runs). Named as `--audio` takes it and as the `audio` command answers it.
+    enum Audio: String {
+        case on, mute, off
+
+        /// The engine's answer to `audio` or `audio on|mute` (`audio mute`); nil when it is an error.
+        init?(answer: String) {
+            let words = answer.split(whereSeparator: \.isWhitespace)
+            guard words.count == 2, words[0] == "audio" else { return nil }
+            self.init(rawValue: String(words[1]))
+        }
+    }
+
     enum State: Equatable {
         case starting
         case running
@@ -71,6 +84,12 @@ final class Simulator {
     }
     /// Posted (main thread) when `package` is known; the object is the simulator.
     static let packageRead = Notification.Name("GreenroomSimulatorPackageRead")
+    /// Its sound, as the engine last said (main thread only); nil until it has been asked, and when the engine has no
+    /// such command. A launch's `--audio`, the person's button and an agent's `set audio` all end here.
+    private(set) var audio: Audio?
+    /// Posted (main thread) when `audio` is known, and after every command that sets it, also one that was refused (a
+    /// control that already shows the new state then goes back to this one); the object is the simulator.
+    static let audioChanged = Notification.Name("GreenroomSimulatorAudioChanged")
     /// Whether the engine said the app needs `--move-shared-data` (a 4 KB-aligned native library whose writable data
     /// shares a 16 KB page with its code): set before the process ends, so the exit handler can relaunch with it.
     private(set) var asksToMoveSharedData = false
@@ -216,7 +235,9 @@ final class Simulator {
             guard let package = APKIdentity.package(of: apk) else { return }
             DispatchQueue.main.async { self?.package = package }
         }
-        process.arguments = control + options + [apk.path]
+        // Here, where every Simulator starts: one that is not on the stage (a comparison's, a sign-in's) has no button
+        // to mute it with. It is not one of `options`, which another launch (Open Beside As) takes as asked for.
+        process.arguments = control + (LaunchSettings.startsMuted ? LaunchSettings.muted(options) : options) + [apk.path]
         self.options = options
         device = DeviceShape.launched(options)
         var env = ProcessInfo.processInfo.environment
@@ -535,6 +556,7 @@ final class Simulator {
             self.state = .running
             frames.start()
             control.send("redraw")   // a frame for the new subscriber, even if the screen is still
+            self.askAudio(keeping: generation > 0 ? self.audio : nil)
             if self.quitting { control.send("quit") }
             guard generation > 0 else { return }
             self.onSize?(self.deviceSize)   // a device or a skin chosen since the launch is the launch's again
@@ -553,11 +575,24 @@ final class Simulator {
             }
             return
         }
-        let switches = command.hasPrefix("device ") || command.hasPrefix("skin "), to = connected
-        control.send(command, reply: reply == nil && !switches ? nil : { [weak self] answer in
+        let switches = command.hasPrefix("device ") || command.hasPrefix("skin "), sounds = command.hasPrefix("audio "), to = connected
+        control.send(command, reply: reply == nil && !switches && !sounds ? nil : { [weak self] answer in
             reply?(self?.explained(answer, to) ?? answer)
             if switches { self?.askDevice() }   // the new one may have the pixels of the last
+            if sounds { self?.heard(audio: answer) }
         })
+    }
+
+    /// Asks the engine about its sound. After an app's restart of its own process the engine is as it was launched:
+    /// `kept`, what it was before, is set again instead, or one muted by hand would be heard.
+    private func askAudio(keeping kept: Audio?) {
+        let set = kept == .on || kept == .mute
+        control?.send(set ? "audio \(kept?.rawValue ?? "")" : "audio") { [weak self] in self?.heard(audio: $0) }
+    }
+
+    private func heard(audio answer: String) {
+        if let now = Audio(answer: answer) { audio = now }
+        NotificationCenter.default.post(name: Self.audioChanged, object: self)
     }
 
     /// What a command gets that the engine can not be sent because the app is restarting, and one it took and owed an

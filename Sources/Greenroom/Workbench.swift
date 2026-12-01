@@ -94,6 +94,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     private var appChip: GlassButton!
     private var deviceButton: GlassButton!
     private var deviceButtons: [GlassButton] = []
+    private var muteButton: GlassButton!
     private var exitMatrixButton: GlassButton!
     private var mirrorButton: GlassButton!
     private var layoutButtons: [GlassButton] = []
@@ -1028,6 +1029,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             GlassButton(symbol: "rotate.right", label: "Rotate (⌘R)", target: self, action: #selector(rotate(_:))),
             GlassButton(symbol: "circle.lefthalf.filled", label: "Light or dark (⇧⌘A)", target: self, action: #selector(appearance(_:))),
         ]
+        muteButton = GlassButton(symbol: Self.soundSymbol(nil), label: Self.soundHint(nil), target: self, action: #selector(toggleMute(_:)))
         exitMatrixButton = GlassButton(symbol: "xmark.square", title: "Exit Matrix", label: "Close the matrix wall", style: .well, target: self, action: #selector(closeMatrix(_:)))
         exitMatrixButton.isHidden = true
         mirrorButton = GlassButton(symbol: "dot.radiowaves.left.and.right", title: "Mirror", label: "Send touches and keys to every device (⇧⌘M)", style: .well, target: self, action: #selector(toggleMirror(_:)))
@@ -1077,7 +1079,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             self.showLibrary()
             self.sessions.goToNextNeedingAttention()
         }
-        let deviceCluster = group([deviceButton, divider()] + deviceButtons)
+        let deviceCluster = group([deviceButton, divider()] + deviceButtons + [muteButton])
         let captureCluster = group([shot, divider(), recordButton, saveRecordButton])
         let bar = NSStackView(views: [library, appChip, deviceCluster, spacer, attentionChip, jobsChip, walkChip, exitMatrixButton, mirrorButton, group(layoutButtons), captureCluster, commands])
         bar.spacing = 8
@@ -1202,6 +1204,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         NotificationCenter.default.addObserver(forName: Simulator.permissionChanged, object: nil, queue: .main) { [weak self] note in
             guard let self, (note.object as AnyObject?) === self.selected else { return }
             self.refreshOverrides()
+        }
+        NotificationCenter.default.addObserver(forName: Simulator.audioChanged, object: nil, queue: .main) { [weak self] note in
+            guard let self, let sim = note.object as? Simulator else { return }
+            self.devicePaneIfBuilt?.audioChanged(sim)
+            if sim === self.selected { self.refreshMute() }
         }
         NotificationCenter.default.addObserver(forName: Simulator.packageRead, object: nil, queue: .main) { [weak self] note in
             guard let self, (note.object as AnyObject?) === self.selected else { return }
@@ -1443,6 +1450,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         deviceButton.title = kind
         deviceButton.isEnabled = live != nil
         for b in deviceButtons { b.isEnabled = live != nil }
+        refreshMute()
         exitMatrixButton?.isHidden = matrixSims.isEmpty
         mirrorButton.isOn = mirror
         mirrorButton.title = mirror ? "Mirroring" : "Mirror"
@@ -1705,7 +1713,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             let targetSlot = SessionsController.slot(of: initialSim) ?? DeviceData.slot(for: initialSim.options)
             let label = initialSim.displayLabel
             let apk = initialSim.apk
-            let baseOpts = Checkpoints.withoutSerial(initialSim.options)
+            let baseOpts = LaunchSettings.keeping(initialSim.audio, in: Checkpoints.withoutSerial(initialSim.options))
             Engine.shared.close(initialSim)
             Task { @MainActor [weak self] in
                 guard let self else { done?(false); return }
@@ -1813,8 +1821,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     /// A device command from the palette, sent where the toolbar's go, with the engine's answer as a toast.
-    private func run(_ command: String, _ done: String) {
-        let to = targets
+    private func run(_ command: String, _ done: String, on chosen: [Simulator]? = nil) {
+        let to = chosen ?? targets
         guard !to.isEmpty else { toast.show("No device is running", problem: true); return }
         for (i, s) in to.enumerated() {
             s.send(command) { [weak self] answer in
@@ -1887,6 +1895,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 add("zoom.out", "Zoom the simulators out", "Device", "minus.magnifyingglass", "⌘-", keywords: "canvas arrange size smaller") { [weak self] in self?.zoomStageOut(nil) }
                 add("zoom.in", "Zoom the simulators in", "Device", "plus.magnifyingglass", "⌘=", keywords: "canvas arrange size larger") { [weak self] in self?.zoomStageIn(nil) }
             }
+            setting("mute", "Mute", "speaker.slash", "audio mute", keywords: "sound audio silence volume")
+            setting("unmute", "Unmute", "speaker.wave.2", "audio on", keywords: "sound audio volume")
             setting("dark", "Dark appearance", "moon", "appearance dark", keywords: "dark mode night theme")
             setting("light", "Light appearance", "sun.max", "appearance light", keywords: "light mode day theme")
             for (d, _) in [("phone", 0), ("foldable", 0), ("pixel-10-pro-fold", 0), ("watch", 0), ("tablet", 0), ("desktop", 0), ("tv", 0)] {
@@ -3393,6 +3403,40 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     @objc func home(_ sender: Any?) { targets.forEach { $0.send("home") }; scheduleCompare() }
     @objc func rotate(_ sender: Any?) { targets.forEach { $0.send("rotate right") }; scheduleCompare() }
     @objc func appearance(_ sender: Any?) { targets.forEach { $0.send("appearance toggle") }; scheduleCompare() }
+    /// Mutes the chosen simulator (every one with sound while input is mirrored), or unmutes it: what it is now decides for all.
+    @objc func toggleMute(_ sender: Any?) {
+        guard let now = live?.audio, now != .off else { return }
+        // One started without sound would refuse, and its refusal be shown for all.
+        run(now == .mute ? "audio on" : "audio mute", now == .mute ? "Unmuted" : "Muted", on: targets.filter { $0.audio == .on || $0.audio == .mute })
+    }
+
+    /// The button says what the chosen simulator's sound is, whoever set it, and is off while that cannot change.
+    private func refreshMute() {
+        let audio = live?.audio, hint = Self.soundHint(audio)
+        if muteButton.toolTip != hint {   // the chrome is redrawn far more often than this changes
+            muteButton.image = NSImage(systemSymbolName: Self.soundSymbol(audio), accessibilityDescription: hint)?
+                .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+            muteButton.toolTip = hint
+            muteButton.setAccessibilityLabel(hint)
+        }
+        muteButton.isOn = audio == .mute
+        muteButton.isEnabled = audio == .on || audio == .mute
+    }
+
+    private static func soundSymbol(_ audio: Simulator.Audio?) -> String { audio == .mute || audio == .off ? "speaker.slash" : "speaker.wave.2" }
+
+    private static func soundHint(_ audio: Simulator.Audio?) -> String {
+        switch audio {
+        case .mute: return "Unmute this simulator"
+        case .off: return "This simulator was started without sound (--audio off)"
+        case .on, nil: return "Mute this simulator"
+        }
+    }
+
+    /// The mute button, pressed as the person does, and what it shows (for scripted checks).
+    func debugPressMute() { muteButton.performClick(nil) }
+    var debugMute: (on: Bool, enabled: Bool) { (muteButton.isOn, muteButton.isEnabled) }
+
     @objc func restart(_ sender: Any?) { targets.forEach { $0.send("restart") }; scheduleCompare() }
     @objc func closeSelected(_ sender: Any?) { if let s = selected { Engine.shared.close(s) } }
     /// Side by side: tiles the devices again after they were moved or resized by hand.

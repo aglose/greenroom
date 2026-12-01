@@ -43,6 +43,34 @@ enum LaunchSettings {
         UserDefaults.standard.set(Array(paths.suffix(200)), forKey: moveSharedDataKey)
     }
 
+    // MARK: Sound
+
+    private static let startsMutedKey = "simulatorsStartMuted"
+
+    /// Whether simulators start muted (off until the person turns it on). One whose launch names `--audio` itself starts
+    /// as that says. Walks, replays and test runs are not simulators in this sense: the engine starts theirs.
+    static var startsMuted: Bool {
+        get { CheckedDefault.bool(startsMutedKey) }
+        set { CheckedDefault.set(newValue, startsMutedKey) }
+    }
+
+    /// The last `--audio` of `words` (the engine takes the last of a repeated option).
+    static func audio(in words: [String]) -> String? {
+        guard let i = words.lastIndex(of: "--audio"), i + 1 < words.count else { return nil }
+        return words[i + 1]
+    }
+
+    /// `words` with `--audio mute`, unless they name their sound.
+    static func muted(_ words: [String]) -> [String] { audio(in: words) == nil ? words + ["--audio", "mute"] : words }
+
+    /// `words` for a restart of a simulator whose sound is `now`: muted or unmuted since it started, it stays that way
+    /// (a session's simulator restarts at each new build, and a person who muted it would hear it again), and one that
+    /// ran before `startsMuted` was changed is not changed by that. Otherwise `words` as they are.
+    static func keeping(_ now: Simulator.Audio?, in words: [String], startsMuted: Bool = startsMuted) -> [String] {
+        guard let now, now != .off, (audio(in: words) ?? (startsMuted ? "mute" : "on")) != now.rawValue else { return words }
+        return without(["--audio"], words) + ["--audio", now.rawValue]
+    }
+
     // MARK: Options
 
     /// Splits a line as a shell would into words: spaces separate, single and double quotes group, a backslash
