@@ -323,6 +323,20 @@ enum ConnectCheck {
         expect(LaunchSettings.sanitized(LaunchSettings.tokens("--broadcast 'a.B;es:k=two words.apk' --broadcast 'a.C;ez:b=true'")).kept == ["--broadcast", "a.B;es:k=two words.apk", "--broadcast", "a.C;ez:b=true"]
                && LaunchSettings.layered(["--broadcast", "a.B", "--locale", "de-DE"], ["--broadcast", "a.C", "--locale", "fr-FR"]) == ["--broadcast", "a.B", "--broadcast", "a.C", "--locale", "fr-FR"],
                "launch options keep every --broadcast, with spaces in its value")
+        expect(LaunchSettings.muted(["--device", "phone"]) == ["--device", "phone", "--audio", "mute"]
+               && LaunchSettings.muted(["--audio", "on", "--device", "phone"]) == ["--audio", "on", "--device", "phone"] && LaunchSettings.muted(["--audio", "off"]) == ["--audio", "off"],
+               "simulators that start muted leave a launch that names --audio as it is")
+        expect(!LaunchSettings.startsMuted, "simulators start with sound until the person turns that off")
+        func kept(_ now: Simulator.Audio?, _ words: [String], startsMuted: Bool = false) -> [String] { LaunchSettings.keeping(now, in: words, startsMuted: startsMuted) }
+        expect(kept(nil, ["--adb", "auto"]) == ["--adb", "auto"] && kept(.on, ["--adb", "auto"]) == ["--adb", "auto"] && kept(.mute, ["--audio", "on", "--audio", "mute"]) == ["--audio", "on", "--audio", "mute"]
+               && kept(.off, ["--audio", "off"]) == ["--audio", "off"], "a simulator whose sound was not changed restarts with the options it had")
+        expect(kept(.mute, ["--adb", "auto"]) == ["--adb", "auto", "--audio", "mute"] && kept(.on, ["--audio", "mute", "--adb", "auto"]) == ["--adb", "auto", "--audio", "on"],
+               "... and one muted or unmuted since it started stays so")
+        expect(kept(.on, ["--adb", "auto"], startsMuted: true) == ["--adb", "auto", "--audio", "on"] && kept(.mute, ["--adb", "auto"], startsMuted: true) == ["--adb", "auto"],
+               "... also one that played before simulators were set to start muted")
+        expect(Simulator.Audio(answer: "audio mute\n") == .mute && Simulator.Audio(answer: "audio on") == .on && Simulator.Audio(answer: "audio off") == .off
+               && Simulator.Audio(answer: "error: audio off is a launch option (--audio off): players keep the codec list they read") == nil, "the engine's answer about sound is read, an error is not one")
+        expect(AgentTools.engineCommand("audio", "mute") == "audio mute" && AgentTools.engineCommand("audio", "unmute") == "audio on", "set audio mute|unmute is the engine's audio mute|on")
         expect(shape("type", ["text": "hunter2"]) == "type: typed 7 characters", "typing stores only a count")
         expect(shape("tap", ["text": "Sign in"]) == "tap: text of 7 characters", "a tap stores only the text's length")
 

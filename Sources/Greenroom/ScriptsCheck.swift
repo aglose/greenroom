@@ -35,6 +35,13 @@ enum ScriptsCheck {
             expect("a plain launch uses the phone's data slot", slot(first) == "gdphone", first.options.joined(separator: " "))
             expect("... which the engine keeps as gdphone-0", slots().contains("gdphone-0"), slots().joined(separator: ","))
 
+            // Its sound: the toolbar's button, and what another (an agent, the palette) sets, which the button then shows.
+            expect("a plain launch plays its sound", await wait("the engine's word on its sound", 20, { first.audio == .on && wb.debugMute == (false, true) }))
+            wb.debugPressMute()
+            expect("the mute button mutes it, and shows it", await wait("the mute", 20, { first.audio == .mute && wb.debugMute == (true, true) }))
+            first.send("audio on")
+            expect("... and shows an unmute that came another way", await wait("the unmute", 20, { first.audio == .on && wb.debugMute == (false, true) }))
+
             // The serial that came with a checkpoint's copy: an option of that launch alone (not of Open Beside As, or a comparison).
             var record = Checkpoints.Record(name: "c", package: "p", date: Date(), apk: "a.apk", signers: [], biometrics: "auto", serial: "KEPT")
             let launched = ["--appearance", "dark"] + Checkpoints.options(record, slot: "gc12345678", own: ["--device", "phone"])
@@ -487,10 +494,22 @@ enum ScriptsCheck {
             expect("... and the phone's own data stays", slots().contains("gdphone-0"))
 
             // 6. A fresh launch never touches the device's data.
+            LaunchSettings.startsMuted = true   // in memory here (CheckedDefault)
             guard let fresh = wb.open(apk, remember: false, options: ["--fresh"]), await wait("the fresh launch", 240, { ready(fresh) }) else {
                 expect("a fresh launch opens", false); return finish()
             }
             expect("a fresh launch runs on a throwaway slot", slot(fresh)?.hasPrefix("gf") == true, fresh.options.joined(separator: " "))
+
+            expect("... and muted, with simulators set to start so", await wait("its sound", 20, { fresh.audio == .mute && wb.debugMute == (true, true) }), fresh.options.joined(separator: " "))
+            Engine.shared.close(fresh)
+            guard let silent = wb.open(apk, remember: false, options: ["--fresh", "--audio", "off"]), await wait("the launch without sound", 240, { ready(silent) }) else {
+                expect("a launch without sound opens", false); return finish()
+            }
+            expect("a launch that names --audio keeps it, and off leaves nothing to press", await wait("its sound", 20, { silent.audio == .off && wb.debugMute == (false, false) }), silent.options.joined(separator: " "))
+            var refused = ""
+            silent.send("audio on") { refused = $0 }
+            expect("... which the engine refuses to change", await wait("the refusal", 20, { refused.hasPrefix("error") }) && silent.audio == .off, refused)
+            LaunchSettings.startsMuted = false
 
             Variables.shared.remove("GR_CHECK_SECRET")
             Variables.shared.remove("GR_CHECK_PLAIN")

@@ -101,7 +101,7 @@ extension AgentTools {
         return n
     }
 
-    private static let appSettingKeys = "sessions_warm, complete_on_merge, jobs_at_once, evidence_cap_gb, build_timeout_minutes, reopen_last, app_icon, update_checks"
+    private static let appSettingKeys = "sessions_warm, complete_on_merge, jobs_at_once, evidence_cap_gb, build_timeout_minutes, reopen_last, start_muted, app_icon, update_checks"
 
     /// Main thread.
     private func appSettings() -> [AppSetting] {
@@ -126,6 +126,9 @@ extension AgentTools {
             AppSetting(key: "reopen_last", about: "reopen the last session or APK when Greenroom starts",
                        get: { LastOpened.enabled ? "on" : "off" },
                        set: { LastOpened.enabled = try Self.flag($0) }),
+            AppSetting(key: "start_muted", about: "simulators start muted, unless their launch options name --audio",
+                       get: { LaunchSettings.startsMuted ? "on" : "off" },
+                       set: { LaunchSettings.startsMuted = try Self.flag($0) }),
             AppSetting(key: "app_icon", about: "the Dock icon: " + AppIconStyle.allCases.map(\.rawValue).joined(separator: ", "),
                        get: { AppIcon.current.rawValue },
                        set: { v in

@@ -72,6 +72,7 @@ final class DevHooks {
     /// its data: so the new one finds the same data, and takes the old one's place on the stage and its selection.
     /// Relaunches run one at a time, so several simulators never swap data slots. `--fresh` is left out: it emptied the
     /// data once, when the simulator first started, and a restart on the same slot must find what the app has done since.
+    /// A simulator muted or unmuted since it started stays so.
     /// `whileStopped` runs between the two, off the main thread.
     func relaunch(_ old: Simulator, apk: URL? = nil, options: [String], then: ((Simulator?) -> Void)? = nil, whileStopped: (() -> Void)? = nil) {
         let options = options.filter { $0 != "--fresh" }
@@ -82,6 +83,7 @@ final class DevHooks {
             // Nothing else starts on it or clears it away meanwhile: a session opened by hand, an agent's launch, DeviceData.release.
             let slot = Self.value("--data-slots", in: old.options) ?? ""
             DeviceData.hold(slot)
+            let options = LaunchSettings.keeping(old.audio, in: options)   // now, not when it was asked for: its turn can be long in coming
             old.quit()
             DispatchQueue.global(qos: .userInitiated).async {
                 let free = Checkpoints.waitUntilReleased(by: old)

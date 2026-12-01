@@ -195,7 +195,7 @@ final class AgentTools {
         "thermal": "^(none|light|moderate|severe|critical)$", "bluetooth": "^(on|off)$", "fold": "^(closed|half|open)$",
         "tilt": "^-?[0-9]{1,3} -?[0-9]{1,3}$", "shake": "^$", "light": "^[0-9]{1,6}$", "proximity": "^(far|near)$",
         "camera": "^(pattern|off)$", "biometrics": "^(match|nomatch)$", "lowmemory": "^$", "push": "^[^=\\r\\n]{1,200}$",
-        "notification": "^$",
+        "notification": "^$", "audio": "^(mute|unmute)$",
     ]
 
     /// The engine's command for a setting the agent names otherwise (`set statusbar off` is `bars status off`).
@@ -212,6 +212,7 @@ final class AgentTools {
         case "lowmemory": return "memory low"
         case "push": return "push title=Greenroom body=\(value)"
         case "notification": return "notifications last"
+        case "audio": return value == "unmute" ? "audio on" : "audio mute"
         default: return value.isEmpty ? setting : "\(setting) \(value)"
         }
     }
@@ -304,7 +305,7 @@ final class AgentTools {
             + "location \"LAT LON\" (37.7749 -122.4194) or a moving route run|bike|drive, none clears it; skin NAME|off (a stored device skin, "
             + "this simulator only: launch_settings changes the repository's); statusbar on|off, navbar gesture|off, keyboard on|off (soft keyboard), "
             + "layoutbounds on|off, clock ISO-8601 time|real, thermal none|light|moderate|severe|critical, bluetooth on|off, fold closed|half|open, "
-            + "tilt \"PITCH ROLL\", light LUX, proximity far|near, camera pattern|off, biometrics match|nomatch, push BODY (a notification); "
+            + "tilt \"PITCH ROLL\", light LUX, proximity far|near, camera pattern|off, biometrics match|nomatch, audio mute|unmute (what the person hears of the app), push BODY (a notification); "
             + "and (no value) home, resume, lock, unlock, recreate, restart, process-death, shake, lowmemory, notification (opens the last one).",
          acting(["setting": ["type": "string", "enum": settings.keys.sorted()], "value": str], required: ["setting"])),
         ("screen", "The whole screen as compact lines: ref \"label\" click|field. text keeps lines containing it.",
@@ -905,7 +906,9 @@ final class AgentTools {
             let what: String
             switch state {
             case .starting: what = "starting"
-            case .running: what = "running \(Int(size.width))x\(Int(size.height)) | \(activity(s))"
+            case .running:
+                let muted = DispatchQueue.main.sync { s.audio == .mute }   // now: its launch options say what it was
+                what = "running \(Int(size.width))x\(Int(size.height)) | \(activity(s))" + (muted ? " | muted" : "")
             case .restarting: what = "restarting (the app restarts its own process)"
             case .ended(let code): what = "ended (exit \(code))" + (endReason(s).map { ": " + $0 } ?? "")
             }
@@ -1156,6 +1159,9 @@ final class AgentTools {
         let line = value.isEmpty ? setting : "\(setting) \(value)"
         let before = activity(s)
         _ = try command(s, AgentTools.engineCommand(setting, value), timeout: 60)
+        // Sound changes nothing on the screen, and where it is worth muting a video plays: waiting for a still screen
+        // would take all its time.
+        if setting == "audio" { return "\(id(s)) \(line)" }
         _ = s.sendSync("settle 8000 250", timeout: 15)   // a configuration change rebuilds the screen
         return answer(s, head: line, before: before, size: size)
     }

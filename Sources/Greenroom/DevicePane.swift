@@ -168,6 +168,7 @@ final class DevicePane: NSView {
         if let sim, state[ObjectIdentifier(sim)] == nil {
             var initial: [String: String] = ["appearance": sim.options.contains("dark") ? "dark" : "light"]
             if let i = sim.options.firstIndex(of: "--device"), i + 1 < sim.options.count { initial["device"] = sim.options[i + 1] }
+            initial["audio"] = sim.audio?.rawValue
             state[ObjectIdentifier(sim)] = initial
             sim.send("locale") { [weak self, weak sim] a in
                 guard let self, let sim, !a.hasPrefix("error") else { return }
@@ -181,6 +182,13 @@ final class DevicePane: NSView {
             }
         }
         refresh()
+    }
+
+    /// Sound is also the toolbar's and agents' to change: what the simulator says now is shown.
+    func audioChanged(_ sim: Simulator) {
+        guard state[ObjectIdentifier(sim)] != nil else { return }
+        state[ObjectIdentifier(sim)]?["audio"] = sim.audio?.rawValue
+        if sim === simulator { refresh() }
     }
 
     func refresh() {
@@ -237,6 +245,7 @@ final class DevicePane: NSView {
                 ("Software keyboard", "keyboard", "off", { $0 ? "keyboard soft on" : "keyboard soft off" }),
                 ("Layout bounds", "bounds", "off", { $0 ? "debug layout on" : "debug layout off" }),
                 ("Animations", "anim", "on", { $0 ? "animscale 1" : "animscale 0" }),
+                ("Sound", "audio", "on", { $0 ? "audio on" : "audio mute" }),
             ]),
         ]))
         addCard(card("Environment", [

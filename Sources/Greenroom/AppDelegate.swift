@@ -752,6 +752,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         device.addItem(to(workbench: #selector(Workbench.home(_:)), "Home", "H", [.command, .shift]))
         device.addItem(to(workbench: #selector(Workbench.rotate(_:)), "Rotate", "r"))
         device.addItem(to(workbench: #selector(Workbench.appearance(_:)), "Switch Light and Dark", "A", [.command, .shift]))
+        device.addItem(to(workbench: #selector(Workbench.toggleMute(_:)), "Mute", ""))
         device.addItem(.separator())
         device.addItem(to(workbench: #selector(Workbench.toggleSideBySide(_:)), "Side by Side", "\\"))
         device.addItem(to(workbench: #selector(Workbench.tidyUp(_:)), "Tidy Up Simulators", "\\", [.command, .option]))
@@ -817,6 +818,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.title = Recorder.isRecording(workbench.selected) ? "Stop Recording Screen" : "Record Screen"
         }
         if item.representedObject as? String == "toggleGroupByRepository:" { item.state = workbench.sessions.groupByRepository ? .on : .off }
+        if item.representedObject as? String == "toggleMute:" {
+            let audio = workbench.selected?.audio
+            item.title = audio == .mute ? "Unmute" : "Mute"
+            return workbench.selected?.state == .running && (audio == .on || audio == .mute)
+        }
         if item.representedObject as? String == "toggleTakeOver:" {
             guard let s = workbench.review.session else { item.title = "Take Over This Session's Device"; return false }
             item.title = workbench.review.isTaken(s) ? "Hand This Session's Device Back" : "Take Over This Session's Device"

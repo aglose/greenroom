@@ -98,7 +98,7 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `rail` | agent, `APK` optional | every button of the right rail leaves the window's shape alone | hand | 3 min |
 | `claude` | win | Claude Code's sessions from fixture files, FSEvents | hand | 37 s |
 | `resize` | win, `APK` optional | the window takes every width down to its minimum | hand | 16 s |
-| `scripts` | apk | per-device app data, variables and scripts | CI | 31 s |
+| `scripts` | apk | per-device app data, variables and scripts, the mute button | CI | 31 s |
 | `sessions` | apk | worktrees as sessions, data slots, the warm limit | hand | 35 s |
 | `builds` | apk | recipes run, logged, cancelled, queued; `local.sh` on a stand-in `gradlew` | hand | 45 s |
 | `main` | apk | main's row, built by itself and kept built | hand | 15 s |

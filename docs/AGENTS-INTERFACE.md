@@ -346,7 +346,7 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
 | `background` | scheduled jobs, services and alarms; `run_job` runs a job now |
 | `clipboard` | the device's clipboard, or `text` to set it |
 | `inspect` | one node (`ref` or `text`): kind, text (never a password field's), hint, content description, resource id, bounds, where a tap lands, the box that takes it, and accessibility problems (no label, under 48 dp) |
-| `set` | also takes the Device pane's controls: `statusbar`, `navbar`, `keyboard`, `layoutbounds`, `clock` (ISO 8601 or `real`), `thermal`, `bluetooth`, `fold`, `tilt`, `shake`, `light`, `proximity`, `camera`, `biometrics`, `lowmemory`, `push` (a notification's text), `notification` (opens the last) |
+| `set` | also takes the Device pane's controls: `statusbar`, `navbar`, `keyboard`, `layoutbounds`, `clock` (ISO 8601 or `real`), `thermal`, `bluetooth`, `fold`, `tilt`, `shake`, `light`, `proximity`, `camera`, `biometrics`, `audio` (`mute` or `unmute`, at once; one started with `--audio off` refuses it), `lowmemory`, `push` (a notification's text), `notification` (opens the last) |
 | `devtools` | the developer hooks: `status`, `adb_on` (answers `adb connect localhost:PORT`), `adb_off`, `debugger_on` (a JDWP port for Remote JVM Debug), `debugger_off`, `har_record`, `har_save`, `har_stop`, `har_list`, `har_replay` (`name` from `har_list`). Each but the reading ones restarts the app with the same options and data, and the answer starts with the restarted simulator's id. HARs are kept in the engine's `hars` folder; an agent replays only those, never a file it names |
 | `recorder` | the flight recorder: `status`, `on`, `off`, `save` (answers the recording's name), `list` |
 | `replay` | replays a saved recording headless on its own build or `apk`, and answers `same`, `diverged` (point, pixels), `crashed` or `cannot replay`. It waits up to `timeout_s` (200 s); calling again with the same recording joins it |
@@ -357,7 +357,7 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
 
 | Tool | |
 | --- | --- |
-| `app` | the version, the engine's, the state folder, what the person sees on the stage (the devices, waiting for an agent, the Connect screen, the APK screen), and every app setting with its value. `setting` and `value` change `sessions_warm`, `complete_on_merge`, `jobs_at_once`, `evidence_cap_gb`, `build_timeout_minutes`, `reopen_last`, `app_icon`, `update_checks`. `crash_reports`, `usage_reports`, `claude_sessions`, `t3_sessions`, `watch_ci`, `post_verdict` and `agents_paused` are answered and never set |
+| `app` | the version, the engine's, the state folder, what the person sees on the stage (the devices, waiting for an agent, the Connect screen, the APK screen), and every app setting with its value. `setting` and `value` change `sessions_warm`, `complete_on_merge`, `jobs_at_once`, `evidence_cap_gb`, `build_timeout_minutes`, `reopen_last`, `start_muted` (simulators start muted, unless their launch options name `--audio`), `app_icon`, `update_checks`. `crash_reports`, `usage_reports`, `claude_sessions`, `t3_sessions`, `watch_ci`, `post_verdict` and `agents_paused` are answered and never set |
 | `workspace` | a repository's settings (default: the connection's; `repo` names another by folder name or path, so an agent outside every worktree can use it). Settable: `base_ref`, `module`, `variant`, `default_recipe`, `auto`, `walk_with_data`, `quick_walk`, `keep_main`, `unsigned_baseline`, `skip_local_apk_scan`, `disable_local_builds`, `ci_workflow`, `ci_artifact`, `ci_apk`. The skin, options and default launch profile are `launch_settings`. `base_ref` is followed by a note when there is no such branch here, or when the remote's default branch is another |
 | `sessions` | every repository with its sessions (branch, title, build and whether it is stale, simulator, pull request, the walk of its newest build, and where the sidebar files it when that is not Quiet: `ready for review: 5 of 5 checks passed`, `needs you: Codex is waiting for you`, `working: …`), its main build and the pull requests Greenroom holds |
 | `session_action` | by `session` (a branch, title or worktree path; default the connection's): `open`, `close`, `build` (queued, not waited for), `cancel_build`, `walk`, `stop_walk`, `show`, `hide`; and `add_repository` with `path` |
@@ -409,7 +409,8 @@ line that begins `--- the app restarted its own process`.
 
 What was the old process's is gone, for an agent to set again if it needs it: references, network rules and
 conditions, device settings changed since the launch, the clock, the flight recorder, the status, a highlight. `adb`
-has another port (`devtools` answers it). The exchanges `network` lists from before are `(dropped)`, and the new
+has another port (`devtools` answers it). Sound that was muted or unmuted stays so once Greenroom is connected to
+the new process. The exchanges `network` lists from before are `(dropped)`, and the new
 ones are numbered on. A recording of the screen goes on.
 
 The engine takes more than three restarts within a minute for a loop: the fourth ends the simulator, and `simulators`

@@ -146,6 +146,7 @@ struct SettingsView: View {
     @State private var claudeSessions = ClaudeSessions.shared.enabled
     @State private var t3Sessions = T3Sessions.shared.enabled
     @State private var reopenLast = LastOpened.enabled
+    @State private var startsMuted = LaunchSettings.startsMuted
     @State private var autoArchive = UserDefaults.standard.object(forKey: SessionsController.completeOnMergeKey) as? Bool ?? true
     @State private var notifySessions = Notifier.enabled
     @State private var groupByRepository = CheckedDefault.bool(SessionsController.groupByRepositoryKey)
@@ -169,6 +170,7 @@ struct SettingsView: View {
         usage = Reports.shared.usage
         automatic = Updates.shared.checksAutomatically
         reopenLast = LastOpened.enabled
+        startsMuted = LaunchSettings.startsMuted
         sessionsWarm = max(1, min(6, UserDefaults.standard.object(forKey: "sessionsWarm") as? Int ?? 3))
         variableCount = Variables.shared.names().count
         let scripts = Scripts.list(in: Scripts.folder)
@@ -311,6 +313,15 @@ struct SettingsView: View {
                     isOn: $reopenLast
                 )
                 .onChange(of: reopenLast) { _, on in LastOpened.enabled = on }
+            }
+
+            SettingsCard {
+                settingsToggleRow(
+                    title: "Start simulators muted",
+                    subtitle: "An app's sound is not played until you unmute its simulator. A launch whose options name --audio starts as they say. Those running now stay as they are, and screen map walks, replays and test runs are not changed.",
+                    isOn: $startsMuted
+                )
+                .onChange(of: startsMuted) { _, on in LaunchSettings.startsMuted = on }
             }
 
             SettingsCard {

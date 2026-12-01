@@ -25,10 +25,15 @@ enum DevHooksCheck {
 
             // 2. adb.
             var sim = first
+            // Muted first: it stays so through the relaunches below.
+            first.send("audio mute")
+            guard await wait("the mute", 20, { first.audio == .mute }) else { return finish(false) }
             hooks.connectADB(sim)
             guard await wait("the relaunch with adb", 120, { wb.selected !== sim && ready(wb.selected) }), let withADB = wb.selected,
                   await wait("the adb port", 60, { hooks.adbPort(of: withADB) != nil }), let port = hooks.adbPort(of: withADB) else { return finish(false) }
             say("adb port \(port); old simulator ended: \(!first.isAlive); simulators on stage: \(Engine.shared.simulators.count)")
+            guard await wait("the relaunched simulator to be muted as the one before it was", 20, { withADB.audio == .mute }) else { return finish(false) }
+            say("muted before the relaunch, muted after it")
             sim = withADB
             try? await Task.sleep(nanoseconds: 800_000_000)
             capture(dir.appendingPathComponent("d1-adb.png"))
