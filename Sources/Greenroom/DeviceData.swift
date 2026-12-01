@@ -81,12 +81,21 @@ enum DeviceData {
     /// relaunch (same options, same slot) starts its new simulator only after the old one has exited.
     static func release(_ sim: Simulator) {
         guard let slot = DevHooks.value("--data-slots", in: sim.options), isThrowaway(slot) else { return }
+        release(slot, looks: 1)
+    }
+
+    /// Something of the engine can still hold the slot's lock when the app looks, ten seconds after the simulator
+    /// ended (a busy Mac, a program the engine left to finish): one look then left the copy, a few hundred MB, until
+    /// the app was next opened. So it looks again, six times in all, a minute.
+    private static func release(_ slot: String, looks: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
             let engine = Engine.shared
             let used = (engine.simulators + engine.closing).contains { $0.isAlive && DevHooks.value("--data-slots", in: $0.options) == slot }
-            guard !used, !isHeld(slot) else { return }
+            guard !used, !isHeld(slot) else { return }   // another simulator's: its own ending asks again
             let root = engine.engineState.appendingPathComponent("cache/data", isDirectory: true)
-            DispatchQueue.global(qos: .utility).async { remove(slot, in: root) }
+            DispatchQueue.global(qos: .utility).async {
+                if !remove(slot, in: root), looks < 6 { release(slot, looks: looks + 1) }
+            }
         }
     }
 
@@ -105,16 +114,20 @@ enum DeviceData {
         }
     }
 
-    /// Every folder of `slot` (`<slot>-N`, `<slot>-N.device`) in every package, unless an engine holds it.
-    private static func remove(_ slot: String, in root: URL) {
+    /// Every folder of `slot` (`<slot>-N`, `<slot>-N.device`) in every package, unless an engine holds it. Says
+    /// whether none was left for being held.
+    @discardableResult
+    private static func remove(_ slot: String, in root: URL) -> Bool {
         let fm = FileManager.default
+        var all = true
         for pkg in (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
             for e in (try? fm.contentsOfDirectory(at: pkg, includingPropertiesForKeys: nil)) ?? [] where e.lastPathComponent.hasPrefix(slot + "-") {
                 let data = e.lastPathComponent.hasSuffix(".device") ? pkg.appendingPathComponent(String(e.lastPathComponent.dropLast(7))) : e
-                guard !inUse(data) else { continue }
+                guard !inUse(data) else { all = false; continue }
                 try? fm.removeItem(at: e)
             }
         }
+        return all
     }
 
     /// Whether a running engine holds the slot folder: each holds a lock on its `.lock` (as the engine's ctl.py tests).

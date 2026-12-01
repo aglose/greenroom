@@ -10,7 +10,7 @@ of its own), and the session tools: session, build (a stand-in recipe), changes 
 a base that differs through crawl.py's --base-option), screenshot's screen, and the recording of the agent's session;
 without it, the interface itself against the person's own state folder.
 Starts Greenroom (its executable, in the background) if it is not running, and quits the copy it started."""
-import glob, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, zipfile
+import fcntl, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, zipfile
 
 exe, apk = sys.argv[1], sys.argv[2]
 
@@ -1325,8 +1325,48 @@ def checkpoints(a, away, trees, state_dir, root, apk, other_signer, slot, wait, 
     expect("the last one deleted, the app has none", not err and err2 and "it has none" in t2 and os.listdir(store) == [], t + "\n" + t2)
     for s in (again, other, again_fresh):
         a.call("close", sim=s or "none")
-    expect("a copy goes when its simulator is closed", wait(lambda: not any(p and os.path.exists(p) for p in (copy, copy2)), 40), str(glob.glob(data + "/*/gc*")))
+    # The app looks ten seconds after an engine has exited, and again while the copy is held. How long an engine takes
+    # to exit is the Mac's to say (a busy one took more than the 40 s this step once gave the two together), so the
+    # two are told apart: first no engine holds a copy's lock, then the copies go.
+    def let_go(p):
+        try:
+            with open(p + "/.lock", "r+") as f:
+                fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+    began = time.time()
+    exited = wait(lambda: all(let_go(p) for p in (copy, copy2) if p), 120)
+    exit_took = time.time() - began
+    gone = wait(lambda: not any(p and os.path.exists(p) for p in (copy, copy2)), 45)
+    expect("a copy goes when its simulator is closed", exited and gone,
+           f"engines let go: {exited} after {exit_took:.0f} s; gone {time.time() - began:.0f} s after the close: {gone}; left: {glob.glob(data + '/*/gc*')}")
     expect("... the session's data does not", has(own, "signed-in-marker"))
+    # Something still holds the copy's lock when the app looks, ten seconds after its simulator ended (the engine's
+    # own programs can, on a busy Mac). One look then left the copy until the app was opened again: it looks again.
+    t, err = away.call("launch", apk=apk, fresh=True)   # from no session: a copy of its own, which goes when it closes
+    held_sim = sim_in(t)
+    held = folder_of(held_sim)
+    lock = None
+    if held and os.path.basename(held).startswith("gf") and os.path.exists(held + "/.lock"):
+        lock = open(held + "/.lock", "r+")
+        away.call("close", sim=held_sim)
+        def taken():
+            try:
+                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except OSError:
+                return False
+        got = wait(taken, 30)   # the engine lets go of it as it exits
+        time.sleep(14)          # past the app's first look
+        still = os.path.exists(held)
+        lock.close()
+        expect("a copy that is still held when the app first looks is left then, and goes at a later look",
+               got and still and wait(lambda: not os.path.exists(held), 40), f"lock taken {got}, there after the first look {still}, there now {os.path.exists(held)}")
+    else:
+        expect("a fresh launch from no session has a copy of its own, with a lock to hold", False, f"{held}\n{t}")
 
 def mp4_has_video(path):
     """A video track: a `hdlr` box whose handler type is `vide`, inside a file with a `moov`."""
