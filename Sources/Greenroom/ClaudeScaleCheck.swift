@@ -6,7 +6,8 @@ import Foundation
 /// group, kept here to compare with), on records made up at random and on the cases that matter; that four times the
 /// records take about four times as long and not sixteen; that a second read of 1,200 made-up transcripts opens
 /// none of them and stays short; and that a read after the watcher's events asks only the files they name, counted
-/// and not timed, finds what a read of everything finds, and gives way to one when the events cannot be gone by.
+/// and not timed, finds what a read of everything finds (a transcript renamed in letter case only among them), and
+/// gives way to one when the events cannot be gone by.
 /// Files are written to a temporary folder and removed; the real `~/.claude` is never read. No window, no engine.
 /// One `[greenroom] claude-scale: ok|FAIL ...` line per step; exits 0 or 1.
 enum ClaudeScaleCheck {
@@ -185,6 +186,17 @@ enum ClaudeScaleCheck {
                "a removed file, a renamed file, a renamed folder and a folder moved away are followed (\(fewer.sessions.count) sessions)")
         expect(fewer.opened.count == 5 && fewer.asked == 11 && fewer.listed == 1,
                "and cost the renamed file and the four under the folder's new name (opened \(fewer.opened.count), asked \(fewer.asked), listed \(fewer.listed))")
+
+        // A transcript renamed in letter case only. Where the volume does not tell case apart the old name still
+        // answers, and the event names both: it was two sessions until everything was read. (Where the volume does
+        // tell them apart this is a plain rename.)
+        let lower = transcript(14, 0), upper = project(14).appendingPathComponent("FIXTURE-14-0.jsonl")
+        let moved14 = rename(lower.path, upper.path) == 0
+        let blind = fm.fileExists(atPath: lower.path)
+        let recased = read(heard(lower, upper))
+        expect(moved14 && has(recased.sessions, "FIXTURE-14-0") && !has(recased.sessions, "fixture-14-0") && recased.sessions.count == fewer.sessions.count
+               && recased.sessions == whole() && recased.asked == 2 && recased.listed == 0,
+               "a transcript renamed in letter case only is one session, by its new name (\(recased.sessions.count) sessions, asked \(recased.asked); this volume \(blind ? "does not tell" : "tells") case apart)")
 
         // A transcript grows old: no event, and no file asked.
         let old = transcript(11, 0)
