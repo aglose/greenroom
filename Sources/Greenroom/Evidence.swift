@@ -1290,7 +1290,7 @@ final class Evidence: NSObject, NSMenuItemValidation {
     @objc private func openChangesClicked(_ sender: NSButton) {
         guard let path = sender.identifier?.rawValue, let s = controller?.sessions.first(where: { $0.worktree.path == path }) else { return }
         guard let wb = controller?.workbench else { return }
-        if wb.changesSheet.isOpen, wb.changesSheet.session?.worktree.path == path { return }
+        if let sheet = wb.changesSheetIfBuilt, sheet.isOpen, sheet.session?.worktree.path == path { return }
         wb.showChanges(of: s)
     }
 
