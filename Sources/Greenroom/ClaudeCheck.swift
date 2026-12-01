@@ -6,7 +6,8 @@ import AppKit
 /// unknown fields), and a temporary git repository with matching worktrees. Checks that the right rows get the right
 /// title and status, that the broken files change nothing, that files nothing can read leave plain rows with a line
 /// saying so, that a change of a file shows up through FSEvents and is read by asking that file alone, that a new
-/// project folder, its removal, and a root made after watching began show up that way too, that a repository with
+/// project folder, its removal, and a root made after watching began show up that way too, that a new title is told
+/// once however slow git is over the offers and whatever is read meanwhile, that a repository with
 /// sessions is offered and added on a click's call, and that with the switch off no fixture file is opened. The real `~/.claude` and the real
 /// Claude app folder are never read (`ClaudeSessions` points at nothing under any `--*-check`). One
 /// `[greenroom] claude: ok|FAIL ...` line per step, then `claude check: PASS|FAIL`; exits 0 or 1.
@@ -287,6 +288,51 @@ enum ClaudeCheck {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             claude.onChange = told
             expect(count == 1, "a reload tells its listener once (\(count))")
+
+            // 5d. A change is told however long git takes over the offers, and whatever is read meanwhile. One write
+            // gives a row a new title and adds a session in a folder git was not yet asked about, so the working out
+            // of the offers that follows waits for git (here, until it is let go). Then the transcript is written to
+            // in a way no row shows, as a busy session does every second: the read that follows began while the
+            // offers were being worked out, which dropped them and the one telling of the title with them.
+            var held = true
+            claude.mainCheckout = { folder in
+                guard folder.lastPathComponent == "slow" else { return await Git.mainCheckout(of: folder) }
+                while held { try? await Task.sleep(nanoseconds: 50_000_000) }
+                return nil
+            }
+            var tells = 0
+            claude.onChange = { tells += 1; told?() }
+            let renamed = "Fixture: small, renamed"
+            func writeSmall(more: Int) {
+                var lines: [[String: Any]] = [["type": "user", "cwd": wt("small").path, "gitBranch": "feat-small"]]
+                for _ in 0..<more { lines.append(["type": "assistant", "cwd": wt("small").path]) }
+                lines.append(["type": "custom-title", "customTitle": renamed])
+                put(lines.map { String(data: try! JSONSerialization.data(withJSONObject: $0), encoding: .utf8)! }.joined(separator: "\n") + "\n",
+                    at: full.projects.appendingPathComponent("-fixture-wt-small/cli-small.jsonl"))
+            }
+            func smallActivity() -> Date? { claude.sessions.first { $0.ids.contains("cli-small") }?.lastActivity }
+            let slow = base.appendingPathComponent("slow", isDirectory: true)
+            try? fm.createDirectory(at: slow, withIntermediateDirectories: true)
+            put("{\"type\":\"user\",\"cwd\":\"\(slow.path)\"}\n", at: full.projects.appendingPathComponent("-fixture-slow/cli-slow.jsonl"))
+            writeSmall(more: 1)
+            let read = await wait("the new title to be read", 12) { claude.sessions.contains { $0.title == renamed } && claude.sessions.contains { $0.ids.contains("cli-slow") } }
+            let before = smallActivity()
+            writeSmall(more: 2)
+            let readAgain = await wait("the read after a write no row shows", 12) { smallActivity() != before }
+            let early = tells
+            held = false
+            _ = await wait("the change to be told", 6) { tells > 0 }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            expect(read && readAgain && tells == 1 && row("small")?.title == renamed,
+                   "a new title is told once, though git was slow over the offers and a read began meanwhile (told \(tells) time(s), \(early) before git answered; small: \(row("small")?.title ?? "?"))")
+            // And a write that shows nothing new still tells no one.
+            let then = smallActivity(), toldThen = tells
+            writeSmall(more: 3)
+            let readQuietly = await wait("the read after another such write", 12) { smallActivity() != then }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            expect(readQuietly && tells == toldThen, "a write that changes nothing a row shows is read and tells no one (told \(tells - toldThen) time(s))")
+            claude.onChange = told
+            claude.mainCheckout = { await Git.mainCheckout(of: $0) }
 
             // 6. A repository with sessions that was not added is offered; adding it takes the offer away.
             put(json: ["title": "Fixture: other one", "cwd": other.path, "originCwd": other.path, "lastActivityAt": hourAgo], at: full.desktop.appendingPathComponent("local_fixture-other.json"))

@@ -297,8 +297,22 @@ enum ClaudeReader {
             if kind == transcripts, names.isEmpty { return false }
             let path = names.isEmpty ? source.root.path : source.root.path + "/" + names.joined(separator: "/")
             let url = URL(fileURLWithPath: path)
-            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
+            var values = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey, .nameKey])
             count(asked: 1)
+            // A volume that does not tell letter case apart answers for a name the item does not have: a transcript
+            // renamed in case only answered for its old name and its new, an event named both, and it was two
+            // sessions until everything was read. By a name that is its own but for the case, it is not there.
+            // The item is then asked by its own name with what was just learned of it, which costs no call: an event
+            // can name a transcript by a name it does not have and never by its own (a file moved over one whose name
+            // differs in case keeps that one's name), and its row would otherwise wait for a read of everything.
+            var own: (path: String, url: URL, values: URLResourceValues)?
+            if let last = names.last, let found = values, let name = found.name, name != last, name.caseInsensitiveCompare(String(last)) == .orderedSame {
+                if file, found.isDirectory != true, (name as NSString).pathExtension == source.ext, name.hasPrefix(source.prefix) {
+                    let path = (path as NSString).deletingLastPathComponent + "/" + name
+                    own = (path, URL(fileURLWithPath: path), found)
+                }
+                values = nil
+            }
             if folder {
                 // What was under it is looked for again, unless it is a file of the source and so never was a folder.
                 var dropped: [String] = []
@@ -323,6 +337,10 @@ enum ClaudeReader {
                     let at = position(of: path, in: listing.files[kind])
                     if at.found { listing.files[kind].remove(at: at.index) }
                     cache.entries[path] = nil
+                }
+                if let own {
+                    insert(own.path, into: &listing.files[kind])
+                    ask(own.url, own.path, kind, cache, now, values: own.values)
                 }
             }
         }
@@ -721,7 +739,15 @@ final class ClaudeSessions {
     private var scans = 0
     private let cache = ClaudeReader.Cache()
     private var generation = 0
+    /// Which working out of the offers is the latest (the main thread's): that one publishes and tells `onChange`,
+    /// an earlier one stops. Its own count and not `generation`, which every read moves on: a read that then finds
+    /// nothing a row shows changed starts no working out of its own, so the one it had dropped was the only one
+    /// that would have told of the change before it, and the rows kept their old titles.
+    private var offersRun = 0
     private var mainCheckouts: [String: URL?] = [:]
+    /// The main checkout of a folder, as git gives it. A check puts a slow one here: that a change is told however
+    /// long git takes, and whatever is read meanwhile, cannot be held with a git that answers at once.
+    var mainCheckout: @MainActor (URL) async -> URL? = { await Git.mainCheckout(of: $0) }
     private var loadedOnce = false
 
     deinit { stopWatching() }
@@ -745,6 +771,7 @@ final class ClaudeSessions {
         let mine = generation
         guard enabled else {
             sessions = []; note = nil; offers = []; loadedOnce = false
+            offersRun += 1   // offers being worked out are of sessions no longer shown
             onChange?()
             return
         }
@@ -778,7 +805,7 @@ final class ClaudeSessions {
                 self.note = result.seen > 0 && result.parsed == 0
                     ? "Claude Code's session files could not be read (a newer version?), so rows show branches."
                     : nil
-                self.refreshOffers(mine)   // tells `onChange`, once, when the offers are known
+                self.refreshOffers()   // tells `onChange`, once, when the offers are known
             }
         }
     }
@@ -847,19 +874,25 @@ final class ClaudeSessions {
     /// The workspaces changed: the offers are worked out again from the sessions already read.
     func workspacesChanged() {
         guard enabled else { return }
-        refreshOffers(generation)
+        refreshOffers()
     }
 
     /// Android repositories (`AndroidProject.isApp`) with live-ish Claude sessions (not archived, active in the last 30
     /// days or running) that are not among `workspaces`' main checkouts. The main checkout of a folder is asked of git once.
-    private func refreshOffers(_ mine: Int) {
+    ///
+    /// It ends by telling `onChange`, which is the one telling of the sessions it was begun for as well, so it must
+    /// not be lost: only a later working out takes its place (that one tells), never a read that began meanwhile.
+    /// Each main checkout is kept as it is learned and not at the end, so that one whose place was taken leaves
+    /// the next less to ask: with many folders to learn and changes coming faster than git answered for them all,
+    /// none ever ended, nothing was kept, and each began again from the first folder.
+    private func refreshOffers() {
+        offersRun += 1
+        let mine = offersRun
         let added = Set(workspaceRoots().map { $0.resolvingSymlinksInPath().path })
         let cutoff = Date().addingTimeInterval(-30 * 86_400)
         let recent = sessions.filter { !$0.archived && ($0.running || ($0.lastActivity ?? .distantPast) > cutoff) }
-        let known = mainCheckouts
         Task { @MainActor in
             var found: [String: (URL, Int)] = [:]
-            var learned = known
             var done = Set<String>()
             var perFolder: [String: Int] = [:]
             for s in recent { perFolder[s.folder.path, default: 0] += 1 }
@@ -868,17 +901,27 @@ final class ClaudeSessions {
                 guard !done.contains(key) else { continue }
                 var repo: URL?
                 if let r = s.repository, FileManager.default.fileExists(atPath: r.path) { repo = r }
-                else if let cached = learned[key] { repo = cached }
-                else { repo = await Git.mainCheckout(of: s.folder)?.resolvingSymlinksInPath(); learned[key] = .some(repo) }
+                else if let cached = self.mainCheckouts[key] { repo = cached }
+                else {
+                    let answer = await self.mainCheckout(s.folder)?.resolvingSymlinksInPath()
+                    // A later working out may have asked of the same folder and been answered first. That git found
+                    // nothing this time (it can run out of time) does not take away what it found then.
+                    if answer != nil || self.mainCheckouts.index(forKey: key) == nil { self.mainCheckouts[key] = .some(answer) }
+                    guard mine == self.offersRun else { return }
+                    repo = self.mainCheckouts[key] ?? nil
+                }
                 guard let repo else { continue }
                 _ = done.insert(key)
                 if added.contains(repo.path) { continue }
                 // Only a repository with an app to run is worth offering (an added one shows whatever it is).
-                if found[repo.path] == nil, !(await Task.detached(priority: .utility) { AndroidProject.isApp(repo) }.value) { continue }
+                if found[repo.path] == nil {
+                    let app = await Task.detached(priority: .utility) { AndroidProject.isApp(repo) }.value
+                    guard mine == self.offersRun else { return }
+                    if !app { continue }
+                }
                 found[repo.path] = (repo, (found[repo.path]?.1 ?? 0) + (perFolder[key] ?? 0))
             }
-            guard mine == self.generation else { return }
-            self.mainCheckouts = learned
+            guard mine == self.offersRun else { return }
             self.offers = found.values.map { ClaudeOffer(repository: $0.0, count: $0.1) }.sorted { ($0.count, $1.repository.path) > ($1.count, $0.repository.path) }
             self.onChange?()
         }
