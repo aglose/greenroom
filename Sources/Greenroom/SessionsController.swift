@@ -76,7 +76,7 @@ final class SessionsController {
     let evidence = Evidence()
 
     /// The session the person last went to, by its worktree's path (a row clicked, ⌘n, ⌘'): it may have no simulator.
-    var focus: String?
+    var focus: String? { didSet { if focus != oldValue { TimeOnSession.shared.changed() } } }
     /// The session the person went to that has no simulator: the stage is about it until a simulator is chosen.
     private(set) var staged: String?
     /// That session, while it still has no simulator.
@@ -123,6 +123,11 @@ final class SessionsController {
         workspaces = store.loadWorkspaces()
         WorkStore.shared.use(root: store.root)
         WorkStore.shared.onChange = { [weak self] in self?.noteAttention(); self?.onChange?() }   // a group is entered when its cause happens, not when the rows are next drawn
+        SummaryStore.shared.use(root: store.root)
+        SummaryStore.shared.describe = { [weak self] in self?.summaryFacts($0) }
+        TimeOnSession.shared.chosen = { [weak self] in self?.focus }
+        // A check moves a clock of its own: the app's follows the person, and a check has none.
+        if !CheckedDefault.inCheck { TimeOnSession.shared.start() }
         Notifier.start()
         startAttentionClock()
         ciWatch.start()
@@ -222,6 +227,7 @@ final class SessionsController {
         self.store = store
         evidence.store = store
         WorkStore.shared.use(root: store.root)
+        SummaryStore.shared.use(root: store.root)
         ciWatch.reset()
         entered = [:]
         attentionSeen = false
@@ -915,6 +921,15 @@ final class SessionsController {
     func session(containing folder: URL) -> Session? {
         guard let path = ClaudeSessions.owner(of: folder, among: sessions.map(\.worktree)) else { return nil }
         return sessions.first { $0.worktree.resolvingSymlinksInPath().path == path }
+    }
+
+    /// What the Summary keeps a session under: its repository and branch. The repository's own checkout on its
+    /// base branch is nobody's task, and has no entry.
+    func summaryFacts(_ worktree: String) -> SummaryStore.Facts? {
+        guard let s = sessions.first(where: { $0.worktree.path == worktree }) else { return nil }
+        if s.isMain, let b = s.branch, workspace(at: s.workspace)?.baseRefs.contains(b) == true || b == "main" || b == "master" { return nil }
+        let branch = s.branch ?? s.worktree.lastPathComponent
+        return SummaryStore.Facts(id: s.workspace.path + "|" + branch, repository: s.workspace.lastPathComponent, branch: branch, merged: s.prMerged)
     }
 
     func session(atWorktree folder: URL) -> Session? {

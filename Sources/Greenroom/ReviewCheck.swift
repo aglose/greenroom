@@ -371,6 +371,11 @@ enum ReviewCheck {
             expect(w.review?.answer == .approved && w.review?.head == trip.head && sessions.approvalStands(trip), "Approve answers it, for the commit the session is at")
             expect(state()?.verdict == .approved && state()?.headline.hasPrefix("Approved") == true && sessions.loop(for: trip).last?.detail == "approved", "the panel and the loop say approved")
             expect(store.deliver(tripPath, via: "turn end").map { WorkStore.words($0).text } == "approved", "the agent is told: approved")
+            // What the session took is kept for the Summary window, under its repository and branch.
+            let took = SummaryStore.shared.entries.first { $0.branch == "feat/trip-rename" }
+            expect(took?.repository == "homesafe" && took?.title == "Rename a trip" && took?.rework == 1 && took?.asked == 2 && took?.approved != nil && took?.outcome == "Approved"
+                   && !SummaryStore.shared.entries.contains { $0.branch == "main" },
+                   "the Summary has the session: a round of rework, two reviews asked for, approved; the repository's own checkout is not in it: \(took.map { "\($0.rework)/\($0.asked) \($0.outcome)" } ?? "none")")
 
             // Ready by its turn's end, with no review asked for: the answer is kept for the agent all the same.
             build(total)
@@ -441,6 +446,7 @@ enum ReviewCheck {
             expect(asked().last { $0.hasPrefix("pr merge") } == "pr merge 12 --squash --match-head-commit \(trip.head)", "it merges that pull request, that way, at the commit the session is at: \(asked().last { $0.hasPrefix("pr merge") } ?? "-")")
             _ = await wait("merged shown") { review.model.merge.merged }
             expect(wb.lastSaid == "Merged #12 into main" && review.model.merge.merged && !review.model.merge.canMerge && review.model.merge.blocked == "Merged", "and the panel says it is merged: \(wb.lastSaid) | \(review.model.merge)")
+            expect(SummaryStore.shared.entries.first { $0.branch == "feat/trip-rename" }?.outcome == "Merged", "... and so does the Summary")
             // A commit nobody approved here, with a failing check on GitHub: the question says both.
             writePR(head: total.head, checks: #"[{"__typename":"StatusContext","state":"FAILURE"}]"#)
             clock = clock.addingTimeInterval(120)

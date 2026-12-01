@@ -51,6 +51,14 @@ version of it and adds the workbench.
   that built the app) says so. **Post What Was Checked** in the session panel adds all of that to the pull
   request as a comment from your GitHub account, with your approval for the commit, for the people who do not
   have Greenroom open; Settings > Agents can do it whenever you approve or merge. No agent tool posts it.
+- **Summary** (Window > Summary, or ⌘K) says what each session took, so a way of working can be judged by
+  numbers: your time on it (the minutes it was the chosen session with Greenroom in front, while you were at the
+  Mac; time in the agent's own window is not Greenroom's to see), the rounds of rework (the times you asked for
+  changes, and how many of those came after every criterion had passed), what the checks missed (your own count,
+  set in the row), the issues you filed about Greenroom meanwhile, and the spec's criteria as they last stood. A
+  session stays in it after its worktree is gone. Refresh asks GitHub (`gh`, your sign-in) for the issues you
+  filed in Greenroom's repository and how many are solved; nothing asks until you press it. Copy as Markdown
+  gives the table and the totals for a report.
 - **Take Over.** The strip over a session's device says who is driving it. Take Over makes that one session's
   agent wait (it can still read the screen) while every other session's goes on; Hand Back lets it act again and
   tells it so. Agents on different devices never wait for each other.
