@@ -82,13 +82,15 @@ A fix for a cost that grows with a number gets a check of that growth beside it 
 times the time), not only a faster figure: the figure passes on a small Mac's small state and the growth does not.
 
 ## What is known (2026-11-30, debug build, this Mac)
-- Idle with one device and every pane in turn: 0.3% to 1.0% of a core. Footprint 104 MB with the window up, 122 MB
-  with a device.
+- Idle with one device and every pane in turn: 0.3% to 1.0% of a core. Footprint 47 MB with the window up, 58 MB
+  with a device, 90 MB once every pane has been opened (a pane stays built).
 - A Claude session writing beside 1,200 transcripts: 0.4% to 1.2% of a core. It was 3.4% while every read listed
   300 folders and asked 1,230 files their time, and 22% with the join that looked at every group for every record.
   A read that follows the watcher's events asks only the files they name; everything is read again every 5 minutes.
-- The first second builds about 85 MB of heap before any session exists; laying out the whole window at once
-  (`window.contentViewController = split`, then its size) is about 38 MB of it, in Auto Layout's own tables.
-- When the window first shows, about 112 MB of graphics memory is held for a second, then given back: the peak
-  (232 MB at launch) is that, not the heap.
+- The right-hand panes and the full-stage sheets are built when first shown. Built with the window they were four
+  fifths of its 11,700 layout constraints, and laying them all out at once was 37 MB of Auto Layout's own tables:
+  the window was up at 99 MB. A pane's first opening costs 26 to 116 ms.
+- When the window first shows, about 110 MB of graphics memory is held for a second, then given back: the peak
+  (190 MB at launch) is that, not the heap. The same happens for a moment now and then later; `--perf-check` reads
+  a step's footprint again when it is over its budget.
 - No leak was found in a copy that had run for an hour.
