@@ -45,6 +45,8 @@ if arguments.contains("--device-shape-check") { DeviceShapeCheck.run() }
 if let i = arguments.firstIndex(of: "--highlight-check") {
     HighlightCheck.run(dir: i + 1 < arguments.count && !arguments[i + 1].hasPrefix("--") ? URL(fileURLWithPath: arguments[i + 1]) : nil)
 }
+// `Greenroom --recent-labels-check`: what the sidebar's Recent rows say of an APK, from made-up worktrees and builds (RecentLabelsCheck).
+if arguments.contains("--recent-labels-check") { RecentLabelsCheck.run() }
 // `Greenroom --git-check`: git's turns beside a scan of every worktree, and a timeout with the thread pool full (GitCheck).
 if arguments.contains("--git-check") { GitCheck.run() }
 // `Greenroom --claude-scale-check`: joining Claude Code's sessions costs in step with their number (ClaudeScaleCheck).

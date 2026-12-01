@@ -4,7 +4,11 @@ import AppKit
 /// person can also arrange them: drag a device by its body or caption to move it (it snaps to the stage's edges and
 /// to the other devices), drag the grip at its bottom right to resize it (it keeps its shape, never gets smaller than
 /// `SimulatorView.minimumLongSide` nor larger than the stage), and close it with the button at its top left. Once one
-/// is moved or resized, every device stays where it is until Tidy Up tiles them again.
+/// is moved or resized, every device stays where it is until Tidy Up tiles them again. The arrangement can also be
+/// made smaller or larger as one (a pinch, ⌘-scroll, Zoom to Fit): the devices keep their places among each other,
+/// and when the stage itself gets smaller (the window, a pane opening) they shrink together rather than pile up.
+/// While any two devices are over each other a Spread button stands at the stage's top: it moves them apart by the
+/// least that does it and makes the arrangement as large as the stage holds.
 final class SimulatorGrid: NSView {
     private(set) var views: [SimulatorView] = []
     private let placeholder = SimulatorView(frame: .zero)
@@ -12,11 +16,24 @@ final class SimulatorGrid: NSView {
     let memoryLabel = MemoryLabel()
     /// Closes a simulator (its close button or menu).
     var onClose: ((Simulator) -> Void)?
+    /// Shown only while devices put by hand are over each other: moves them apart (`spread`).
+    let spreadButton = GlassButton(symbol: "arrow.left.and.right", title: "Spread", label: "Move the simulators apart so none is over another, as large as the stage holds",
+                                   style: .accent, target: nil, action: nil)
+    /// Whether any two devices are over each other now (their bodies and captions, not the empty padding around them).
+    private(set) var hasOverlap = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         addSubview(placeholder)
         addSubview(memoryLabel)
+        spreadButton.onPress = { [weak self] in self?.spread() }
+        spreadButton.isHidden = true
+        spreadButton.alphaValue = 0
+        addSubview(spreadButton)
+        NSLayoutConstraint.activate([
+            spreadButton.centerXAnchor.constraint(equalTo: centerXAnchor),
+            spreadButton.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+        ])
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -138,8 +155,12 @@ final class SimulatorGrid: NSView {
         placeholder.frame = bounds
         memoryLabel.sizeToFit()
         memoryLabel.frame.origin = CGPoint(x: 16, y: 0)
-        guard !views.isEmpty else { return }
-        let target = canTidy && !bounds.isEmpty ? arrangedFrames() : tiledFrames()
+        guard !views.isEmpty else { noteOverlap(false); return }
+        let arranged = canTidy && !bounds.isEmpty
+        let target = arranged ? arrangedFrames() : tiledFrames()
+        // Tiles are never over each other. While a device is being dragged the button stays as it was: it is the
+        // person's own doing, and what they see when they let go is what counts.
+        if gesture == nil { noteOverlap(arranged && overlapping(target)) }
         let animate = animateNext && window != nil && !Design.reduceMotion && gesture == nil
         animateNext = false
         let fresh = arriving
@@ -213,32 +234,127 @@ final class SimulatorGrid: NSView {
     // MARK: Arranging
 
     private func arrangedFrames() -> [CGRect] {
-        // Devices that arrived since the arranging began are given a free spot at the others' usual size.
-        var taken = views.compactMap { v in v.simulator.flatMap { placements[ObjectIdentifier($0)] }.map { frame(v, $0) } }
-        var out: [CGRect] = []
-        for v in views {
-            guard let sim = v.simulator else { out.append(.zero); continue }
-            let id = ObjectIdentifier(sim)
-            if placements[id] == nil {
-                let p = freePlacement(for: v, avoiding: taken)
-                placements[id] = p
-                taken.append(frame(v, p))
+        // Devices that arrived since the arranging began are given a free spot on the stage as it is drawn now.
+        let fresh = views.filter { v in v.simulator.map { placements[ObjectIdentifier($0)] == nil } ?? false }
+        if !fresh.isEmpty {
+            settle()
+            for v in fresh {
+                guard let sim = v.simulator else { continue }
+                // On a stage with no room for it, the others are made smaller as one, toward the stage's corner,
+                // until there is (or they are at their minimum): a device that opens does not cover the others.
+                var spot = freeSpot(for: v, avoiding: placed().map { frame($0.view, $0.place) })
+                var steps = 0
+                while spot == nil, steps < 10 {
+                    let items = placed()
+                    let k = max(0.85, leastFactor(items))
+                    guard k < 0.999 else { break }
+                    for item in shiftedIn(items.map { ($0.view, scaled($0.view, $0.place, by: k, about: room.origin)) }) {
+                        if let s = item.view.simulator { placements[ObjectIdentifier(s)] = item.place }
+                    }
+                    spot = freeSpot(for: v, avoiding: placed().map { frame($0.view, $0.place) })
+                    steps += 1
+                }
+                let last = placed().last.map { frame($0.view, $0.place) } ?? .zero
+                placements[ObjectIdentifier(sim)] = spot ?? Placement(origin: CGPoint(x: last.minX + 32, y: last.minY + 32), longSide: usualLongSide(for: v))
             }
-            out.append(frame(v, placements[id]!))
+            save()
+        }
+        let now = drawn()
+        return views.map { v in v.simulator.flatMap { now[ObjectIdentifier($0)] }.map { frame(v, $0) } ?? .zero }
+    }
+
+    /// The room the devices have. A device's frame is its body with empty padding around it, so the frame may hang
+    /// over the stage's sides and top by part of that padding: the body then comes close to the edge, which it could
+    /// not when the whole frame was kept inside. Not over the bottom: the caption and the status are there.
+    var room: CGRect { CGRect(x: -16, y: -12, width: bounds.width + 32, height: bounds.height + 12) }
+
+    /// A placement's frame, exactly: the cell that holds a picture with its long side.
+    private func frame(_ v: SimulatorView, _ p: Placement) -> CGRect {
+        CGRect(origin: p.origin, size: v.cell(longSide: p.longSide).size)
+    }
+
+    private func union(_ items: [(view: SimulatorView, place: Placement)]) -> CGRect {
+        items.reduce(CGRect.null) { $0.union(frame($1.view, $1.place)) }
+    }
+
+    /// A placement made `k` times its size, its picture's centre moved as far from `anchor` in proportion. No device
+    /// gets smaller than its minimum (it then keeps that size and only moves).
+    private func scaled(_ v: SimulatorView, _ p: Placement, by k: CGFloat, about anchor: CGPoint) -> Placement {
+        func centre(_ origin: CGPoint, _ longSide: CGFloat) -> CGPoint {
+            let c = v.cell(longSide: longSide)
+            return CGPoint(x: origin.x + c.size.width / 2, y: origin.y + c.picture.y + (c.size.height - 2 * c.picture.y - 30) / 2)
+        }
+        let from = centre(p.origin, p.longSide)
+        let longSide = max(p.longSide * k, min(p.longSide, v.minimumLongSide))
+        let offset = centre(.zero, longSide)
+        return Placement(origin: CGPoint(x: anchor.x + (from.x - anchor.x) * k - offset.x, y: anchor.y + (from.y - anchor.y) * k - offset.y),
+                         longSide: longSide)
+    }
+
+    /// The largest factor from `low` to `high` at which the arrangement, scaled, is no larger than the room (`low`
+    /// when even that is too large). Found by halving: a larger factor never makes the arrangement smaller.
+    private func largestFitting(_ items: [(view: SimulatorView, place: Placement)], from low: CGFloat, to high: CGFloat, about anchor: CGPoint) -> CGFloat {
+        let space = room.size
+        func fits(_ k: CGFloat) -> Bool {
+            let u = union(items.map { ($0.view, scaled($0.view, $0.place, by: k, about: anchor)) })
+            return u.width <= space.width + 0.5 && u.height <= space.height + 0.5
+        }
+        if fits(high) { return high }
+        var lo = low, hi = high
+        for _ in 0..<14 { let mid = (lo + hi) / 2; if fits(mid) { lo = mid } else { hi = mid } }
+        return lo
+    }
+
+    /// The least factor that still changes something: below it every device is at its minimum.
+    private func leastFactor(_ items: [(view: SimulatorView, place: Placement)]) -> CGFloat {
+        min(1, items.map { $0.view.minimumLongSide / max($0.place.longSide, 1) }.min() ?? 1)
+    }
+
+    /// The arrangement moved as one, by the least that brings it into the room (its top left when it is larger).
+    private func shiftedIn(_ items: [(view: SimulatorView, place: Placement)]) -> [(view: SimulatorView, place: Placement)] {
+        let u = union(items), space = room
+        guard !u.isNull else { return items }
+        let x = min(max(u.minX, space.minX), max(space.maxX - u.width, space.minX))
+        let y = min(max(u.minY, space.minY), max(space.maxY - u.height, space.minY))
+        return items.map { ($0.view, Placement(origin: CGPoint(x: $0.place.origin.x + x - u.minX, y: $0.place.origin.y + y - u.minY), longSide: $0.place.longSide)) }
+    }
+
+    private func placed() -> [(view: SimulatorView, place: Placement)] {
+        views.compactMap { v in v.simulator.flatMap { placements[ObjectIdentifier($0)] }.map { (v, $0) } }
+    }
+
+    /// Where the devices are drawn now, from where they were put. On a stage that holds the arrangement that is
+    /// where they were put. On a smaller one (the window was made smaller, a pane opened) the whole arrangement is
+    /// made smaller about its corner and moved in, so the devices keep their places among each other; before, each
+    /// was pushed in by itself and they ended up over one another. Only what that cannot fit (every device at its
+    /// minimum) is then kept to the stage one by one. Nothing is stored: a stage that grows again shows them as put.
+    private func drawn() -> [ObjectIdentifier: Placement] {
+        var items = placed().map { (view: $0.view, place: Placement(origin: $0.place.origin, longSide: max($0.place.longSide, $0.view.minimumLongSide))) }
+        let space = room
+        let u = union(items)
+        if !u.isNull, u.width > space.width + 0.5 || u.height > space.height + 0.5 {
+            let k = largestFitting(items, from: leastFactor(items), to: 1, about: u.origin)
+            items = items.map { ($0.view, scaled($0.view, $0.place, by: k, about: u.origin)) }
+        }
+        var out: [ObjectIdentifier: Placement] = [:]
+        for item in shiftedIn(items) {
+            guard let sim = item.view.simulator else { continue }
+            let longSide = clampedLongSide(item.view, item.place.longSide, within: space.size)
+            out[ObjectIdentifier(sim)] = Placement(origin: clampedOrigin(item.place.origin, size: item.view.cell(longSide: longSide).size), longSide: longSide)
         }
         return out
     }
 
-    /// A placement's frame now: its size from the picture's long side (kept between the smallest allowed and what
-    /// the stage holds), moved in from the stage's edges.
-    private func frame(_ v: SimulatorView, _ p: Placement) -> CGRect {
-        let size = v.cell(longSide: clampedLongSide(v, p.longSide, within: bounds.size)).size
-        return CGRect(origin: clampedOrigin(p.origin, size: size), size: size)
+    /// From now on the devices are where they are drawn: what a gesture starts from, so nothing jumps when one
+    /// device is moved on a stage that had made the arrangement smaller.
+    private func settle() {
+        for (id, p) in drawn() { placements[id] = p }
     }
 
     private func clampedOrigin(_ o: CGPoint, size: CGSize) -> CGPoint {
-        CGPoint(x: min(max(o.x, 0), max(bounds.width - size.width, 0)).rounded(),
-                y: min(max(o.y, 0), max(bounds.height - size.height, 0)).rounded())
+        let space = room
+        return CGPoint(x: min(max(o.x, space.minX), max(space.maxX - size.width, space.minX)).rounded(),
+                       y: min(max(o.y, space.minY), max(space.maxY - size.height, space.minY)).rounded())
     }
 
     /// The long side kept to what is allowed: at least the device's minimum, and at most what fits in `space`.
@@ -252,26 +368,36 @@ final class SimulatorGrid: NSView {
         return lo.rounded(.down)
     }
 
-    /// A spot for a device that has none: the first free one, scanning rows from the top left, at the size the
-    /// arranged devices have on average; else a step down and right from the last device.
-    private func freePlacement(for v: SimulatorView, avoiding taken: [CGRect]) -> Placement {
-        let sizes = placements.values.map(\.longSide)
+    /// The size a device that arrives is given: what the arranged devices have on average, kept to the stage.
+    private func usualLongSide(for v: SimulatorView) -> CGFloat {
+        let sizes = placed().map(\.place.longSide)
         var longSide = sizes.isEmpty ? max(v.pictureLongSide, v.minimumLongSide) : sizes.reduce(0, +) / CGFloat(sizes.count)
         if v.isWatch { longSide = min(longSide, max(v.minimumLongSide, 240)) }
-        let size = v.cell(longSide: clampedLongSide(v, longSide, within: bounds.size)).size
+        return clampedLongSide(v, longSide, within: room.size)
+    }
+
+    /// A spot for a device that has none: the first free one, scanning rows from the top left, at the size the
+    /// arranged devices have on average, and where that fits nowhere at smaller sizes down to its minimum (it used
+    /// to go over another device while the stage had room for a smaller one). Nil when there is none.
+    private func freeSpot(for v: SimulatorView, avoiding taken: [CGRect]) -> Placement? {
+        var longSide = usualLongSide(for: v)
+        let space = room
         let step: CGFloat = 16
-        var y: CGFloat = 0
-        while y + size.height <= bounds.height {
-            var x: CGFloat = 0
-            while x + size.width <= bounds.width {
-                let r = CGRect(x: x, y: y, width: size.width, height: size.height)
-                if !taken.contains(where: { $0.insetBy(dx: 8, dy: 8).intersects(r) }) { return Placement(origin: r.origin, longSide: longSide) }
-                x += step
+        while true {
+            let size = v.cell(longSide: longSide).size
+            var y = space.minY
+            while y + size.height <= space.maxY {
+                var x = space.minX
+                while x + size.width <= space.maxX {
+                    let r = CGRect(x: x, y: y, width: size.width, height: size.height)
+                    if !taken.contains(where: { $0.insetBy(dx: 8, dy: 8).intersects(r) }) { return Placement(origin: r.origin, longSide: longSide) }
+                    x += step
+                }
+                y += step
             }
-            y += step
+            if longSide <= v.minimumLongSide { return nil }
+            longSide = max(v.minimumLongSide, (longSide * 0.85).rounded(.down))
         }
-        let last = taken.last ?? .zero
-        return Placement(origin: CGPoint(x: last.minX + 32, y: last.minY + 32), longSide: longSide)
     }
 
     /// From tiles to places: each device keeps its picture where it is, in a frame that fits it exactly.
@@ -291,12 +417,9 @@ final class SimulatorGrid: NSView {
     func beginArranging(_ v: SimulatorView, at event: NSEvent, resizing: Bool) {
         guard arrangeable, let sim = v.simulator else { return }
         adoptTiles()
+        settle()   // start from where they are drawn, so nothing a small window had moved or shrunk jumps
         let id = ObjectIdentifier(sim)
-        guard var p = placements[id] else { return }
-        // Start from where it is drawn, so a device a small window had pushed in does not jump.
-        p.longSide = clampedLongSide(v, p.longSide, within: bounds.size)
-        p.origin = frame(v, p).origin
-        placements[id] = p
+        guard let p = placements[id] else { return }
         stacking.removeAll { $0 == id }
         stacking.append(id)
         applyStacking()
@@ -311,13 +434,16 @@ final class SimulatorGrid: NSView {
         var p = g.from
         if g.resizing {
             // The picture keeps its shape: it follows whichever side the pointer pulls further, and stays on the stage.
+            // It may grow to the whole stage from wherever it is: past the stage's edge it is moved up and left
+            // instead of stopping. (It used to stop at the edge, so a device low or far right could not be made
+            // larger at all, and the bottom of the stage was of little use.)
             let from = v.cell(longSide: g.from.longSide)
             let pictureW = from.size.width - 2 * from.picture.x
             let pictureH = from.size.height - 2 * from.picture.y - 30   // the caption under it
             let byW = g.from.longSide * (pictureW + dx) / max(pictureW, 1)
             let byH = g.from.longSide * (pictureH + dy) / max(pictureH, 1)
-            let room = CGSize(width: bounds.width - g.from.origin.x, height: bounds.height - g.from.origin.y)
-            p.longSide = clampedLongSide(v, max(byW, byH), within: room)
+            p.longSide = clampedLongSide(v, max(byW, byH), within: room.size)
+            p.origin = clampedOrigin(g.from.origin, size: v.cell(longSide: p.longSide).size)
         } else {
             let size = v.cell(longSide: p.longSide).size
             p.origin = clampedOrigin(snapped(clampedOrigin(CGPoint(x: g.from.origin.x + dx, y: g.from.origin.y + dy), size: size), size: size, moving: v), size: size)
@@ -339,14 +465,10 @@ final class SimulatorGrid: NSView {
     func adjust(_ v: SimulatorView, by d: CGSize = .zero, scale: CGFloat = 1) {
         guard arrangeable, let sim = v.simulator else { return }
         adoptTiles()
+        settle()
         let id = ObjectIdentifier(sim)
         guard var p = placements[id] else { return }
-        p.longSide = clampedLongSide(v, p.longSide, within: bounds.size)
-        p.origin = frame(v, p).origin
-        if scale != 1 {
-            let room = CGSize(width: bounds.width - p.origin.x, height: bounds.height - p.origin.y)
-            p.longSide = clampedLongSide(v, p.longSide * scale, within: room)
-        }
+        if scale != 1 { p.longSide = clampedLongSide(v, p.longSide * scale, within: room.size) }
         let size = v.cell(longSide: p.longSide).size
         p.origin = clampedOrigin(CGPoint(x: p.origin.x + d.width, y: p.origin.y + d.height), size: size)
         placements[id] = p
@@ -355,6 +477,151 @@ final class SimulatorGrid: NSView {
         applyStacking()
         save()
         needsLayout = true
+    }
+
+    // MARK: The arrangement as one
+
+    /// Whether the arrangement can be made smaller or larger as one: several devices side by side, not a matrix wall.
+    var canZoom: Bool { arrangeable && !ignoreSavedArrangement && !bounds.isEmpty && views.contains { $0.frame.width > 0 } }
+
+    /// Makes every device `factor` times its size about a point of the stage (the pointer of a pinch; the stage's
+    /// middle without one), the devices keeping their places among each other. Smaller stops where every device is
+    /// at its minimum, larger where the arrangement fills the stage: nothing is ever put off the stage, so there is
+    /// nothing to scroll to. Answers whether anything changed.
+    @discardableResult
+    func zoom(by factor: CGFloat, about anchor: CGPoint? = nil, animated: Bool = false, saving: Bool = true) -> Bool {
+        guard canZoom, factor > 0, factor.isFinite else { return false }
+        adoptTiles()
+        settle()
+        let items = placed()
+        let about = anchor ?? CGPoint(x: bounds.midX, y: bounds.midY)
+        let k = factor < 1 ? max(factor, leastFactor(items)) : largestFitting(items, from: 1, to: factor, about: about)
+        guard abs(k - 1) > 0.0005 else { return false }
+        store(shiftedIn(items.map { ($0.view, scaled($0.view, $0.place, by: k, about: about)) }), animated: animated, saving: saving)
+        return true
+    }
+
+    /// The arrangement as large as the stage holds, in its middle.
+    func zoomToFit() {
+        guard canZoom else { return }
+        adoptTiles()
+        settle()
+        store(centred(fitted(placed())), animated: true, saving: true)
+    }
+
+    private func store(_ items: [(view: SimulatorView, place: Placement)], animated: Bool, saving: Bool) {
+        for item in items {
+            if let sim = item.view.simulator { placements[ObjectIdentifier(sim)] = item.place }
+        }
+        gesture = nil
+        if saving { save() }
+        if animated { animateNext = true }
+        needsLayout = true
+    }
+
+    /// A pinch on the stage, over a device or beside one.
+    override func magnify(with event: NSEvent) {
+        guard canZoom else { super.magnify(with: event); return }
+        zoom(by: 1 + event.magnification, about: convert(event.locationInWindow, from: nil), saving: false)
+        if event.phase.contains(.ended) || event.phase.contains(.cancelled) { save() }
+    }
+
+    /// A two-finger double tap fits the arrangement to the stage.
+    override func smartMagnify(with event: NSEvent) {
+        guard canZoom else { super.smartMagnify(with: event); return }
+        zoomToFit()
+    }
+
+    /// ⌘ and the scroll wheel, over a device (which hands it on) or beside one. Without ⌘ the wheel is the app's.
+    override func scrollWheel(with event: NSEvent) {
+        guard canZoom, event.modifierFlags.contains(.command) else { super.scrollWheel(with: event); return }
+        let dy = event.scrollingDeltaY
+        guard dy != 0 else { return }
+        zoom(by: exp(dy / (event.hasPreciseScrollingDeltas ? 240 : 24)), about: convert(event.locationInWindow, from: nil))
+    }
+
+    // MARK: Spread
+
+    /// A device's body within its frame: the rim, the chips on its corners, the caption and the status, without the
+    /// empty padding. Frames made smaller as one stand closer than their padding, so the frames themselves overlap
+    /// where nothing a person sees does.
+    private static func body(_ frame: CGRect) -> CGRect {
+        CGRect(x: frame.minX + 16, y: frame.minY + 14, width: max(frame.width - 32, 0), height: max(frame.height - 16, 0))
+    }
+
+    private func overlapping(_ frames: [CGRect]) -> Bool {
+        let bodies = frames.map(Self.body)
+        for i in bodies.indices { for j in bodies.indices where j > i && bodies[i].intersects(bodies[j]) { return true } }
+        return false
+    }
+
+    private func noteOverlap(_ on: Bool) {
+        guard on != hasOverlap else { return }
+        hasOverlap = on
+        if on { spreadButton.isHidden = false }
+        Design.animate(Design.snap, { spreadButton.animator().alphaValue = on ? 1 : 0 },
+                       done: { [weak self] in if self?.hasOverlap == false { self?.spreadButton.isHidden = true } })
+    }
+
+    /// The devices moved apart until no two are over each other, each pair along the side that takes less of the
+    /// stage and by half the overlap each, so every device ends near where it was; a pair that is apart is left.
+    private func separated(_ items: [(view: SimulatorView, place: Placement)]) -> [(view: SimulatorView, place: Placement)] {
+        var frames = items.map { frame($0.view, $0.place) }
+        let gap: CGFloat = 12, space = room.size
+        for _ in 0..<400 {
+            var moved = false
+            for i in frames.indices {
+                for j in frames.indices where j > i {
+                    let a = Self.body(frames[i]).insetBy(dx: -gap / 2, dy: -gap / 2), b = Self.body(frames[j]).insetBy(dx: -gap / 2, dy: -gap / 2)
+                    let dx = min(a.maxX, b.maxX) - max(a.minX, b.minX), dy = min(a.maxY, b.maxY) - max(a.minY, b.minY)
+                    guard dx > 0.01, dy > 0.01 else { continue }
+                    moved = true
+                    if dx / max(space.width, 1) <= dy / max(space.height, 1) {
+                        let push = (a.midX <= b.midX ? 1 : -1) * (dx / 2 + 0.5)
+                        frames[i].origin.x -= push
+                        frames[j].origin.x += push
+                    } else {
+                        let push = (a.midY <= b.midY ? 1 : -1) * (dy / 2 + 0.5)
+                        frames[i].origin.y -= push
+                        frames[j].origin.y += push
+                    }
+                }
+            }
+            if !moved { break }
+        }
+        return zip(items, frames).map { ($0.view, Placement(origin: $1.origin, longSide: $0.place.longSide)) }
+    }
+
+    /// The arrangement as large as the room holds (or as small as it must be), about its middle.
+    private func fitted(_ items: [(view: SimulatorView, place: Placement)]) -> [(view: SimulatorView, place: Placement)] {
+        let u = union(items)
+        guard !u.isNull else { return items }
+        let about = CGPoint(x: u.midX, y: u.midY)
+        let k = largestFitting(items, from: leastFactor(items), to: 8, about: about)
+        return items.map { ($0.view, scaled($0.view, $0.place, by: k, about: about)) }
+    }
+
+    private func centred(_ items: [(view: SimulatorView, place: Placement)]) -> [(view: SimulatorView, place: Placement)] {
+        let u = union(items), space = room
+        guard !u.isNull else { return items }
+        let dx = space.midX - u.midX, dy = space.midY - u.midY
+        return items.map { ($0.view, Placement(origin: CGPoint(x: $0.place.origin.x + dx, y: $0.place.origin.y + dy), longSide: $0.place.longSide)) }
+    }
+
+    /// The Spread button: no device over another, each near where it was, the whole as large as the stage holds.
+    /// Moving them apart makes the arrangement larger, and fitting that to the stage brings bodies together again
+    /// (a body's padding and caption do not shrink with its picture), so the two take turns until both hold; a few
+    /// turns do it. With every device at its minimum on a stage too small for them, some stay over each other.
+    func spread() {
+        guard canZoom, isArranged else { return }
+        settle()
+        var items = placed()
+        guard items.count > 1 else { return }
+        for _ in 0..<8 {
+            items = fitted(separated(items))
+            if !overlapping(items.map { frame($0.view, $0.place) }) { break }
+        }
+        store(centred(items), animated: true, saving: true)
     }
 
     // MARK: Kept across launches
@@ -418,8 +685,9 @@ final class SimulatorGrid: NSView {
             guard let near = candidates.min(by: { abs($0 - v) < abs($1 - v) }), abs(near - v) < 10 else { return v }
             return near
         }
-        let xs: [CGFloat] = [0, bounds.width - size.width] + others.flatMap { o -> [CGFloat] in [o.minX, o.maxX, o.minX - size.width, o.maxX - size.width] }
-        let ys: [CGFloat] = [0, bounds.height - size.height] + others.flatMap { o -> [CGFloat] in [o.minY, o.maxY, o.minY - size.height, o.maxY - size.height] }
+        let space = room
+        let xs: [CGFloat] = [space.minX, space.maxX - size.width] + others.flatMap { o -> [CGFloat] in [o.minX, o.maxX, o.minX - size.width, o.maxX - size.width] }
+        let ys: [CGFloat] = [space.minY, space.maxY - size.height] + others.flatMap { o -> [CGFloat] in [o.minY, o.maxY, o.minY - size.height, o.maxY - size.height] }
         return CGPoint(x: snap(o.x, xs), y: snap(o.y, ys))
     }
 
@@ -433,6 +701,7 @@ final class SimulatorGrid: NSView {
         }
         ranks.of[ObjectIdentifier(placeholder)] = 0
         ranks.of[ObjectIdentifier(memoryLabel)] = Int.max
+        ranks.of[ObjectIdentifier(spreadButton)] = Int.max - 1
         withExtendedLifetime(ranks) {
             sortSubviews({ a, b, context in
                 let r = Unmanaged<Ranks>.fromOpaque(context!).takeUnretainedValue()

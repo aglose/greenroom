@@ -217,8 +217,14 @@ The answers are built to be cheap to read:
 - **`changes` on an action** sets how much is listed: `none` (only counts), `summary` (at most 10 lines of either
   form), `full` (every change, at most 300). Without it, a diff lists up to 30 changes.
 - **`check` verifies in one call**: texts that must be visible and texts that must not, answered `PASS` or
-  `FAIL | ... | not on screen: "Saved"`.
-- **`wait_for`** waits for a text to appear or go, instead of sleeping.
+  `FAIL | ... | not on screen: "Saved"`. It reads the screen as it begins and again once it has settled (up to 2.5 s).
+  A visible text counts in either, so one that goes meanwhile (a snackbar) passes:
+  `PASS | ... | gone when the screen settled: "Saved"`, ticked at the moment it was read. What must be absent is asked
+  of the settled screen.
+- **`wait_for`** waits for a text to appear or go, instead of sleeping. In a sequence it does not wait for the screen
+  to settle when the next step is a `check` or another `wait_for`.
+- **`exact`** on `check` and `wait_for`: a text is a node's whole text, case kept (`"exact": true, "absent": ["SAVE"]`
+  for a button that is gone). Without it, it is any part of one, in any case.
 - **`sequence`** runs up to 20 steps one right after the other and answers once, for a flow that cannot wait for the
   model between steps (a sign-in code that expires). Below.
 - **`screenshot`** is for what nodes do not show (pictures, canvases, layout). `annotate` draws each tappable
@@ -229,6 +235,7 @@ The answers are built to be cheap to read:
 | --- | --- |
 | `launch` | start an APK: `apk` (a path, or `sample` for the sample app that comes with Greenroom; left out inside a worktree of a repository added to Greenroom: see below), and optionally `device`, `appearance`, `locale`, `font_scale`, `fresh`, `data` (start on a checkpoint's app data: see Checkpoints below), `skin` (a stored device skin), `profile` (a launch profile saved with `launch_settings`) and `options` (further apksim options as one line; Greenroom's own `--headless`, `--window`, `--control`, `--data-slots` are left out). In a worktree the repository's own skin and options come first, then its default launch profile's (`launch_settings`), then the profile's, then the call's own. The session's simulator that is already running is selected as it is: nothing is applied |
 | `simulators`, `close` | what is running; stop one |
+| `label` | a name and a status for a simulator, shown under it to the person (below) |
 | `checkpoint` | app data kept under a name, to start later launches from: `save` (`name`, `sim`, `overwrite`), `list`, `delete` (`name`, `package`); see Checkpoints below |
 | `tap` | by `ref`, by `text`, or at `x`,`y` |
 | `type` | `text`, into the field named by `ref` or `tap_text`; `enter` |
@@ -366,6 +373,30 @@ only reads (no `setting`, no `skin`, `options` or `remove`, a `list` or `status`
 With several simulators running, each tool takes `sim` (`s1`, `s2`...). A second `launch` puts its simulator
 beside the first, so the same build can be driven on a phone and a tablet at once.
 
+### Telling simulators apart
+
+Under each simulator the person reads what it runs: the session's pull request and branch (`#366 Draft ·
+feat-login · 753faed`), or the APK's name, then the kind of device. `simulators` answers the same for each one, with
+its session's worktree:
+
+```
+s2 /…/builds/9c1e/app.apk (session feat-login) running 1080x2400 | MainActivity [--data-slots …] | shown as "#366 Draft · feat-login · 753faed" | name "Checkout flow" | status "ready for review on the Pages screen" | worktree /…/wt/feat-login
+```
+
+`label` adds two things to that, for the person:
+
+- **`name`**, a short name of the agent's own (at most 60 characters), shown first, before what the simulator runs.
+  It stays when the app restarts on a new build. The person can give one too (the device's menu, Rename…).
+- **`status`**, one line (at most 120 characters) on where the agent left the simulator: `ready for review on the
+  Pages screen`. It is shown under the caption, and in the sidebar's row of a simulator that has one. Asked to walk
+  to a screen and stop there, an agent sets it when it has arrived, and the person sees which of several simulators
+  waits for them. A status goes by itself when an agent next acts on the simulator (`tap`, `type`, `set`…; reading
+  leaves it) and when the app restarts, so it never describes a screen the agent has since left. The person can
+  clear it (the device's menu).
+
+`""` clears either, and `label` with neither answers both. It is refused while the person has paused agents or
+taken the device over, as every tool that changes something is.
+
 ### Checkpoints: sign in once
 
 `checkpoint` with `action: save` keeps a simulator's app data (its files and databases, the keystore the engine keeps
@@ -452,7 +483,8 @@ heard for the folder the agent was started in.
   session's simulator on a separate, empty data slot, and the answer says so.
 - `launch` with **`data: NAME`** does not touch the session's data either: it starts beside the session's simulator, on
   a copy of that checkpoint.
-- `simulators` lists each simulator with its session's branch: `(session feat-login)`.
+- `simulators` lists each simulator with its session's branch, `(session feat-login)`, and at the end of its
+  line what the person sees it as and the session's worktree (Telling simulators apart, above).
 
 The headers are hints from a local program that already holds the token. They select a row and grant nothing: no
 tool can reach a file or an app it could not before, and the folder is never read, only compared with the added

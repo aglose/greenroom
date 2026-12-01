@@ -92,6 +92,7 @@ final class DevHooks {
                     defer { DeviceData.drop(slot); done() }
                     guard let new = wb.open(apk ?? old.apk, remember: false, options: options) else { then?(nil); return }
                     Engine.shared.replace(old, with: new)
+                    new.givenName = old.givenName   // its name stays; its status went with the app that was there
                     wb.matrixReplaced(old, with: new)
                     wb.select(wasChosen ? new : (chosen.map { c in Engine.shared.simulators.contains(where: { $0 === c }) ? c : new } ?? new))
                     self.adopt(new)

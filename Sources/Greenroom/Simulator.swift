@@ -126,7 +126,19 @@ final class Simulator {
     var displayLabel: String?
     /// A matrix wall cell's combination ("Dark · German"), shown under its picture instead of the APK's name.
     var cellLabel: String?
-    var effectiveLabel: String { cellLabel ?? displayLabel ?? name }
+    /// A name an agent (the `label` tool) or the person (the device's menu) gave this simulator: shown first, before
+    /// the branch or pull request it runs, and kept when it restarts on a new build.
+    var givenName: String?
+    /// Where an agent says this simulator stands, for the person ("ready for review on the Pages screen"): shown
+    /// under its caption until the agent acts on the simulator again, changes it, or the app restarts.
+    var status: String?
+    var effectiveLabel: String { cellLabel ?? givenName ?? displayLabel ?? name }
+    static let nameLimit = 60, statusLimit = 120
+    /// A name or status as it is kept: one line, its ends trimmed, no longer than `limit`; nil when nothing is left.
+    static func cleanLabel(_ text: String, limit: Int) -> String? {
+        let line = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return line.isEmpty ? nil : String(line.prefix(limit))
+    }
     /// The engine process (a warm launch's client) for checks.
     var processID: Int32 { process.processIdentifier }
     var isAlive: Bool { if case .ended = state { return false }; return true }

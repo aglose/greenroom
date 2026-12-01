@@ -158,6 +158,12 @@ final class SessionStore {
         return loadHistory()[worktree] ?? []
     }
 
+    /// The worktree whose history lists the build `key` (a build record does not say where it was made), or nil.
+    func worktree(ofBuild key: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return loadHistory().first { $0.value.contains(key) }?.key
+    }
+
     /// Notes that `worktree` made the build `key` (newest first, each key once).
     func note(build key: String, of worktree: String) {
         lock.lock(); defer { lock.unlock() }

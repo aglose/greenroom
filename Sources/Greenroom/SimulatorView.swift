@@ -43,6 +43,14 @@ final class SimulatorView: NSView {
     private(set) var simulator: Simulator?
     private var touching = false
     private let caption = NSTextField(labelWithString: "")
+    /// Where an agent says this simulator stands (`Simulator.status`), under the caption; hidden without one.
+    private let statusLabel = NSTextField(labelWithString: "")
+    /// The session and worktree this simulator runs, for the caption's tooltip; asked only when what it names changes.
+    var describe: ((Simulator) -> String?)?
+    /// The device's menu asks for a new name (the window shows the sheet).
+    var onRename: ((SimulatorView) -> Void)?
+    /// The device's menu cleared the status: the sidebar's row shows it too.
+    var onStatusCleared: (() -> Void)?
     /// Where input goes. Unset, it goes to this view's own simulator.
     var route: ((SimulatorInput, SimulatorView) -> Void)?
     /// Called when the view is clicked, before the click is sent.
@@ -62,7 +70,7 @@ final class SimulatorView: NSView {
     /// While inspecting: a click, after `onPoint` (a comment is pinned to what was clicked).
     var onPick: ((Int, Int) -> Void)?
     /// Extra text at the end of the caption (the Diagnostics pane's live fps); empty for none.
-    var captionExtra = "" { didSet { if captionExtra != oldValue { updateCaption() } } }
+    var captionExtra = "" { didSet { if captionExtra != oldValue { updateCaption(detail: false) } } }
     /// The quick sign-in this screen offers (SignInOffers), shown as a button over the screen's bottom; nil for none.
     var quickSignIn: QuickSignInButton.Model? {
         didSet {
@@ -122,7 +130,7 @@ final class SimulatorView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        recorderObserver = NotificationCenter.default.addObserver(forName: Recorder.didChange, object: nil, queue: .main) { [weak self] _ in self?.updateCaption() }
+        recorderObserver = NotificationCenter.default.addObserver(forName: Recorder.didChange, object: nil, queue: .main) { [weak self] _ in self?.updateCaption(detail: false) }
         highlightObserver = NotificationCenter.default.addObserver(forName: Highlights.changed, object: nil, queue: .main) { [weak self] note in
             guard let self, let sim = self.simulator, note.object as AnyObject? === sim else { return }
             self.syncHighlights()
@@ -173,6 +181,15 @@ final class SimulatorView: NSView {
         caption.alignment = .center
         caption.lineBreakMode = .byTruncatingMiddle
         addSubview(caption)
+        statusLabel.font = .systemFont(ofSize: 11.5, weight: .medium)
+        statusLabel.textColor = Design.accent
+        statusLabel.alignment = .center
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.wantsLayer = true
+        statusLabel.layer?.cornerRadius = 9
+        statusLabel.layer?.backgroundColor = Design.accent.withAlphaComponent(0.14).cgColor
+        statusLabel.isHidden = true
+        addSubview(statusLabel)
         for chip in [closeChip, gripChip] as [NSView] {
             chip.wantsLayer = true
             chip.layer?.backgroundColor = NSColor(srgbRed: 0.16, green: 0.17, blue: 0.19, alpha: 0.96).cgColor
@@ -354,33 +371,57 @@ final class SimulatorView: NSView {
 
     var isWatch: Bool { body == .watch }
 
-    func updateCaption() {
-        guard let sim = simulator else { caption.attributedStringValue = NSAttributedString(); caption.toolTip = nil; return }
-        let size = sim.deviceSize
+    /// The caption says who the simulator is: the name it was given, else the branch or pull request it runs, else
+    /// its APK; then the rest of those and the kind of device. The size in pixels is not in it (the tooltip has it):
+    /// it took the room of what tells two sessions' simulators apart. `detail` is false when only the recording dot
+    /// or the extra text changed, so the tooltip, which asks which session this is, is not made again each time.
+    func updateCaption(detail: Bool = true) {
+        guard let sim = simulator else {
+            caption.attributedStringValue = NSAttributedString(); caption.toolTip = nil
+            statusLabel.stringValue = ""; statusLabel.toolTip = nil; statusLabel.isHidden = true
+            return
+        }
         let text = NSMutableAttributedString()
         if Recorder.isRecording(sim) {
             text.append(NSAttributedString(string: "●  ", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: Design.record]))
         }
-        if let label = sim.displayLabel, sim.cellLabel == nil {
-            text.append(NSAttributedString(string: label, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: Design.ink]))
-            var rest = "   \(kindName)"
-            if size.width > 0 { rest += " · \(Int(size.width))×\(Int(size.height))" }
-            if !captionExtra.isEmpty { rest += " · \(captionExtra)" }
-            text.append(NSAttributedString(string: rest, attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: Design.mute]))
+        let first: String
+        var rest: [String]
+        if let cell = sim.cellLabel {
+            // A matrix wall's cell: the kind of device is one of the things its cells differ in.
+            first = kindName
+            rest = [cell]
         } else {
-            text.append(NSAttributedString(string: kindName, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: Design.ink]))
-            var rest = "   \(sim.cellLabel ?? sim.name)"
-            if size.width > 0 { rest += "   \(Int(size.width))×\(Int(size.height))" }
-            if !captionExtra.isEmpty { rest += "   ·   \(captionExtra)" }
-            text.append(NSAttributedString(string: rest, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: Design.mute]))
+            let runs = sim.displayLabel ?? sim.name
+            first = sim.givenName ?? runs
+            rest = (sim.givenName == nil ? [] : [runs]) + [kindName]
         }
+        if !captionExtra.isEmpty { rest.append(captionExtra) }
+        text.append(NSAttributedString(string: first, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: Design.ink]))
+        text.append(NSAttributedString(string: "   " + rest.joined(separator: " · "), attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: Design.mute]))
         let centred = NSMutableParagraphStyle()
         centred.alignment = .center
         centred.lineBreakMode = .byTruncatingMiddle
         text.addAttribute(.paragraphStyle, value: centred, range: NSRange(location: 0, length: text.length))
         caption.attributedStringValue = text
-        caption.toolTip = (sim.displayLabel.map { "\($0)\n" } ?? "") + (sim.apk.path as NSString).abbreviatingWithTildeInPath
+        let status = sim.status ?? ""
+        if statusLabel.stringValue != status || statusLabel.isHidden != status.isEmpty {
+            statusLabel.stringValue = status
+            statusLabel.isHidden = status.isEmpty
+            needsLayout = true
+        }
+        guard detail else { return }
+        let size = sim.deviceSize
+        var lines = [sim.givenName, sim.displayLabel, sim.status, describe?(sim)].compactMap { $0 }
+        lines.append(size.width > 0 ? "\(kindName) · \(Int(size.width))×\(Int(size.height))" : kindName)
+        lines.append((sim.apk.path as NSString).abbreviatingWithTildeInPath)
+        caption.toolTip = lines.joined(separator: "\n")
+        statusLabel.toolTip = sim.status
     }
+
+    /// The caption as a person reads it, and the status under it (for the checks).
+    var captionText: String { caption.stringValue }
+    var statusText: String { statusLabel.isHidden ? "" : statusLabel.stringValue }
 
     private func updateOutline() {
         CATransaction.begin()
@@ -476,14 +517,20 @@ final class SimulatorView: NSView {
         areaLayer.path = path(areas)
         boxLayer.path = path(boxes)
         CATransaction.commit()
-        caption.frame = CGRect(x: 8, y: rimRect.maxY + 12, width: bounds.width - 16, height: 18)
+        // The caption reaches a little past the body on each side, not to the frame's edge: frames stand closer than
+        // their padding once an arrangement is made smaller, and two captions then ran into each other.
+        caption.frame = CGRect(x: 16, y: rimRect.maxY + 12, width: max(bounds.width - 32, 0), height: 18)
         caption.isHidden = !hasDevice
+        // The status under it, as wide as its words: in the padding the frame already has below the caption.
+        let statusWidth = min(ceil(statusLabel.attributedStringValue.size().width) + 22, max(bounds.width - 32, 0))
+        statusLabel.frame = CGRect(x: ((bounds.width - statusWidth) / 2).rounded(), y: caption.frame.maxY + 3, width: statusWidth, height: 18)
         // The chips sit just outside the body's corners; neither takes a click on the screen itself.
         closeChip.frame = CGRect(x: rimRect.minX + 3 - Self.chip / 2, y: rimRect.minY + 3 - Self.chip / 2, width: Self.chip, height: Self.chip)
         gripChip.frame = CGRect(x: rimRect.maxX - 3 - Self.chip / 2, y: rimRect.maxY - 3 - Self.chip / 2, width: Self.chip, height: Self.chip)
         gripRect = gripChip.frame.insetBy(dx: -6, dy: -6)
         closeChip.blocked = r
         bodyRect = rimRect.union(closeChip.frame).union(gripRect).union(caption.frame)
+        if !statusLabel.isHidden { bodyRect = bodyRect.union(statusLabel.frame) }
         placeQuickSignIn()
         updateOutline()
         syncHighlights()
@@ -539,7 +586,7 @@ final class SimulatorView: NSView {
     /// The close and resize chips: shown while the pointer is over an arrangeable device, or it is being arranged.
     private func updateChips() {
         let on = arrangeable && simulator != nil && (hovering || arranging != nil)
-        closeChip.toolTip = simulator.map { "Close \($0.name)" }
+        closeChip.toolTip = simulator.map { "Close \($0.effectiveLabel)" }
         gripChip.toolTip = "Drag to resize"
         for chip in [closeChip, gripChip] as [NSView] {
             if on { chip.isHidden = false }
@@ -552,6 +599,14 @@ final class SimulatorView: NSView {
     }
 
     @objc private func tidyClicked() { arranger?.tidy() }
+    @objc private func fitClicked() { arranger?.zoomToFit() }
+    @objc private func spreadClicked() { arranger?.spread() }
+    @objc private func renameClicked() { onRename?(self) }
+    @objc private func clearStatusClicked() {
+        simulator?.status = nil
+        updateCaption()
+        onStatusCleared?()
+    }
 
     // MARK: Accessibility
 
@@ -559,7 +614,7 @@ final class SimulatorView: NSView {
     override func accessibilityRole() -> NSAccessibility.Role? { .group }
     override func accessibilityLabel() -> String? {
         guard let sim = simulator else { return nil }
-        return "\(kindName), \(sim.name)"
+        return ([kindName, sim.effectiveLabel] + (sim.status.map { [$0] } ?? [])).joined(separator: ", ")
     }
 
     /// What a drag does, for VoiceOver and Full Keyboard Access: move a step, larger or smaller, close, Tidy Up.
@@ -634,14 +689,20 @@ final class SimulatorView: NSView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        guard arrangeable, let sim = simulator, !pictureRect.contains(convert(event.locationInWindow, from: nil)) else { return nil }
+        guard let sim = simulator, sim.cellLabel == nil || arrangeable, !pictureRect.contains(convert(event.locationInWindow, from: nil)) else { return nil }
         let menu = NSMenu()
-        menu.addItem(withTitle: "Close \(sim.name)", action: #selector(closeClicked), keyEquivalent: "").target = self
-        if arranger?.isArranged == true {
-            menu.addItem(.separator())
-            menu.addItem(withTitle: "Tidy Up", action: #selector(tidyClicked), keyEquivalent: "").target = self
+        if sim.cellLabel == nil, onRename != nil {
+            menu.addItem(withTitle: "Rename…", action: #selector(renameClicked), keyEquivalent: "").target = self
+            if sim.status != nil { menu.addItem(withTitle: "Clear Status", action: #selector(clearStatusClicked), keyEquivalent: "").target = self }
         }
-        return menu
+        if arrangeable {
+            menu.addItem(withTitle: "Close \(sim.effectiveLabel)", action: #selector(closeClicked), keyEquivalent: "").target = self
+            if arranger?.canZoom == true || arranger?.isArranged == true { menu.addItem(.separator()) }
+            if arranger?.hasOverlap == true { menu.addItem(withTitle: "Spread", action: #selector(spreadClicked), keyEquivalent: "").target = self }
+            if arranger?.canZoom == true { menu.addItem(withTitle: "Zoom to Fit", action: #selector(fitClicked), keyEquivalent: "").target = self }
+            if arranger?.isArranged == true { menu.addItem(withTitle: "Tidy Up", action: #selector(tidyClicked), keyEquivalent: "").target = self }
+        }
+        return menu.items.isEmpty ? nil : menu
     }
 
     /// The event's position as a fraction of the picture, clamped to it.
@@ -739,6 +800,8 @@ final class SimulatorView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        // With ⌘ the wheel makes the whole arrangement smaller or larger (the grid); without, it is the app's.
+        if event.modifierFlags.contains(.command), let arranger, arranger.canZoom { arranger.scrollWheel(with: event); return }
         guard let f = fraction(event) else { return }
         let dy = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 24 : event.scrollingDeltaY
         if dy != 0 { emit(.wheel(f, dy)) }

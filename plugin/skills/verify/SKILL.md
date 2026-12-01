@@ -48,7 +48,8 @@ person sees that and can undo it.
 7. **`check`**: texts that must be on screen (`visible`) and must not (`absent`), answered `PASS` or
    `FAIL | ... | not on screen: "Saved"`. This is the verdict; do not judge by eye what `check` can assert. Give
    `criterion` (its number in the spec, or its words): a `PASS` ticks it for the person and a `FAIL` marks it failed,
-   at that moment of the recording. Check every criterion on the build you ended with. An APK CI built: **`link_apk`**
+   at that moment of the recording. A text matches any part of a node's in any case; `exact` matches the whole text as
+   written (for "this button is gone"). Check every criterion on the build you ended with. An APK CI built: **`link_apk`**
    it, then `launch` with no `apk`, so the checks are of the session's build (one launched beside it ticks as
    "beside the session").
 8. **`screenshot`**: only for what text does not show (pictures, layout, colours), or as evidence at the end. A
@@ -94,6 +95,9 @@ and merges: no tool does either.
   restarting it.
 - **`logs`** gives the app's log lines since the last call: look there after a crash.
 - With several simulators running, each tool takes `sim` (`s1`, `s2`...).
+- **`label`** tells the person which simulator is which and which one waits for them: `name` is a short name of your
+  own, `status` one line on where you left it (`ready for review on the Pages screen`). Set the status when you were
+  asked to bring the app somewhere and stop; it goes by itself when you act on that simulator again.
 
 ## A/B against another build
 

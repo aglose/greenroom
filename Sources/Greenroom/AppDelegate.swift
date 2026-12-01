@@ -592,11 +592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RecorderCheck.run(workbench: workbench, dir: URL(fileURLWithPath: args[i + 1]), apk: URL(fileURLWithPath: args[i + 2]))
     }
 
-    private func defaults_forgetRecent(_ apk: URL) {
-        var paths = UserDefaults.standard.stringArray(forKey: "recentApks") ?? []
-        paths.removeAll { $0 == apk.path }
-        UserDefaults.standard.set(paths, forKey: "recentApks")
-    }
+    private func defaults_forgetRecent(_ apk: URL) { Recents.forget(apk) }
 
     /// The window as it is on screen. CGWindowListCreateImage is gone from the SDK's headers but still there, and
     /// needs no screen-recording permission for the process's own window.
@@ -759,6 +755,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         device.addItem(.separator())
         device.addItem(to(workbench: #selector(Workbench.toggleSideBySide(_:)), "Side by Side", "\\"))
         device.addItem(to(workbench: #selector(Workbench.tidyUp(_:)), "Tidy Up Simulators", "\\", [.command, .option]))
+        device.addItem(to(workbench: #selector(Workbench.spreadStage(_:)), "Spread Simulators Apart", ""))
+        device.addItem(to(workbench: #selector(Workbench.zoomStageToFit(_:)), "Zoom Simulators to Fit", "9"))
+        device.addItem(to(workbench: #selector(Workbench.zoomStageIn(_:)), "Zoom Simulators In", "="))
+        device.addItem(to(workbench: #selector(Workbench.zoomStageOut(_:)), "Zoom Simulators Out", "-"))
         device.addItem(to(workbench: #selector(Workbench.toggleMirror(_:)), "Mirror Input", "M", [.command, .shift]))
         device.addItem(to(workbench: #selector(Workbench.toggleCompare(_:)), "Compare", "D", [.command, .shift]))
         device.addItem(to(workbench: #selector(Workbench.showChanges(_:)), "Changes…", "d"))

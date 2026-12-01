@@ -392,7 +392,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             if sim.displayLabel == nil, let label = storedBuildLabel(for: apk) { sim.displayLabel = label }
             if remember {
                 Recents.add(apk)
-                NSDocumentController.shared.noteNewRecentDocumentURL(apk)
+                // Not a check's: File > Open Recent is the person's, as their list of recent APKs is (Recents).
+                if !CheckedDefault.inCheck { NSDocumentController.shared.noteNewRecentDocumentURL(apk) }
             }
             sim.onState = { [weak self, weak sim] state in
                 guard let self, let sim else { return }
@@ -468,7 +469,27 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         return "build \(String(key.prefix(8)))"
     }
 
-    /// Redraws every simulator's caption, top bar chip, and sidebar after a displayLabel changes.
+    /// The device's menu, Rename…: a name for this simulator, shown first in its caption, the sidebar and the top
+    /// bar. An empty one gives it back the name of what it runs.
+    func rename(_ sim: Simulator) {
+        let alert = NSAlert()
+        alert.messageText = "Rename this simulator"
+        alert.informativeText = "The name is shown before \(sim.displayLabel ?? sim.name). Leave it empty to show only that."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = sim.givenName ?? ""
+        field.placeholderString = sim.displayLabel ?? sim.name
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self, weak sim] answer in
+            guard answer == .alertFirstButtonReturn, let sim else { return }
+            sim.givenName = Simulator.cleanLabel(field.stringValue, limit: Simulator.nameLimit)
+            self?.refreshCaptions()
+        }
+    }
+
+    /// Redraws every simulator's caption, top bar chip, and sidebar after a displayLabel, a name or a status changes.
     func refreshCaptions() {
         for v in grid.views { v.updateCaption() }
         if let sim = selected { window.subtitle = sim.effectiveLabel }
@@ -521,6 +542,14 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             view.onHover = { [weak self] v, inside in
                 if let sim = v.simulator { self?.matrixHover(sim, inside: inside) }
             }
+            view.describe = { [weak self] sim in
+                guard let s = self?.sessions.session(forSimulator: sim) else { return nil }
+                return "Session \(s.title) · \((s.worktree.path as NSString).abbreviatingWithTildeInPath)"
+            }
+            view.onRename = { [weak self] v in
+                if let sim = v.simulator { self?.rename(sim) }
+            }
+            view.onStatusCleared = { [weak self] in self?.refreshCaptions() }
             view.route = { [weak self] input, v in
                 guard let self else { return }
                 if self.mirror { Engine.shared.simulators.filter { $0.state == .running }.forEach { $0.perform(input) } }
@@ -599,6 +628,24 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     private static let recentLimit = 3
+    /// What each Recent row says (RecentLabels.swift), by its APK's path: worked out with the rows, as a pull
+    /// request's title or a session's branch can arrive after the row did.
+    private let recentLabeler = RecentLabeler()
+    private var recentLabels: [String: RecentLabel] = [:]
+    private func recentLabel(for apk: URL) -> RecentLabel {
+        recentLabels[apk.path] ?? RecentLabel(title: apk.lastPathComponent, detail: "", symbol: "shippingbox")
+    }
+    private func labels(of apks: [URL], by labeler: RecentLabeler) -> [String: RecentLabel] {
+        labeler.labels(for: apks, sessions: sessions.sessions, builds: sessions.builds, pulls: { [sessions] in sessions.pulls.all }, store: sessions.store)
+    }
+    /// The Recent rows in a few words each (for a check): "title | detail".
+    var recentOutline: [String] {
+        rows.compactMap { row in
+            guard case .recent(let url) = row else { return nil }
+            let label = recentLabel(for: url)
+            return label.title + " | " + label.detail
+        }
+    }
 
     /// The sidebar's rows: each repository's sessions (the ones the person added, and any in use), what is worth
     /// adding, pull requests to review, simulators of no session, and recent APKs. Only rows whose key changed are
@@ -669,6 +716,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         }
         // With sessions in the sidebar, the recent APKs are a short list (all of them are in File > Open Recent).
         let recents = groups.isEmpty ? Recents.all : Array(Recents.all.prefix(Self.recentLimit))
+        recentLabels = labels(of: recents, by: recentLabeler)
         if !recents.isEmpty {
             rows.append(.header("Recent"))
             rows += recents.map { .recent($0) }
@@ -801,8 +849,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         case .suggestion(let s): return Self.identity(row) + "|" + sessions.suggestionKey(for: s)
         case .main(let m): return Self.identity(row) + "|" + sessions.mainRowKey(m)
         case .pull(let p): return Self.identity(row) + "|\(p.state)|\(p.build?.key ?? "")|\(p.simulator?.state == .running)|\(p.simulator != nil)|\(p.pull.title)|\(p.repo)"
-        case .simulator(let sim): return Self.identity(row) + "|\(sim.state)|\(sim.deviceSize)|\(sim.effectiveLabel)"
+        case .simulator(let sim): return Self.identity(row) + "|\(sim.state)|\(sim.status ?? "")|\(sim.effectiveLabel)"
         case .claudeOffer(let o): return Self.identity(row) + "|\(o.count)"
+        case .recent(let url):
+            let label = recentLabel(for: url)
+            return Self.identity(row) + "|" + label.title + "|" + label.detail + "|" + label.symbol
         default: return Self.identity(row)
         }
     }
@@ -1769,8 +1820,13 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         if !matrixSims.isEmpty { add("matrix.close", "Close the matrix wall", "App", "xmark.square") { [weak self] in self?.closeMatrix(nil) } }
         let sample = Engine.shared.root.deletingLastPathComponent().appendingPathComponent("engine-testapp.apk")
         if FileManager.default.fileExists(atPath: sample.path) { add("open.sample", "Open the sample app", "App", "shippingbox") { [weak self] in self?.open(sample) } }
-        for url in Recents.all.prefix(8) {
-            add("open." + url.path, "Open " + url.deletingPathExtension().lastPathComponent, "Recent", "clock.arrow.circlepath", keywords: url.path) { [weak self] in self?.open(url) }
+        // Named as in the sidebar's Recent rows: by pull request, or built here or fetched and the branch.
+        let recent = Array(Recents.all.prefix(8))
+        let named = labels(of: recent, by: RecentLabeler())   // its own: the sidebar's keeps what it read for its three
+        for url in recent {
+            let label = named[url.path]
+            let title = label.map { $0.detailIsPath ? url.deletingPathExtension().lastPathComponent : $0.title } ?? url.deletingPathExtension().lastPathComponent
+            add("open." + url.path, "Open " + title, "Recent", "clock.arrow.circlepath", keywords: url.path + " " + (label?.detail ?? "")) { [weak self] in self?.open(url) }
         }
         // Running devices.
         for sim in Engine.shared.simulators where sim.isAlive {
@@ -1799,6 +1855,14 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             add("close", "Close this simulator", "App", "xmark.circle", "⇧⌘W", keywords: "quit stop") { [weak self] in self?.closeSelected(nil) }
             if grid.canTidy {
                 add("tidy", "Tidy up the simulators", "Device", "square.grid.2x2", keywords: "arrange layout tile reset size") { [weak self] in self?.tidyUp(nil) }
+            }
+            if grid.hasOverlap {
+                add("spread", "Spread the simulators apart", "Device", "arrow.left.and.right", keywords: "overlap canvas arrange separate cover") { [weak self] in self?.spreadStage(nil) }
+            }
+            if grid.canZoom {
+                add("zoom.fit", "Zoom the simulators to fit the stage", "Device", "arrow.up.left.and.arrow.down.right", "⌘9", keywords: "canvas arrange size fill larger") { [weak self] in self?.zoomStageToFit(nil) }
+                add("zoom.out", "Zoom the simulators out", "Device", "minus.magnifyingglass", "⌘-", keywords: "canvas arrange size smaller") { [weak self] in self?.zoomStageOut(nil) }
+                add("zoom.in", "Zoom the simulators in", "Device", "plus.magnifyingglass", "⌘=", keywords: "canvas arrange size larger") { [weak self] in self?.zoomStageIn(nil) }
             }
             setting("dark", "Dark appearance", "moon", "appearance dark", keywords: "dark mode night theme")
             setting("light", "Light appearance", "sun.max", "appearance light", keywords: "light mode day theme")
@@ -2509,8 +2573,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             switch sim.state {
             case .starting: detail = "\(kind) · Starting…"; symbol = "circle.dotted"
             case .running:
-                let size = sim.deviceSize
-                detail = size.width > 0 ? "\(kind) · \(Int(size.width))×\(Int(size.height))" : "\(kind) · Running"
+                // Where an agent says it stands, when it said so; the size in pixels told no two of them apart.
+                detail = "\(kind) · \(sim.status ?? "Running")"
                 symbol = "play.circle.fill"
             case .ended(let code): detail = code == 0 ? "\(kind) · Quit" : "\(kind) · Ended (exit \(code))"; symbol = "stop.circle"
             }
@@ -2519,25 +2583,31 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             rowView.toolTip = (sim.apk.path as NSString).abbreviatingWithTildeInPath
             return rowView
         case .recent(let url):
-            let title = storedBuildLabel(for: url) ?? url.lastPathComponent
-            let rowView = cell(symbol: "shippingbox", tint: .secondaryLabelColor, title: title,
-                               detail: (url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath)
-            rowView.toolTip = (url.path as NSString).abbreviatingWithTildeInPath
+            // Words are cut at their end (a pull request's title, a branch); only a folder's path at its head.
+            let label = recentLabel(for: url)
+            let rowView = cell(symbol: label.symbol, tint: .secondaryLabelColor, title: label.title, detail: label.detail,
+                               titleBreak: label.detailIsPath ? .byTruncatingMiddle : .byTruncatingTail,
+                               detailBreak: label.detailIsPath ? .byTruncatingHead : .byTruncatingTail, iconWidth: 20)
+            let path = (url.path as NSString).abbreviatingWithTildeInPath
+            rowView.toolTip = label.detailIsPath ? path : label.title + "\n" + label.detail + "\n" + path
             return rowView
         }
     }
 
-    private func cell(symbol: String, tint: NSColor, title: String, detail: String) -> NSView {
+    private func cell(symbol: String, tint: NSColor, title: String, detail: String,
+                      titleBreak: NSLineBreakMode = .byTruncatingMiddle, detailBreak: NSLineBreakMode = .byTruncatingHead, iconWidth: CGFloat? = nil) -> NSView {
         let icon = NSImageView(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage())
         icon.contentTintColor = tint
         icon.setContentHuggingPriority(.required, for: .horizontal)
+        // Rows whose icons differ in width (a pull request's, a hammer, a box) still begin their words in one line.
+        if let iconWidth { icon.widthAnchor.constraint(equalToConstant: iconWidth).isActive = true }
         let name = NSTextField(labelWithString: title)
         name.font = .systemFont(ofSize: 13)
-        name.lineBreakMode = .byTruncatingMiddle
+        name.lineBreakMode = titleBreak
         let sub = NSTextField(labelWithString: detail)
         sub.font = .systemFont(ofSize: 10)
         sub.textColor = .secondaryLabelColor
-        sub.lineBreakMode = .byTruncatingHead
+        sub.lineBreakMode = detailBreak
         let text = NSStackView(views: [name, sub])
         text.orientation = .vertical
         text.alignment = .leading
@@ -3303,6 +3373,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     @objc func closeSelected(_ sender: Any?) { if let s = selected { Engine.shared.close(s) } }
     /// Side by side: tiles the devices again after they were moved or resized by hand.
     @objc func tidyUp(_ sender: Any?) { grid.tidy() }
+    // The arrangement as one (SimulatorGrid, "The arrangement as one"): a step smaller or larger, or as large as fits.
+    @objc func zoomStageOut(_ sender: Any?) { grid.zoom(by: 1 / 1.2, animated: true) }
+    @objc func zoomStageIn(_ sender: Any?) { grid.zoom(by: 1.2, animated: true) }
+    @objc func zoomStageToFit(_ sender: Any?) { grid.zoomToFit() }
+    @objc func spreadStage(_ sender: Any?) { grid.spread() }
 
     @objc func device(_ sender: NSMenuItem) {
         guard let d = sender.representedObject as? String else { return }
