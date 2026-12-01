@@ -43,6 +43,8 @@ if arguments.contains("--unreachable-check") { UnreachableCheck.run() }
 if arguments.contains("--device-shape-check") { DeviceShapeCheck.run() }
 // `Greenroom --git-check`: git's turns beside a scan of every worktree, and a timeout with the thread pool full (GitCheck).
 if arguments.contains("--git-check") { GitCheck.run() }
+// `Greenroom --claude-scale-check`: joining Claude Code's sessions costs in step with their number (ClaudeScaleCheck).
+if arguments.contains("--claude-scale-check") { ClaudeScaleCheck.run() }
 // `Greenroom --map-layout-check`: the map's layout (MapLayout) on the fixtures.
 if arguments.contains("--map-layout-check") { MapLayoutCheck.run() }
 // `Greenroom --map-git-check DIR`: map snapshots in git refs, between a bare repository and two clones (MapGitCheck).

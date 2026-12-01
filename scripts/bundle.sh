@@ -162,6 +162,8 @@ if [[ -n "$CHECK" ]]; then
   "$C/MacOS/Greenroom" --device-shape-check | tail -1
   # Git's turns: a caller's call beside a scan of every worktree, and a timeout that holds with the thread pool full.
   "$C/MacOS/Greenroom" --git-check | tail -1
+  # Claude Code's sessions, thousands of them: joining them and reading them again cost in step with their number.
+  "$C/MacOS/Greenroom" --claude-scale-check | tail -1
   # The stage with no device on it: it waits for an agent, and File > Run an APK… is the only drop target.
   WAITING_DIR=$(mktemp -d /tmp/grwaiting.XXXXXX)
   GREENROOM_STATE="$WAITING_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --waiting-check "$WAITING_DIR" | tail -1
