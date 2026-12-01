@@ -5,8 +5,9 @@ import AppKit
 /// from a transcript, an archived one, one whose process is gone; a truncated file, an empty file and one with
 /// unknown fields), and a temporary git repository with matching worktrees. Checks that the right rows get the right
 /// title and status, that the broken files change nothing, that files nothing can read leave plain rows with a line
-/// saying so, that a change of a file shows up through FSEvents, that a repository with sessions is offered and
-/// added on a click's call, and that with the switch off no fixture file is opened. The real `~/.claude` and the real
+/// saying so, that a change of a file shows up through FSEvents and is read by asking that file alone, that a new
+/// project folder, its removal, and a root made after watching began show up that way too, that a repository with
+/// sessions is offered and added on a click's call, and that with the switch off no fixture file is opened. The real `~/.claude` and the real
 /// Claude app folder are never read (`ClaudeSessions` points at nothing under any `--*-check`). One
 /// `[greenroom] claude: ok|FAIL ...` line per step, then `claude check: PASS|FAIL`; exits 0 or 1.
 enum ClaudeCheck {
@@ -248,6 +249,34 @@ enum ClaudeCheck {
             expect(followed && !writer.isCancelled, "a changed file shows up through FSEvents while it is still being written (live: \(row("live")?.agent?.status.rawValue ?? "?"))")
             await writer.value
             try? await Task.sleep(nanoseconds: 4_000_000_000)   // the last burst's reload has run
+            // Each of those reads asked the file that was written, not every file there is.
+            let asked = ClaudeReader.asked
+            expect(asked >= 1 && asked <= 10 && ClaudeReader.listed == 0,
+                   "the reads that followed the writing asked only the file written (\(asked) asked and \(ClaudeReader.listed) folders listed over ten seconds; a read of everything asks 12)")
+
+            // 5a. A new project folder with a transcript, then its removal, with no reload asked for: the watcher's
+            // events name them.
+            let watched = full.projects.appendingPathComponent("-fixture-watched", isDirectory: true)
+            put("{\"type\":\"user\",\"cwd\":\"/nonexistent/watched\",\"sessionId\":\"cli-watched\"}\n", at: watched.appendingPathComponent("cli-watched.jsonl"))
+            let appeared = await wait("the new transcript", 9) { claude.sessions.contains { $0.ids.contains("cli-watched") } }
+            try? fm.removeItem(at: watched)
+            let left = await wait("the transcript to go", 9) { !claude.sessions.contains { $0.ids.contains("cli-watched") } }
+            expect(appeared && left, "a transcript in a new project folder shows up through FSEvents, and goes when the folder is removed (\(appeared), \(left))")
+            try? await Task.sleep(nanoseconds: 3_000_000_000)   // a last event of the removal has had its reload
+
+            // 5c. A root that is not there when watching begins (the desktop app was never run): what is put in it
+            // once it is made shows up, with no reload asked for.
+            let later = ClaudeRoots(sessions: full.sessions, desktop: base.appendingPathComponent("fx-later/claude-code-sessions", isDirectory: true), projects: full.projects)
+            claude.roots = later
+            claude.changedSwitch()
+            _ = await wait("the read without the desktop app's folder") { row("live")?.agent != nil && row("desk")?.agent == nil }
+            put(json: ["title": "Fixture: made later", "cwd": wt("desk").path, "originCwd": repo.path, "lastActivityAt": hourAgo], at: later.desktop.appendingPathComponent("acct/local_fixture-later.json"))
+            let madeLater = await wait("the root made later", 12) { row("desk")?.title == "Fixture: made later" }
+            expect(madeLater, "a root that was not there when watching began is read once it is made (desk: \(row("desk")?.title ?? "?"))")
+            claude.roots = full
+            claude.changedSwitch()
+            _ = await wait("the sessions back") { row("desk")?.title == "Fixture: settings screen" }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
 
             // 5b. One notification per reload.
             let told = claude.onChange

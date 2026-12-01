@@ -114,12 +114,20 @@ enum ClaudeReader {
         var parsed = 0
     }
 
-    /// Every file the reader opened, for a check to assert that nothing was opened with the switch off.
+    /// Every file the reader opened, for a check to assert that nothing was opened with the switch off; and how many
+    /// files it asked for their time and how many folders it listed, for a check to hold a read to what changed.
     private static let lock = NSLock()
     private static var openedFiles: [String] = []
+    /// Only a check keeps the list (it asks by resetting it): the app would add a path at every read for as long
+    /// as it runs.
+    private static var keepingOpened = false
+    private static var askedCount = 0, listedCount = 0
     static var opened: [String] { lock.lock(); defer { lock.unlock() }; return openedFiles }
-    static func resetOpened() { lock.lock(); openedFiles = []; lock.unlock() }
-    private static func note(_ url: URL) { lock.lock(); openedFiles.append(url.path); lock.unlock() }
+    static var asked: Int { lock.lock(); defer { lock.unlock() }; return askedCount }
+    static var listed: Int { lock.lock(); defer { lock.unlock() }; return listedCount }
+    static func resetOpened() { lock.lock(); keepingOpened = true; openedFiles = []; askedCount = 0; listedCount = 0; lock.unlock() }
+    private static func note(_ url: URL) { lock.lock(); if keepingOpened { openedFiles.append(url.path) }; lock.unlock() }
+    private static func count(asked: Int = 0, listed: Int = 0) { lock.lock(); askedCount += asked; listedCount += listed; lock.unlock() }
 
     /// A record before the sources are joined.
     struct Record {
@@ -143,77 +151,239 @@ enum ClaudeReader {
     }
 
     /// What the reader keeps between reads: the parsed record of each file, by path, valid while the file's modified
-    /// time and size are the same. Only the process check is redone each time.
+    /// time and size are the same; where the files are, so that a read that follows the watcher's events lists and
+    /// asks only what they name; and the folders whose symlinks were resolved since everything was last read. Only
+    /// the process check is redone each time. One read at a time has it (`lock`, for the length of the read).
     final class Cache {
         struct Entry { var mtime: Date?; var size: Int?; var record: Record? }
-        private let lock = NSLock()
-        private var entries: [String: Entry] = [:]
-        fileprivate func get(_ path: String, _ mtime: Date?, _ size: Int?) -> Entry? {
-            lock.lock(); defer { lock.unlock() }
-            guard let e = entries[path], e.mtime == mtime, e.size == size else { return nil }
-            return e
+        fileprivate let lock = NSLock()
+        fileprivate var entries: [String: Entry] = [:]
+        fileprivate var listing: Listing?
+        fileprivate var resolved: [String: URL] = [:]
+    }
+
+    /// Where the files of the three sources were when they were last looked for: each source's paths, in order.
+    fileprivate struct Listing {
+        /// The roots it is of. `real` is each as the file system names it, which is how an event's path begins (a
+        /// root given under `/tmp` is under `/private/tmp` there); nil for a root that was not there.
+        var roots: [String]
+        var real: [String?]
+        var files: [[String]] = []
+        /// When everything was last listed and asked.
+        var whole: Date
+    }
+
+    /// What the watcher heard between two reads.
+    struct Events {
+        /// The paths its events named, as FSEvents gives them.
+        var paths: Set<String> = []
+        /// Events were dropped or joined, a root moved, or watching has just begun: only a read of everything can
+        /// be gone by.
+        var everything = false
+
+        /// Events that say the others cannot be gone by: some were dropped, or joined into "look at everything
+        /// below", or a root itself was made, moved or removed.
+        static let distrusted = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
+            | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped | kFSEventStreamEventFlagRootChanged
+            | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount)
+        /// More paths than this between two reads are not worth following one by one, and are not kept.
+        static let most = 2_000
+
+        /// Takes one callback's paths and flags in. Paths that did not come as strings, or not one flag a path,
+        /// cannot be gone by either.
+        mutating func hear(_ named: [String]?, _ flags: [FSEventStreamEventFlags]) {
+            if let named, named.count == flags.count, !everything {
+                for (path, flag) in zip(named, flags) {
+                    if flag & Self.distrusted != 0 { everything = true } else { paths.insert(path) }
+                }
+                if paths.count > Self.most { everything = true }
+            } else {
+                everything = true
+            }
+            if everything { paths = [] }
         }
-        fileprivate func set(_ path: String, _ e: Entry) { lock.lock(); entries[path] = e; lock.unlock() }
-        fileprivate func keep(_ paths: Set<String>) { lock.lock(); entries = entries.filter { paths.contains($0.key) }; lock.unlock() }
+    }
+
+    /// One of the three sources: its root, and which files under it are its own (by name, and by how many names
+    /// below the root they are).
+    private struct Source {
+        var root: URL
+        var ext: String
+        var prefix = ""
+        var least = 1, most = 1
+    }
+    private static let transcripts = 2
+    private static func sources(of roots: ClaudeRoots) -> [Source] {
+        [Source(root: roots.sessions, ext: "json"),                           // live terminal sessions
+         Source(root: roots.desktop, ext: "json", prefix: "local_", most: 6), // the desktop app's sessions
+         Source(root: roots.projects, ext: "jsonl", least: 2, most: 2)]       // transcripts, a folder a project
     }
 
     /// Transcripts not touched for this long are not opened at all.
     static let window: TimeInterval = 30 * 86_400
+    /// A read that follows events reads everything instead when that was last done this long ago. It bounds what no
+    /// event tells: a session's folder whose symlink now leads elsewhere, an event the system lost without a word.
+    static let everythingAfter: TimeInterval = 300
 
-    private static func cached(_ file: URL, _ cache: Cache?, seen: inout Set<String>, values: URLResourceValues? = nil, make: (URL) -> Record?) -> Record? {
-        let v = values ?? (try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]))
-        seen.insert(file.path)
-        if let hit = cache?.get(file.path, v?.contentModificationDate, v?.fileSize) { return hit.record }
-        let r = make(file)
-        cache?.set(file.path, Cache.Entry(mtime: v?.contentModificationDate, size: v?.fileSize, record: r))
-        return r
+    /// Reads everything: lists the three sources and asks every file its time.
+    static func read(_ roots: ClaudeRoots, cache: Cache? = nil) -> Result {
+        read(roots, cache: cache ?? Cache(), events: Events(everything: true))
     }
 
-    static func read(_ roots: ClaudeRoots, cache: Cache? = nil) -> Result {
-        var seenPaths = Set<String>()
-        defer { cache?.keep(seenPaths) }
-        var result = Result()
-        var records: [Record] = []
+    /// A read after the watcher's events. It lists the folders and asks the files the events name and takes the rest
+    /// as the last read left it, so a write to one transcript among a thousand costs one file and not a thousand.
+    /// It reads everything instead when the events cannot be gone by: they say so themselves, one names a path under
+    /// none of the roots or the folder of project folders itself, the roots are not the ones last read, a root has
+    /// appeared, or everything was last read `everythingAfter` ago.
+    static func read(_ roots: ClaudeRoots, cache: Cache, events: Events, now: Date = Date()) -> Result {
+        cache.lock.lock(); defer { cache.lock.unlock() }
+        let sources = sources(of: roots)
+        if !follow(events, sources, cache, now) { everything(sources, cache, now) }
+        return answer(cache, now)
+    }
 
-        // 1. Live terminal sessions.
-        for file in files(in: roots.sessions, ext: "json", depth: 1) {
-            result.seen += 1
-            guard var r = cached(file, cache, seen: &seenPaths, make: { json($0).flatMap { Record(pid: $0) } }) else { continue }
-            if let pid = r.pid { r.alive = isAlive(pid, startedBefore: r.procStart) }
-            result.parsed += 1
-            records.append(r)
+    /// Lists every source and asks every file, and forgets what a read that follows events must not go on trusting.
+    private static func everything(_ sources: [Source], _ cache: Cache, _ now: Date) {
+        var listing = Listing(roots: sources.map(\.root.path), real: sources.map { truePath(of: $0.root.path) }, whole: now)
+        for (kind, source) in sources.enumerated() {
+            var found: [(path: String, url: URL)] = []
+            if kind == transcripts {
+                // Every item of the folder of project folders is looked in as a folder (one that is none lists
+                // nothing, a symlink to one too).
+                let folders = (try? FileManager.default.contentsOfDirectory(at: source.root, includingPropertiesForKeys: nil)) ?? []
+                count(listed: 1)
+                for folder in folders { found += files(in: folder, at: source.root.path + "/" + folder.lastPathComponent, ext: source.ext, depth: 1) }
+                found.sort { $0.path < $1.path }
+            } else {
+                found = files(in: source.root, at: source.root.path, ext: source.ext, depth: source.most).filter { $0.url.lastPathComponent.hasPrefix(source.prefix) }
+            }
+            for file in found { ask(file.url, file.path, kind, cache, now) }
+            listing.files.append(found.map(\.path))
         }
-        // 2. The desktop app's sessions.
-        for file in files(in: roots.desktop, ext: "json", depth: 6) where file.lastPathComponent.hasPrefix("local_") {
-            result.seen += 1
-            guard let r = cached(file, cache, seen: &seenPaths, make: { f in
-                json(f).flatMap { Record(desktop: $0) }.map { var r = $0; r.ids.insert(f.deletingPathExtension().lastPathComponent); return r }
-            }) else { continue }
-            result.parsed += 1
-            records.append(r)
-        }
-        // 3. Transcripts: the first line and the end only.
-        let folders = (try? FileManager.default.contentsOfDirectory(at: roots.projects, includingPropertiesForKeys: nil)) ?? []
-        for folder in folders {
-            for file in files(in: folder, ext: "jsonl", depth: 1) {
-                result.seen += 1
-                // Old transcripts are not opened: their modified time says they are out of the window. (The file is
-                // asked once for its time and its size, which the cache then goes by.)
-                let v = try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-                if let m = v?.contentModificationDate, Date().timeIntervalSince(m) > window { continue }
-                guard let r = cached(file, cache, seen: &seenPaths, values: v, make: { f in
-                    Record(transcript: f).map { var r = $0; r.ids.insert(f.deletingPathExtension().lastPathComponent); return r }
-                }) else { continue }
-                result.parsed += 1
-                records.append(r)
+        let listed = Set(listing.files.joined())
+        cache.entries = cache.entries.filter { listed.contains($0.key) }
+        cache.listing = listing
+        cache.resolved = [:]
+    }
+
+    /// Brings the cache up to date with what the watcher heard, or answers false when only a read of everything can.
+    private static func follow(_ events: Events, _ sources: [Source], _ cache: Cache, _ now: Date) -> Bool {
+        guard !events.everything, var listing = cache.listing, listing.roots == sources.map(\.root.path) else { return false }
+        let age = now.timeIntervalSince(listing.whole)
+        guard age >= 0, age < everythingAfter else { return false }
+        // A root that was not there when everything was read, and is now, has never been listed.
+        for (kind, source) in sources.enumerated() where listing.real[kind] == nil && truePath(of: source.root.path) != nil { return false }
+        // The cache gives its listing up while it is changed (it is then the one holder of the paths, which are
+        // changed in place) and has it back at the end; with none, the read of everything that follows makes it anew.
+        cache.listing = nil
+        let heads = listing.real.map { root in root.map { (root: $0, head: $0 + "/", count: $0.count + 1) } }
+        for heard in events.paths {
+            // Which source it is in, and the names below that root.
+            var place: (kind: Int, names: [Substring])?
+            for (kind, head) in heads.enumerated() {
+                guard let head else { continue }
+                if heard == head.root { place = (kind, []) } else if heard.hasPrefix(head.head) { place = (kind, heard.dropFirst(head.count).split(separator: "/")) }
+                if place != nil { break }
+            }
+            guard let (kind, names) = place else { return false }   // under none of the roots as they were
+            let source = sources[kind]
+            // A folder here would hold files of the source; a file here would be one of them. Anything else (a
+            // subagent's transcript, three folders down, is most of what Claude Code writes) is not looked at.
+            let folder = names.count < source.most
+            let file = names.count >= source.least && names.count <= source.most
+                && (String(names[names.count - 1]) as NSString).pathExtension == source.ext && names[names.count - 1].hasPrefix(source.prefix)
+            guard folder || file else { continue }
+            // A change to the folder of project folders itself is a change to any of them.
+            if kind == transcripts, names.isEmpty { return false }
+            let path = names.isEmpty ? source.root.path : source.root.path + "/" + names.joined(separator: "/")
+            let url = URL(fileURLWithPath: path)
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
+            count(asked: 1)
+            if folder {
+                // What was under it is looked for again, unless it is a file of the source and so never was a folder.
+                var dropped: [String] = []
+                if !position(of: path, in: listing.files[kind]).found {
+                    let under = path + "/"
+                    dropped = listing.files[kind].filter { $0.hasPrefix(under) }
+                    if !dropped.isEmpty { listing.files[kind].removeAll { $0.hasPrefix(under) } }
+                }
+                if values?.isDirectory == true {
+                    for found in files(in: url, at: path, ext: source.ext, depth: source.most - names.count) where found.url.lastPathComponent.hasPrefix(source.prefix) {
+                        insert(found.path, into: &listing.files[kind])
+                        ask(found.url, found.path, kind, cache, now)
+                    }
+                }
+                for gone in dropped where !position(of: gone, in: listing.files[kind]).found { cache.entries[gone] = nil }
+            }
+            if file {
+                if let values, values.isDirectory != true {
+                    insert(path, into: &listing.files[kind])
+                    ask(url, path, kind, cache, now, values: values)
+                } else {
+                    let at = position(of: path, in: listing.files[kind])
+                    if at.found { listing.files[kind].remove(at: at.index) }
+                    cache.entries[path] = nil
+                }
             }
         }
-        result.sessions = join(records)
-        return result
+        cache.listing = listing
+        return true
     }
 
-    /// Records that share an id (the CLI's session id, the desktop app's) are one session.
-    private static func join(_ records: [Record]) -> [AgentSession] { sessions(of: group(records)) }
+    /// Where a path is in a source's paths, or where it would go: they are kept in order.
+    private static func position(of path: String, in paths: [String]) -> (index: Int, found: Bool) {
+        var low = 0, high = paths.count
+        while low < high {
+            let middle = (low + high) / 2
+            if paths[middle] < path { low = middle + 1 } else { high = middle }
+        }
+        return (low, low < paths.count && paths[low] == path)
+    }
+
+    private static func insert(_ path: String, into paths: inout [String]) {
+        let at = position(of: path, in: paths)
+        if !at.found { paths.insert(path, at: at.index) }
+    }
+
+    /// Asks a file its time and size, and reads it when they are not what they were when it was last read. A
+    /// transcript whose time is out of the window is not opened, and keeps no record. `values`: the answer, when the
+    /// file was asked already.
+    private static func ask(_ file: URL, _ path: String, _ kind: Int, _ cache: Cache, _ now: Date, values: URLResourceValues? = nil) {
+        if values == nil { count(asked: 1) }
+        let v = values ?? (try? file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]))
+        let mtime = v?.contentModificationDate, size = v?.fileSize
+        if kind == transcripts, let mtime, now.timeIntervalSince(mtime) > window { cache.entries[path] = nil; return }
+        if let entry = cache.entries[path], entry.mtime == mtime, entry.size == size { return }
+        let name = file.deletingPathExtension().lastPathComponent
+        var record: Record?
+        switch kind {
+        case 0: record = json(file).flatMap { Record(pid: $0) }
+        case 1: record = json(file).flatMap { Record(desktop: $0) }
+        default: record = Record(transcript: file)   // the first line and the end only
+        }
+        if kind != 0 { record?.ids.insert(name) }
+        cache.entries[path] = Cache.Entry(mtime: mtime, size: size, record: record)
+    }
+
+    /// The sessions of the files as the cache has them. Each pid file's process is looked for now, and each
+    /// transcript's time held against the window now: a session ends, and a transcript grows old, with no event.
+    private static func answer(_ cache: Cache, _ now: Date) -> Result {
+        var result = Result()
+        var records: [Record] = []
+        records.reserveCapacity(cache.entries.count)
+        for (kind, paths) in (cache.listing?.files ?? []).enumerated() {
+            for path in paths {
+                result.seen += 1
+                guard let entry = cache.entries[path], var record = entry.record else { continue }
+                if kind == transcripts, let mtime = entry.mtime, now.timeIntervalSince(mtime) > window { continue }
+                if let pid = record.pid { record.alive = isAlive(pid, startedBefore: record.procStart) }
+                result.parsed += 1
+                records.append(record)
+            }
+        }
+        result.sessions = sessions(of: group(records), resolved: &cache.resolved)
+        return result
+    }
 
     /// The records gathered into groups that share no id, in the order each group's first record came. A record joins
     /// the earliest group it shares an id with; the later groups it also touches (it bridged them) are folded into
@@ -223,6 +393,7 @@ enum ClaudeReader {
     static func group(_ records: [Record]) -> [Record] {
         var groups: [Record?] = []      // a folded group leaves nil, so the others keep their place
         var holder: [String: Int] = [:] // id -> the index of the group that holds it
+        holder.reserveCapacity(records.count * 2)   // an id or two a record: growing it as it filled was a third of the join
         for r in records {
             var hits: [Int] = []
             for id in r.ids { if let g = holder[id], !hits.contains(g) { hits.append(g) } }
@@ -243,8 +414,22 @@ enum ClaudeReader {
     }
 
     static func sessions(of groups: [Record]) -> [AgentSession] {
-        var resolved: [String: URL] = [:]   // many sessions share a folder: each is resolved once
-        func res(_ p: String) -> URL { if let u = resolved[p] { return u }; let u = resolve(p); resolved[p] = u; return u }
+        var resolved: [String: URL] = [:]
+        return sessions(of: groups, resolved: &resolved)
+    }
+
+    /// `resolved`: the folders whose symlinks were followed already. Many sessions share a folder, and a cache keeps
+    /// them from read to read, until everything is read again: following them was a fifth of a read's cost.
+    static func sessions(of groups: [Record], resolved: inout [String: URL]) -> [AgentSession] {
+        // A folder that is not there resolves to itself, and that answer is wrong once it is made (a session's file
+        // can be written before its worktree is): it is kept for this read only.
+        var missing: [String: URL] = [:]
+        func res(_ p: String) -> URL {
+            if let u = resolved[p] ?? missing[p] { return u }
+            let u = resolve(p)
+            if FileManager.default.fileExists(atPath: u.path) { resolved[p] = u } else { missing[p] = u }
+            return u
+        }
         return groups.compactMap { g in
             guard let folder = g.folder else { return nil }
             var status = AgentSession.Status.idle
@@ -282,25 +467,42 @@ enum ClaudeReader {
 
     // MARK: Files
 
-    /// The files with this extension under `dir`, `depth` folders down, in the order of their paths. Each path is
-    /// made once, as a string of this language: asking the URL again at every comparison compared Foundation's
-    /// strings, a character at a time.
-    private static func files(in dir: URL, ext: String, depth: Int) -> [URL] {
+    /// The files with this extension under `dir`, `depth` folders down, in the order of their paths. `path` is the
+    /// folder's, and each file's is made from it and the names below: a listing gives its items by the path the file
+    /// system has for them, which need not begin as the root was given, and a file must have one path here however
+    /// it was come by. Each is made once, as a string of this language: asking the URL again at every comparison
+    /// compared Foundation's strings, a character at a time.
+    private static func files(in dir: URL, at path: String, ext: String, depth: Int) -> [(path: String, url: URL)] {
         var found: [(path: String, url: URL)] = []
-        func look(_ dir: URL, _ depth: Int) {
-            guard depth > 0, let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
+        var listed = 0
+        func look(_ dir: URL, _ at: String, _ depth: Int) {
+            guard depth > 0 else { return }
+            listed += 1
+            guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { return }
             for item in items {
                 if (try? item.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
-                    look(item, depth - 1)
+                    look(item, at + "/" + item.lastPathComponent, depth - 1)
                 } else if item.pathExtension == ext {
-                    var path = item.path
+                    var path = at + "/" + item.lastPathComponent
                     path.makeContiguousUTF8()
                     found.append((path, item))
                 }
             }
         }
-        look(dir, depth)
-        return found.sorted { $0.path < $1.path }.map(\.url)
+        look(dir, path, depth)
+        count(listed: listed)
+        return found.sorted { $0.path < $1.path }
+    }
+
+    /// A folder's path as the file system itself gives it, which is how FSEvents names what is in it; nil when it is
+    /// not there.
+    static func truePath(of path: String) -> String? {
+        let descriptor = open(path, O_EVTONLY)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(descriptor, F_GETPATH, &buffer) == 0 else { return nil }
+        return buffer.withUnsafeBufferPointer { $0.baseAddress.map { String(cString: $0) } }
     }
 
     /// A whole small file as a JSON object, or nil (unreadable, empty, truncated, not an object, or very large).
@@ -504,13 +706,18 @@ final class ClaudeSessions {
     var onChange: (() -> Void)?
 
     private var stream: FSEventStreamRef?
-    private var watching: [String] = []
+    /// What the stream was given to watch: each root's path, and whether the root was there.
+    private struct Watched: Equatable { var path: String; var there: Bool }
+    private var watching: [Watched] = []
     private let queue = DispatchQueue(label: "greenroom-claudesessions", qos: .utility)
     /// The debounce's one pending reload and when the burst of events it covers began. Under `lock`, since the
     /// event queue sets it and the main thread cancels it; nothing waits on the queue.
     private let lock = NSLock()
     private var pending: DispatchWorkItem?
     private var burstStart: Date?
+    /// What the watcher has heard since a read last began. Under `lock`: the event queue adds to it, the read that
+    /// answers for it takes it, the main thread empties it when watching stops or begins.
+    private var heard = ClaudeReader.Events()
     private var scans = 0
     private let cache = ClaudeReader.Cache()
     private var generation = 0
@@ -525,10 +732,15 @@ final class ClaudeSessions {
         reload()
     }
 
-    /// Reads the three sources on a utility queue and publishes the answer on the main thread. With the switch off
-    /// it opens nothing and publishes an empty answer. `quiet`: a reload the watcher asked for tells no one when no
-    /// session changed in a way a row shows (a busy session writes every second or so).
-    func reload(quiet: Bool = false) {
+    /// Reads the three sources on a utility queue and publishes the answer on the main thread: everything, every
+    /// folder listed and every file asked its time. With the switch off it opens nothing and publishes an empty
+    /// answer.
+    func reload() { load(following: false) }
+
+    /// `following`: the watcher's own reload. It reads what the events since the last read named, which is in step
+    /// with what changed and not with how many sessions there are (a busy session writes every second or so, all
+    /// day), and tells no one when no session changed in a way a row shows.
+    private func load(following: Bool) {
         generation += 1
         let mine = generation
         guard enabled else {
@@ -536,15 +748,28 @@ final class ClaudeSessions {
             onChange?()
             return
         }
-        let roots = self.roots, cache = self.cache
+        // A root that has appeared, or whose symlinks lead elsewhere now, is watched from here; the read below is
+        // then of everything.
+        if following { startWatching() }
+        let roots = self.roots, cache = self.cache, quiet = following
         lock.lock(); scans += 1; lock.unlock()
         queue.async { [weak self] in
-            let result = Signpost.interval("Claude sessions read") { ClaudeReader.read(roots, cache: cache) }
+            // What was heard up to here, this read answers for; what is heard while it runs waits for the next.
+            var events = ClaudeReader.Events(everything: true)
+            if let self {
+                self.lock.lock()
+                if following { events = self.heard }
+                self.heard = ClaudeReader.Events()
+                self.lock.unlock()
+            }
+            let result = Signpost.interval("Claude sessions read") { ClaudeReader.read(roots, cache: cache, events: events) }
             self?.lock.lock(); self?.scans -= 1; self?.lock.unlock()
             DispatchQueue.main.async {
                 guard let self, mine == self.generation, self.enabled else { return }
                 let note = result.seen > 0 && result.parsed == 0
-                if quiet, self.loadedOnce, note == (self.note != nil), result.sessions.map(\.shown) == self.sessions.map(\.shown) {
+                // Nearly every session is the same as it was, time and all: only one that is not is compared as shown.
+                if quiet, self.loadedOnce, note == (self.note != nil), result.sessions.count == self.sessions.count,
+                   zip(result.sessions, self.sessions).allSatisfy({ $0 == $1 || $0.shown == $1.shown }) {
                     self.sessions = result.sessions   // the times, for ranking, without telling anyone
                     return
                 }
@@ -661,21 +886,44 @@ final class ClaudeSessions {
 
     // MARK: FSEvents
 
+    /// Watches the three roots. A root that is there is watched where its symlinks lead; one that is not, where it
+    /// will be (the stream then says when it is made). Does nothing while that is what is watched already, so it is
+    /// asked again at every read the watcher starts.
     func startWatching() {
-        let existing = roots.all.filter { FileManager.default.fileExists(atPath: $0.path) }.map { $0.resolvingSymlinksInPath().path }
-        guard !existing.isEmpty, existing != watching else { return }
+        let targets = roots.all.map { root in
+            FileManager.default.fileExists(atPath: root.path) ? Watched(path: root.resolvingSymlinksInPath().path, there: true)
+                                                              : Watched(path: Self.place(ofMissing: root), there: false)
+        }
+        guard targets != watching else { return }
         stopWatching()
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, _, _, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
-            Unmanaged<ClaudeSessions>.fromOpaque(info).takeUnretainedValue().changed()
+            // With `UseCFTypes` the paths are an array of strings.
+            let names = Unmanaged<CFArray>.fromOpaque(paths).takeUnretainedValue() as? [String]
+            Unmanaged<ClaudeSessions>.fromOpaque(info).takeUnretainedValue().changed(names, UnsafeBufferPointer(start: flags, count: count))
         }
-        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes)
-        guard let s = FSEventStreamCreate(nil, callback, &context, existing as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 1.0, flags) else { return }
+        // `WatchRoot`: a root that is made, moved or removed is told too (`RootChanged`).
+        let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot)
+        guard let s = FSEventStreamCreate(nil, callback, &context, targets.map(\.path) as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 1.0, flags) else { return }
         FSEventStreamSetDispatchQueue(s, queue)
         guard FSEventStreamStart(s) else { FSEventStreamInvalidate(s); FSEventStreamRelease(s); return }
         stream = s
-        watching = existing
+        watching = targets
+        // What changed before this stream began, it never tells: the next read is of everything.
+        lock.lock(); heard = ClaudeReader.Events(everything: true); lock.unlock()
+    }
+
+    /// Where a root that is not there will be: the nearest folder above it that is there, as the file system names
+    /// it (symlinks followed), and the names below. That is the path its first event will have.
+    private static func place(ofMissing root: URL) -> String {
+        var above = root.standardizedFileURL, below: [String] = []
+        while above.path != "/" {
+            if let real = ClaudeReader.truePath(of: above.path) { return ([real] + below).joined(separator: "/") }
+            below.insert(above.lastPathComponent, at: 0)
+            above.deleteLastPathComponent()
+        }
+        return "/" + below.joined(separator: "/")
     }
 
     func stopWatching() {
@@ -686,20 +934,23 @@ final class ClaudeSessions {
             stream = nil
         }
         watching = []
-        lock.lock(); pending?.cancel(); pending = nil; burstStart = nil; lock.unlock()   // a read already running is dropped by `generation`
+        // A read already running is dropped by `generation`. With no stream, no read may go by events.
+        lock.lock(); pending?.cancel(); pending = nil; burstStart = nil; heard = ClaudeReader.Events(everything: true); lock.unlock()
     }
 
-    /// On the event queue: coalesced, one reload 1.5 s after the last change, but never more than 6 s after the
-    /// first of a burst (a busy session writes all the time: its status dot must not wait for it to stop).
-    private func changed() {
+    /// On the event queue. The paths are kept for the read; the reload is coalesced, one 1.5 s after the last change,
+    /// but never more than 6 s after the first of a burst (a busy session writes all the time: its status dot must
+    /// not wait for it to stop).
+    private func changed(_ paths: [String]?, _ flags: UnsafeBufferPointer<FSEventStreamEventFlags>) {
         lock.lock(); defer { lock.unlock() }
+        heard.hear(paths, Array(flags))
         let now = Date()
         if pending != nil, let start = burstStart, now.timeIntervalSince(start) >= 6 { return }   // already due
         pending?.cancel()
         if pending == nil { burstStart = now }
         let item = DispatchWorkItem { [weak self] in
             self?.lock.lock(); self?.pending = nil; self?.burstStart = nil; self?.lock.unlock()
-            DispatchQueue.main.async { self?.reload(quiet: true) }
+            DispatchQueue.main.async { self?.load(following: true) }
         }
         pending = item
         queue.asyncAfter(deadline: .now() + 1.5, execute: item)

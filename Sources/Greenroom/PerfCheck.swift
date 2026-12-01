@@ -13,9 +13,10 @@ import AppKit
 enum PerfCheck {
     /// Percent of one core the app may use at a step where nothing is asked of it.
     static let cpuBudget = 4.0
-    /// The same with a Claude session writing: each write is followed by a read of every session's file, on the
-    /// slow cores. About 3% here; the join that looked at every group for every record was ten times that.
-    static let sessionsCpuBudget = 10.0
+    /// The same with a Claude session writing: each write is followed by a read that asks only the file that
+    /// changed. About 1% here; 3% when every read asked every session's file, and 22% with the join that looked
+    /// at every group for every record.
+    static let sessionsCpuBudget = 4.0
     /// The app's footprint at any step, and the most it may ever have taken (the first window's pictures, for a
     /// second, are most of the difference).
     static let footprintBudgetMB = 200.0, peakBudgetMB = 350.0
@@ -99,7 +100,8 @@ enum PerfCheck {
             }
         }
         /// A Claude Code session at work beside 1,200 others: one transcript written to four times a second, which
-        /// the app follows with a read of them all. What the read costs is what this step measures.
+        /// the app follows with a read. What that read costs, beside so many others it must not ask again, is what
+        /// this step measures.
         func sessions(then: @escaping () -> Void) {
             let fm = FileManager.default
             let base = dir.appendingPathComponent("perf-check-claude-" + UUID().uuidString.prefix(8).lowercased(), isDirectory: true)
