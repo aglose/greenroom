@@ -459,7 +459,8 @@ final class ChangesSheet: NSView, NSCollectionViewDataSource, NSCollectionViewDe
         sideBySide.spacing = 10
         wipe.onChange = { [weak self] p in self?.wipeSlider.doubleValue = Double(p) }
         wipeSlider.target = self; wipeSlider.action = #selector(wipeMoved)
-        let wipeBar = NSStackView(views: [label("Base", size: 11, weight: .medium), wipeSlider, label("Head", size: 11, weight: .medium)])
+        // Each slider is in the window only while it shows (WhileShown says what a hidden one costs).
+        let wipeBar = NSStackView(views: [label("Base", size: 11, weight: .medium), WhileShown(wipeSlider), label("Head", size: 11, weight: .medium)])
         wipeBar.spacing = 8
         wipeBox = NSStackView(views: [wipe, wipeBar])
         wipeBox.orientation = .vertical
@@ -549,7 +550,7 @@ final class ChangesSheet: NSView, NSCollectionViewDataSource, NSCollectionViewDe
         videoTimeLabel.textColor = Design.mute
         videoTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
         rerecordButton.target = self; rerecordButton.action = #selector(rerecordTourPressed)
-        videoControlsBar = NSStackView(views: [playButton, videoScrubber, videoTimeLabel, rerecordButton])
+        videoControlsBar = NSStackView(views: [playButton, WhileShown(videoScrubber), videoTimeLabel, rerecordButton])
         videoControlsBar.spacing = 10
         videoControlsBar.alignment = .centerY
         chapterRow.spacing = 6

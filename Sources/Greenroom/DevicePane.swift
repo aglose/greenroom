@@ -463,7 +463,7 @@ final class DevicePane: NSView {
         label.font = .systemFont(ofSize: 13)
         label.textColor = Design.ink
         label.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        let r = NSStackView(views: [label, s, shown])
+        let r = NSStackView(views: [label, WhileShown(s), shown])   // in the window only while the pane is open
         r.spacing = 10
         return r
     }

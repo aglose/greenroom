@@ -233,6 +233,8 @@ final class MapPictureViewer: NSView {
     private let comboControl: NSSegmentedControl
     private let zoomLabel = NSTextField(labelWithString: "Fit")
     private let slider = NSSlider(value: 0.5, minValue: 0, maxValue: 1, target: nil, action: nil)
+    /// The slider's place in the bar: the slider itself is in the window only while it shows (WhileShown).
+    private lazy var sliderSlot = WhileShown(slider)
     private let panes = NSStackView()
     private var current: [MapZoomPane] = []
     var onClose: (() -> Void)?
@@ -252,7 +254,7 @@ final class MapPictureViewer: NSView {
         comboControl.target = self; comboControl.action = #selector(comboPicked)
         slider.target = self; slider.action = #selector(wipeMoved)
         slider.controlSize = .small
-        slider.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        sliderSlot.widthAnchor.constraint(equalToConstant: 180).isActive = true
         zoomLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         zoomLabel.textColor = Design.mute
         zoomLabel.alignment = .right
@@ -263,7 +265,7 @@ final class MapPictureViewer: NSView {
         var bar: [NSView] = []
         if pics.compares { bar.append(modeControl) }
         if pics.combos.count > 1 { bar.append(comboControl) }
-        bar += [slider, spacer, zoomLabel, fitButton, actualButton]
+        bar += [sliderSlot, spacer, zoomLabel, fitButton, actualButton]
         let toolbar = NSStackView(views: bar)
         toolbar.spacing = 10
         toolbar.translatesAutoresizingMaskIntoConstraints = false
@@ -310,7 +312,7 @@ final class MapPictureViewer: NSView {
     private func rebuild() {
         for v in panes.arrangedSubviews { panes.removeArrangedSubview(v); v.removeFromSuperview() }
         current = []
-        slider.isHidden = !(pics.compares && mode == .wipe)
+        sliderSlot.isHidden = !(pics.compares && mode == .wipe)
         func column(_ name: String, _ pane: MapZoomPane) -> NSView {
             let l = NSTextField(labelWithString: name)
             l.font = .systemFont(ofSize: 11, weight: .medium)
@@ -718,7 +720,7 @@ final class MapDetail: NSView {
                 let sliderTarget = WipeSliderTarget(wipe)
                 slider.target = sliderTarget; slider.action = #selector(WipeSliderTarget.moved(_:))
                 objc_setAssociatedObject(slider, Unmanaged.passUnretained(self).toOpaque(), sliderTarget, .OBJC_ASSOCIATION_RETAIN)
-                let ends = NSStackView(views: [label("Base", size: 10.5, weight: .medium), slider, label("Head", size: 10.5, weight: .medium)])
+                let ends = NSStackView(views: [label("Base", size: 10.5, weight: .medium), WhileShown(slider), label("Head", size: 10.5, weight: .medium)])
                 ends.spacing = 6
                 host.addArrangedSubview(wipe); host.addArrangedSubview(ends)
                 wipe.widthAnchor.constraint(equalTo: host.widthAnchor).isActive = true

@@ -338,7 +338,7 @@ enum FeedbackBuilder {
 
 /// Help > Report Feedback…: dark-glass form for reporting issues or suggestions with optional system info,
 /// stacktraces/logs, and screenshots. Opens a pre-filled GitHub issue or copies Markdown; never uploads silently.
-final class FeedbackWindow: NSWindowController {
+final class FeedbackWindow: NSWindowController, NSWindowDelegate {
     static let shared = FeedbackWindow()
     private weak var workbench: Workbench?
     private let model = FeedbackViewModel()
@@ -359,14 +359,21 @@ final class FeedbackWindow: NSWindowController {
         window.contentView = NSHostingView(rootView: FeedbackView(model: model))
         window.center()
         super.init(window: window)
+        window.delegate = self
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// The form has a switch, and a closed window's switch is still drawn again at every change of the screens
+    /// (WhileShown says what that costs): the form goes when the window closes and `show` builds it again. What
+    /// was written is the model's and stays.
+    func windowWillClose(_ notification: Notification) { window?.contentView = NSView() }
 
     func show(workbench: Workbench? = nil) {
         if let workbench { self.workbench = workbench }
         model.workbench = self.workbench
         model.refreshContext()
+        if !(window?.contentView is NSHostingView<FeedbackView>) { window?.contentView = NSHostingView(rootView: FeedbackView(model: model)) }
         showWindow(nil)
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate()

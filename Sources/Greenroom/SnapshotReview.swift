@@ -397,7 +397,7 @@ final class SnapshotReview: NSView, NSCollectionViewDataSource, NSCollectionView
         wipe.onChange = { [weak self] p in self?.wipeSlider.doubleValue = Double(p) }
         wipeSlider.target = self; wipeSlider.action = #selector(wipeSliderMoved)
         let wl = label("Golden", size: 11, weight: .medium), wr = label("Actual", size: 11, weight: .medium)
-        let wipeBar = NSStackView(views: [wl, wipeSlider, wr])
+        let wipeBar = NSStackView(views: [wl, WhileShown(wipeSlider), wr])   // in the window only while the wipe shows
         wipeBar.spacing = 8
         wipeBox = NSStackView(views: [wipe, wipeBar])
         wipeBox.orientation = .vertical

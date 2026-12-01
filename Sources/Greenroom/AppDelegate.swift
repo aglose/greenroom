@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PrivacyCheck.runIfAsked(self)   // scripts/network-check.sh
         matrixCheckIfAsked()
         PerfCheck.runIfAsked(self)   // `--snapshots-check`, SnapshotCheck.swift
+        SurfaceCheck.runIfAsked(self)
     }
 
     /// `Greenroom --mock-check DIR APK`: the test app fetches a page; the request is failed from the network pane and
