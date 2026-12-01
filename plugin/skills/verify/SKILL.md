@@ -86,6 +86,9 @@ and merges: no tool does either.
   restarting it.
 - **`logs`** gives the app's log lines since the last call: look there after a crash.
 - With several simulators running, each tool takes `sim` (`s1`, `s2`...).
+- **`label`** tells the person which simulator is which and which one waits for them: `name` is a short name of your
+  own, `status` one line on where you left it (`ready for review on the Pages screen`). Set the status when you were
+  asked to bring the app somewhere and stop; it goes by itself when you act on that simulator again.
 
 ## A/B against another build
 

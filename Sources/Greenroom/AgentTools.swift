@@ -262,7 +262,15 @@ final class AgentTools {
                  "profile": ["type": "string", "description": "a launch profile's name (a-z, 0-9, -): options are then the profile's, and the repository's settings stay as they are"],
                  "default_profile": ["type": "string", "description": "the repository's default launch profile (a saved one's name), or \"\" for none"],
                  "remove": ["type": "boolean", "description": "remove the profile"], "worktree": worktree], sim: false)),
-        ("simulators", "List running simulators and recently opened APKs.", schema(sim: false)),
+        ("simulators", "List running simulators and recently opened APKs: each simulator's id, APK, session, what it is shown as "
+            + "to the person (the branch or pull request it runs, the name it was given), its status and its worktree.", schema(sim: false)),
+        ("label", "Name a simulator and say where it stands, for the person at the Mac: both are shown under it, so they can tell "
+            + "several simulators apart and see which one waits for them. name is a short name of your own (\"Checkout flow\"), shown "
+            + "before the branch or pull request it runs. status is one line on where you left it (\"ready for review on the Pages "
+            + "screen\"): set it when you stop for the person to look. A status goes by itself when you next act on the simulator "
+            + "(tap, type, set...) or its app restarts; a name stays. \"\" clears either; with neither it answers both.",
+         schema(["name": ["type": "string", "description": "at most \(Simulator.nameLimit) characters, \"\" for none"],
+                 "status": ["type": "string", "description": "one line of at most \(Simulator.statusLimit) characters, \"\" for none"], "worktree": worktree])),
         ("close", "Stop a simulator.", schema()),
         ("checkpoint", "Save a simulator's app data under a name, to start later launches from it (launch with data): sign in once, save, and "
             + "launch that state again, also with another build of the app. action save (name, sim; it stops the app, copies its data and starts it "
@@ -367,7 +375,7 @@ final class AgentTools {
             throw Failure(message: why)
         }
         var connection = connection, args = args
-        if AgentTools.drives(name, args) {
+        if AgentTools.drives(name, args) || name == "label" {
             if connection.asked, let mine = connection.session {
                 // The named worktree's own simulator, not whichever one runs.
                 if args["sim"] == nil {
@@ -383,6 +391,9 @@ final class AgentTools {
             }
         }
         try refuseIfHeld(name, args, connection)
+        // An agent that acts on a simulator has left where its status said it stood ("ready for review on the Pages
+        // screen"): the status goes, so one the person reads is never about a screen the agent has since left.
+        if AgentTools.drives(name, args), !AgentTools.readsOnly(name, args), let s = try? sim(args) { setStatus(nil, of: s) }
         // build and changes wait for minutes and run beside the other tools (AgentServer): they touch no simulator and no recording.
         let slow = AgentTools.slow.contains(name)
         // A paused agent is not recorded, reading included: recording follows what the agent does, and it is not allowed to act.
@@ -438,6 +449,7 @@ final class AgentTools {
         case "launch": return text(try launch(args, connection))
         case "launch_settings": return text(try launchSettingsTool(args, connection))
         case "simulators": return text(simulators())
+        case "label": return text(try label(args))
         case "close": return text(try close(args))
         case "checkpoint": return text(try checkpoint(args))
         case "tap": return text(try tap(args))
@@ -831,13 +843,52 @@ final class AgentTools {
             case .running: what = "running \(Int(size.width))x\(Int(size.height)) | \(activity(s))"
             case .ended(let code): what = "ended (exit \(code))"
             }
-            let owner = sessionOf(s).map { " (session \($0.branch ?? $0.shortHead))" } ?? ""
+            let session = sessionOf(s)
+            let owner = session.map { " (session \($0.branch ?? $0.shortHead))" } ?? ""
             return "\(id(s)) \(s.apk.path)\(owner) \(what)" + (s.options.isEmpty ? "" : " [\(s.options.joined(separator: " "))]")
+                + labels(s) + (session.map { " | worktree \($0.worktree.path)" } ?? "")
         }
         if lines.isEmpty { lines.append("no simulators") }
         let recent = Recents.all.prefix(8).map(\.path)
         if !recent.isEmpty { lines.append("recent: " + recent.joined(separator: ", ")) }
         return lines.joined(separator: "\n")
+    }
+
+    /// What tells a simulator apart for the person, as `simulators` and `label` answer it: what its caption shows
+    /// (the branch or pull request it runs), the name it was given, and its status.
+    private func labels(_ s: Simulator) -> String {
+        let (shown, name, status) = DispatchQueue.main.sync { (s.cellLabel ?? s.displayLabel, s.givenName, s.status) }
+        return (shown.map { " | shown as \(ScreenNode.quote($0))" } ?? "") + (name.map { " | name \(ScreenNode.quote($0))" } ?? "")
+            + (status.map { " | status \(ScreenNode.quote($0))" } ?? "")
+    }
+
+    private func setStatus(_ status: String?, of s: Simulator) {
+        DispatchQueue.main.async { [weak self] in
+            guard s.status != status else { return }
+            s.status = status
+            self?.workbench?.refreshCaptions()
+        }
+    }
+
+    private func label(_ args: [String: Any]) throws -> String {
+        let s = try sim(args)
+        func given(_ key: String, limit: Int) throws -> String?? {
+            guard let asked = args[key], !(asked is NSNull) else { return nil }
+            guard let text = asked as? String else { throw Failure(message: "\(key) is a text") }
+            let clean = Simulator.cleanLabel(text, limit: .max)
+            if let clean, clean.count > limit { throw Failure(message: "\(key) is at most \(limit) characters (this one has \(clean.count)): say it shorter") }
+            return .some(clean)
+        }
+        let name = try given("name", limit: Simulator.nameLimit), status = try given("status", limit: Simulator.statusLimit)
+        DispatchQueue.main.sync {
+            if let name { s.givenName = name }
+            if let status { s.status = status }
+            if name != nil || status != nil { workbench?.refreshCaptions() }
+        }
+        let now = labels(s)
+        var answer = id(s) + (now.isEmpty ? " has no name and no status" : now)
+        if case .some(.some) = status { answer += "\nthe status is shown under the simulator until you act on it again, change it or its app restarts" }
+        return answer
     }
 
     private func close(_ args: [String: Any]) throws -> String {
