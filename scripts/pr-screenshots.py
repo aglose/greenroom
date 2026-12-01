@@ -16,7 +16,7 @@ a later push does not change what an earlier link shows. The repository is publi
 
 Needs gh (logged in) and, for attach, git with the right to push. Changes nothing in the checkout.
 """
-import os, re, struct, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import os, re, struct, subprocess, sys, tempfile, time
 
 REPO = os.environ.get("GITHUB_REPOSITORY") or "aglose/greenroom"
 EMAIL = "7216340+aglose@users.noreply.github.com"   # not git's own setting, which can be a personal address
@@ -91,17 +91,16 @@ def unfetchable(url):
     for attempt in range(4):
         if attempt:
             time.sleep(3)   # one just pushed is not on GitHub's raw host at once
-        try:
-            # A GET: what an attachment redirects to is signed for that and refuses a HEAD.
-            with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "pr-screenshots"}), timeout=30) as r:
-                head = r.read(16)
+        # curl and not urllib: a Python from python.org has no root certificates until it is given some. A GET of the
+        # first bytes: what an attachment redirects to is signed for a GET and refuses a HEAD.
+        p = subprocess.run(["curl", "-fsSL", "--proto-redir", "=https", "-m", "30", "-r", "0-15", "--", url],
+                           capture_output=True)
+        head = p.stdout
+        if p.returncode == 0:
             if head.startswith((b"\x89PNG", b"GIF8", b"\xff\xd8\xff")) or head[8:12] == b"WEBP":
                 return None
             return "it is not a picture"
-        except urllib.error.HTTPError as e:
-            why = f"HTTP {e.code}"
-        except OSError as e:
-            why = str(e)
+        why = p.stderr.decode(errors="replace").strip()
     return why
 
 
