@@ -620,6 +620,10 @@ def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):
            code == 1 and out.startswith("FAIL") and "No such text here" in out and "Add" in out, f"{code} {out} {err}")
     code, out, err, _ = cli("check", "--exact", "Add", "--absent", "ADD", "--absent", "FAB clicks", "--sim", sim)
     expect("... --exact, a flag beside the lists, takes whole texts as written", code == 0 and out.startswith("PASS"), f"{code} {out} {err}")
+    code, out, err, _ = cli("check", "--properties", '{"text": "Add", "semantics": "Role", "equals": "Image"}', "--properties", '{"text": "Add", "description": true, "excludes": "calendar"}', "--sim", sim)
+    expect("... --properties, a JSON object each, reads what a node is beyond its text", code == 0 and out.startswith("PASS") and '"Add" Role=Image' in out, f"{code} {out} {err}")
+    code, out, err, _ = cli("check", "--properties", '{"text": "Add", "description": true, "contains": "calendar"}', "--sim", sim)
+    expect("... and one that does not hold exits 1 with what was read", code == 1 and out.startswith("FAIL") and 'content description "Add", should contain "calendar"' in out, f"{code} {out} {err}")
     shot = root + "/cli shots/one.png"
     code, out, err, _ = cli("screenshot", "--sim", sim, "--out", shot, "--max-size", "400")
     png = os.path.exists(shot) and open(shot, "rb").read(8) == b"\x89PNG\r\n\x1a\n"
@@ -692,17 +696,17 @@ def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):
     expect("the tool finishing shows it working again", becomes("agent session: Codex (working)") == "agent session: Codex (working)", said())
     codex("Stop")
     expect("the turn's end shows it idle", becomes("agent session: Codex (idle)") == "agent session: Codex (idle)", said())
-    # Where the sidebar files the session: the two checks above looked at its simulator, on a build that is current.
+    # Where the sidebar files the session: the checks above looked at its simulator, on a build that is current.
     def filed():
         line = next((l for l in a.call("sessions")[0].split("\n") if l.strip().split(" | ")[0] == "feat-a"), "")
         return next((p for p in line.split(" | ") if p.split(":")[0] in ("ready for review", "needs you", "working")), "quiet")
     def files(want):
         return wait(lambda: filed() if filed() == want else None, 10) or filed()
     # How many checks count depends on whether the session's build changed since an earlier part of this script
-    # checked its screen: the two above are on the build it has now, one of them failed.
+    # checked its screen: the five above are on the build it has now, two of them failed (texts, and properties).
     def ready(line):
-        m = re.fullmatch(r"ready for review: (\d+) of (\d+) passed · 1 failed", line)
-        return bool(m) and int(m.group(2)) == int(m.group(1)) + 1 and int(m.group(2)) >= 2
+        m = re.fullmatch(r"ready for review: (\d+) of (\d+) passed · 2 failed", line)
+        return bool(m) and int(m.group(2)) == int(m.group(1)) + 2 and int(m.group(2)) >= 5
     def files_ready():
         return wait(lambda: filed() if ready(filed()) else None, 10) or filed()
     expect("a session whose turn ended on a current build with checks on it is ready for review, a failed check said",
@@ -856,6 +860,14 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     t, err = a.call("check", criterion="3", passed=True, note="green still")
     expect(f"with no sim it is the session's own simulator's, of the {n} that run",
            not err and t.startswith("PASS | ") and not t.startswith("PASS | no simulator") and "criterion 3 passed" in t and "beside" not in t, t)
+    # What a node is beyond its text (#195): read by Greenroom, so the tick is not the agent's word.
+    t, err = a.call("check", sim=sim, criterion="3", passed=True, properties=[{"text": "Add", "description": True, "contains": "calendar"}])
+    expect("a criterion checked with properties is decided by what was read, passed beside them is not taken",
+           t.startswith("FAIL") and "criterion 3 FAILED (verified via properties)" in t and "agent's word" not in t, t)
+    t, err = a.call("check", sim=sim, criterion="3", properties=[{"text": "Add", "semantics": "Role", "equals": "Image"}, {"text": "Add", "description": True, "equals": "Add"},
+                                                                {"text": "Add", "semantics": "ContentDescription", "equals": "Add"}])
+    expect("... and one that holds ticks it as verified via them, not as the agent's word",
+           not err and t.startswith("PASS") and '"Add" Role=Image' in t and "criterion 3 passed (verified via properties)" in t and "agent's word" not in t, t)
     t, err = a.call("check", criterion="3", passed=True, sim="s999")
     expect("... and a sim that does not run is refused", err and "no running simulator s999" in t, t)
     t, err = away.call("check", criterion="3", passed=True)
@@ -1131,6 +1143,15 @@ def compose_steps(a, sim, expect):
     t, err = a.call("tree", sim=sim, kind="compose", text="Inspect header", up=3, depth=4)
     expect("... its nodes are named with their call sites, and an AndroidView's views say their layout XML", not err
            and re.search(r"c\d+ \w+ InspectActivity\.kt:\d+", t) is not None and "layout=inspect_header" in t, t[:1200])
+    # check's properties (#195): from ui node, the nodes inside and the pixels. The counter's background is Color(0.18, 0.49, 0.19).
+    t, err = a.call("check", sim=sim, properties=[{"text": "Count", "semantics": "TestTag", "equals": "inspect_count"}, {"text": "Count", "color": "#2E7D32"},
+                                                  {"text": "Inspect header", "resource": True, "contains": "inspect_title"}])
+    expect("check's properties read a node's semantics from ui node, its fill from the screen and a view's resource id", not err and t.startswith("PASS")
+           and "TestTag=inspect_count" in t and '"Count" fill #2' in t and "inspect_title" in t, t)
+    t, err = a.call("check", sim=sim, properties=[{"text": "Count", "color": "#1E88E5"}, {"text": "Count", "modifier": "border", "contains": "red"}])
+    expect("... one that does not hold fails, with what was read", not err and t.startswith("FAIL") and "should be #1E88E5" in t and "has no modifier border" in t, t)
+    t, err = a.call("check", sim=sim, properties=[{"text": "Count", "param": "style"}])
+    expect("... and one that says nothing of what it should be is refused before anything is read", err and t.startswith("property 1: say what the value should be"), t)
     t, err = a.call("recompositions", sim=sim)
     first = re.search(r"^(\w+) \S+\.kt:\d+: (\d+) compositions, (\d+) skips \(nodes (c\d+)", t, re.M)
     expect("recompositions answers the composables that ran, the most first, with their nodes", not err and first is not None and int(first.group(2)) > 0, t[:800])

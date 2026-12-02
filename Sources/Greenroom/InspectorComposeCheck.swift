@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// The Compose layer's part of `--inspector-check`: `ui tree`, `ui node` and `ui at` answers made up in the form
 /// apksim's docs/ui-inspection.md gives (its own example, cut down), read into the inspector's rows and the agents' lines.
@@ -29,6 +29,94 @@ enum InspectorComposeCheck {
     static let node = #"{"rev":13,"id":"c220","type":"compose","bounds":[0,164,144,229],"size":[144,65],"placed":true,"attached":true,"host":"v7","measurePolicy":"androidx.compose.foundation.text.EmptyMeasurePolicy","modifiers":[{"name":"TestTagElement","inspectorName":"testTag","values":{"tag":"inspect_count"}},{"name":"BackgroundElement","inspectorName":"background","value":"Color(0.18, 0.49, 0.19, 1.0)","values":{"color":"Color(0.18, 0.49, 0.19, 1.0)","shape":"RectangleShape"}},{"name":"PaddingElement","inspectorName":"padding","values":{"horizontal":"12.0.dp","vertical":"8.0.dp"}},{"name":"TextStringSimpleElement","inspectorName":"TextStringSimpleElement"}],"semanticsProperties":{"TestTag":"inspect_count","Text":"[Count 2]","OnClick":"action"},"calls":[{"id":"g23","name":"Counter","file":"InspectActivity.kt","line":68,"compositions":2,"skips":0},{"id":"g22","name":"BasicText","file":"InspectActivity.kt","line":79,"compositions":2,"skips":1}],"name":"BasicText","src":"InspectActivity.kt:79","parametersOf":"BasicText","parameters":[{"name":"text","value":"Count 2"},{"name":"maxLines","value":"2147483647"}]}"#
 
     static let viewNode = ##"{"rev":13,"id":"v10","type":"view","class":"android.widget.TextView","classes":["android.view.View"],"resId":"dev.apksim.composeapp:id/inspect_title","layout":"dev.apksim.composeapp:layout/inspect_header","bounds":[16,56,201,94],"frame":[16,8,201,46],"padding":[0,0,0,0],"layoutParams":{"class":"android.widget.LinearLayout$LayoutParams","width":"wrap_content","height":"wrap_content","margins":[0,0,0,4],"gravity":"none"},"background":null,"text":{"text":"Inspect header","sizePx":28,"sizeSp":14,"color":"#ffffffff","style":"normal"},"attributes":{"textSize":"14.0sp","layout_width":"wrap_content"}}"##
+
+    /// `check`'s properties (#195): what is asked is read and refused before anything is looked at; parameters,
+    /// modifiers and semantics are read from `ui node` as `inspect` reads them; a fill colour and a difference from
+    /// the base from pictures made here.
+    static func assertions(_ report: (Bool, String, Any?) -> Void) {
+        func expect(_ good: Bool, _ what: String, _ got: Any? = nil) { report(good, what, got) }
+        func refused(_ raw: Any) -> String? {
+            do { _ = try PropertyAssertion.parse(raw); return nil } catch let f as AgentTools.Failure { return f.message } catch { return "\(error)" }
+        }
+        let asked: [[String: Any]] = [["ref": "e12", "param": "style", "equals": "SUBTLE"], ["text": "Save", "param": "MyButton.style", "contains": "subtle"],
+                                      ["id": "c220", "modifier": "background.color", "contains": "0.18"], ["ref": "e3", "description": true, "excludes": "calendar"],
+                                      ["ref": "e3", "resource": true, "contains": "ic_check"], ["ref": "e12", "color": "#2E7D32", "tolerance": 8],
+                                      ["ref": "e12", "differs_from_base": 5, "base": "s2"]]
+        let parsed = (try? PropertyAssertion.parse(asked)) ?? []
+        expect(parsed.count == 7 && parsed[0] == PropertyAssertion(node: .ref("e12"), reading: .param("style", of: nil), expect: .equals("SUBTLE"))
+               && parsed[1].reading == .param("style", of: "MyButton") && parsed[2].reading == .modifier("background", key: "color")
+               && parsed[5].reading == .color(red: 0x2E, green: 0x7D, blue: 0x32, tolerance: 8) && parsed[6].reading == .differs(percent: 5, base: "s2"),
+               "check's properties are read: the node, one thing to read of it, and what it should be", parsed.map(\.what))
+        let wrong: [(Any, String)] = [([["param": "style", "equals": "x"]], "name the node"), ([["ref": "e1", "text": "Save", "param": "style", "equals": "x"]], "name the node"),
+                                      ([["ref": "e1", "equals": "x"]], "read one of"), ([["ref": "e1", "param": "style", "semantics": "Role", "equals": "x"]], "read one of"),
+                                      ([["ref": "e1", "param": "style"]], "equals, contains or excludes"), ([["ref": "e1", "color": "green"]], "#RRGGBB"),
+                                      ([["ref": "e1", "color": "#00ff00", "equals": "x"]], "take no equals"), ([["ref": "e1", "differs_from_base": true]], "a percent"),
+                                      ([["ref": "e1", "param": "style", "equals": "x", "colour": "#fff"]], "no \"colour\""), (["e12"], "a list of objects")]
+        let messages = wrong.map { refused($0.0) }
+        expect(zip(wrong, messages).allSatisfy { $0.1?.contains($0.0.1) == true } && messages.first??.hasPrefix("property 1: ") == true,
+               "a property that names no node, reads two things or none, or says nothing of what it should be is refused, by its number", messages)
+        let more = (try? PropertyAssertion.parse([["ref": "e1", "param": "ui.MyButton.style", "equals": "x"], ["ref": "e1", "param": ".style", "equals": "x"]])) ?? []
+        expect(more.first?.reading == .param("style", of: "ui.MyButton") && more.last?.reading == .param(".style", of: nil)
+               && refused([["ref": "e1", "color": "#+2E7D3"]]) != nil && refused([["ref": "e1", "color": "#2E7D32", "tolerance": "4"]])?.contains("whole number") == true
+               && refused([["ref": "e1", "color": "#2E7D32", "tolerance": true]]) != nil && refused([["ref": "e1", "color": "#2E7D32", "tolerance": 4.5]]) != nil,
+               "a qualified composable is split at the last dot; a colour of anything but hex digits, and a tolerance that is not a whole number, are refused", more.map(\.what))
+        expect(AgentTools.word(["criterion": "1", "passed": true]) && !AgentTools.word(["criterion": "1", "passed": true, "properties": asked]),
+               "a check with properties is not the agent's word, even with passed")
+
+        // Read from ui node: the made-up counter's.
+        guard let d = UINodeDetail.parse(node) else { expect(false, "the ui node is read"); return }
+        let above = UINodeDetail(json: ["id": "c219", "type": "compose", "parametersOf": "MyButton", "parameters": [["name": "style", "value": "SUBTLE"]]])
+        let p1 = PropertyAssertion.parameter("maxLines", of: nil, in: [d, above]), p2 = PropertyAssertion.parameter("style", of: nil, in: [d, above])
+        let p3 = PropertyAssertion.parameter("text", of: "MyButton", in: [d, above])
+        expect(p1?.value == "2147483647" && p1?.id == "c220" && p2?.value == "SUBTLE" && p2?.of == "MyButton" && p2?.id == "c219" && p3 == nil
+               && PropertyAssertion.judge([p2!.value], .equals("SUBTLE")) && !PropertyAssertion.judge([p2!.value], .equals("subtle")),
+               "a parameter is the node's composable's, else of a node above it; Composable.name asks that composable's alone; equals keeps case",
+               [p1?.value, p2.map { "\($0.of).style=\($0.value) on \($0.id)" }, p3?.value])
+        let bg = PropertyAssertion.modifier("background", key: "color", in: d).values, whole = PropertyAssertion.modifier("padding", key: nil, in: d).values
+        let bare = UINodeDetail(json: ["id": "c1", "type": "compose", "modifiers": [["name": "BackgroundElement", "inspectorName": "BackgroundElement"]]])
+        let unsaid = PropertyAssertion.modifier("background", key: "color", in: bare)
+        expect(bg == ["Color(0.18, 0.49, 0.19, 1.0)"] && whole == ["padding(horizontal=12.0.dp, vertical=8.0.dp)"] && !PropertyAssertion.modifier("border", key: nil, in: d).found
+               && unsaid.found && unsaid.values.isEmpty && PropertyAssertion.modifier("BackgroundElement", key: nil, in: bare).values == ["BackgroundElement"]
+               && PropertyAssertion.semantics("testtag", in: d) == "inspect_count" && PropertyAssertion.judge(bg, .contains("0.49")) && PropertyAssertion.judge(bg, .excludes("0.9")),
+               "a modifier's value or the whole modifier (background is BackgroundElement too, there without its values), and a semantics property by name in any case", bg + whole)
+        let listed = UINodeDetail(json: ["id": "c2", "type": "compose", "semanticsProperties": ["ContentDescription": "[Add]", "Text": "[One, Two]", "Role": "Image"]])
+        expect(PropertyAssertion.semantics("ContentDescription", in: listed) == "Add" && PropertyAssertion.semantics("text", in: listed) == "[One, Two]"
+               && PropertyAssertion.semantics("Role", in: listed) == "Image" && PropertyAssertion.modifierKeys("padding", in: d) == ["horizontal", "vertical"],
+               "a list of one in semantics is its item, as the content description it is; a modifier's values are named when the one asked is not there",
+               [PropertyAssertion.semantics("ContentDescription", in: listed), PropertyAssertion.semantics("text", in: listed)])
+        let view = UINodeDetail.parse(viewNode)!
+        let res = PropertyAssertion.resources(in: UINodeDetail(json: view.json.merging(["foreground": "BitmapDrawable ic_check 48x48"]) { _, b in b }))
+        expect(res.contains("dev.apksim.composeapp:id/inspect_title") && res.contains("dev.apksim.composeapp:layout/inspect_header") && res.contains("14.0sp")
+               && PropertyAssertion.judge(res, .contains("ic_check")) && !PropertyAssertion.judge(res, .excludes("ic_check")),
+               "a view's resources: its id, layout, XML attributes and drawables", res)
+
+        // Pixels: a green button with white text on a grey screen; the base's is blue, two pixels lower.
+        func picture(_ fill: CGColor, buttonTop: Int) -> CGImage {
+            let ctx = CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(CGColor(srgbRed: 0.9, green: 0.9, blue: 0.9, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+            // Device pixels have their origin at the top; the bitmap context's is at the bottom.
+            ctx.setFillColor(fill); ctx.fill(CGRect(x: 100, y: 300 - buttonTop - 60, width: 200, height: 60))
+            ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)); ctx.fill(CGRect(x: 150, y: 300 - buttonTop - 40, width: 100, height: 20))
+            return ctx.makeImage()!
+        }
+        let head = picture(CGColor(srgbRed: 0x2E / 255.0, green: 0x7D / 255.0, blue: 0x32 / 255.0, alpha: 1), buttonTop: 100)
+        let base = picture(CGColor(srgbRed: 0x1E / 255.0, green: 0x88 / 255.0, blue: 0xE5 / 255.0, alpha: 1), buttonTop: 102)
+        let box = CGRect(x: 100, y: 100, width: 200, height: 60)
+        let f = PropertyAssertion.fill(of: head, in: box)
+        expect(f.map { PropertyAssertion.hex($0.red, $0.green, $0.blue) } == "#2E7D32" && (f?.share ?? 0) > 0.8 && (f?.share ?? 1) < 0.85
+               && PropertyAssertion.hex("#ff2e7d32").map { "\($0.red),\($0.green),\($0.blue)" } == "46,125,50" && PropertyAssertion.hex("2E7D32") != nil,
+               "a node's fill is the colour most of its pixels have (the text on it left out), and #AARRGGBB is read too", f.map { "\(PropertyAssertion.hex($0.red, $0.green, $0.blue)) \($0.share)" })
+        let changed = PropertyAssertion.differing(head, box, base, box.offsetBy(dx: 0, dy: 2))
+        let same = PropertyAssertion.differing(head, box, head, box)
+        expect((changed ?? 0) > 80 && same == 0 && PropertyAssertion.differing(head, box, base, CGRect(x: 100, y: 102, width: 100, height: 30)).map { $0 > 50 } == true,
+               "how much of a node differs from the same node on the base, found where it is there, and drawn at this size when its size differs", [changed, same])
+        let big = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let t0 = Date()
+        for _ in 0..<20 { _ = PropertyAssertion.fill(of: head, in: big) }
+        expect(PropertyAssertion.fill(of: head, in: CGRect(x: 500, y: 500, width: 10, height: 10)) == nil, "a node off the picture has no fill")
+        print(String(format: "[greenroom] inspector: a node's fill colour is %.2f ms here, for a node of the whole picture", Date().timeIntervalSince(t0) / 20 * 1000))
+    }
 
     static func run(_ report: (Bool, String, Any?) -> Void) {
         func expect(_ good: Bool, _ what: String, _ got: Any? = nil) { report(good, what, got) }
@@ -95,6 +183,8 @@ enum InspectorComposeCheck {
                "an agent's line: id, composable, call site, text, test tag, the modifiers that matter, compositions/skips", line)
         expect(AgentTools.uiLine(t1.nodes.first { $0.id == "v10" }!, tree: t1, bounds: false) == "v10 TextView #inspect_title \"Inspect header\" layout=inspect_header",
                "... and a view's, with its layout XML", AgentTools.uiLine(t1.nodes.first { $0.id == "v10" }!, tree: t1, bounds: false))
+
+        assertions(report)
 
         // A minified app: what could not be had, in the engine's words.
         if let m = UITree.parse(tree(rev: 3, count: 0, calls: false, minified: true)) {
