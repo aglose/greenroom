@@ -52,7 +52,7 @@ extension AgentTools {
         let action = args["action"] as? String
         switch name {
         case "app", "workspace": return args["setting"] == nil && args["value"] == nil && args["skin"] == nil && args["options"] == nil
-        case "launch_settings": return args["skin"] == nil && args["options"] == nil && args["default_profile"].map { $0 is NSNull } ?? true && args["remove"] as? Bool != true
+        case "launch_settings": return args["skin"] == nil && args["options"] == nil && args["save_skin"] == nil && args["skin_from"] == nil && args["remove_skin"] == nil && args["default_profile"].map { $0 is NSNull } ?? true && args["remove"] as? Bool != true
         case "jobs", "pull_requests", "network_rule", "checkpoint": return action == nil || action == "list"
         case "recorder", "devtools": return action == nil || action == "status" || action == "list" || action == "har_list"
         case "snapshots": return action == nil || action == "status"

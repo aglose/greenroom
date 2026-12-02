@@ -246,8 +246,8 @@ final class ReviewController {
 
     /// Take Over: this session's agent waits (its actions are refused, reading still answers) while every other
     /// session's goes on. Hand Back lets it act again, and tells it so with its next call's answer.
-    func toggleTakeOver() {
-        guard let s = session, let tools = workbench.agentTools else { return }
+    func toggleTakeOver(for target: Session? = nil) {
+        guard let s = target ?? session, let tools = workbench.agentTools else { return }
         let path = s.worktree.path
         if tools.takenSince(path) != nil {
             tools.handBack(path)

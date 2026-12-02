@@ -64,7 +64,15 @@ final class DevicePane: NSView {
     private let stack = NSStackView()
     private var state: [ObjectIdentifier: [String: String]] = [:]
     private var refreshers: [() -> Void] = []
+    private var skinPopUp: NSPopUpButton?
+    private var skinsObserver: NSObjectProtocol?
+    private var skinChangedObserver: NSObjectProtocol?
     private var foldCard: NSView!
+
+    deinit {
+        if let o = skinsObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = skinChangedObserver { NotificationCenter.default.removeObserver(o) }
+    }
     private let toAllButtons = (GlassButton(symbol: nil, title: "Selected", label: "Controls change the selected device", target: nil, action: nil),
                                 GlassButton(symbol: nil, title: "All devices", label: "Controls change every device", target: nil, action: nil))
     private let tilt = TiltPad()
@@ -140,6 +148,14 @@ final class DevicePane: NSView {
             stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
         ])
         refresh()
+        skinsObserver = NotificationCenter.default.addObserver(forName: LaunchSettings.skinsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.rebuildSkinMenu()
+        }
+        skinChangedObserver = NotificationCenter.default.addObserver(forName: Simulator.skinChanged, object: nil, queue: .main) { [weak self] note in
+            guard let self, let sim = note.object as? Simulator else { return }
+            self.skinChanged(sim)
+        }
+        LaunchSettings.loadSkins { [weak self] _ in self?.rebuildSkinMenu() }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -169,6 +185,7 @@ final class DevicePane: NSView {
             var initial: [String: String] = ["appearance": sim.options.contains("dark") ? "dark" : "light"]
             if let i = sim.options.firstIndex(of: "--device"), i + 1 < sim.options.count { initial["device"] = sim.options[i + 1] }
             initial["audio"] = sim.audio?.rawValue
+            initial["skin"] = sim.activeSkin ?? ""
             state[ObjectIdentifier(sim)] = initial
             sim.send("locale") { [weak self, weak sim] a in
                 guard let self, let sim, !a.hasPrefix("error") else { return }
@@ -189,6 +206,77 @@ final class DevicePane: NSView {
         guard state[ObjectIdentifier(sim)] != nil else { return }
         state[ObjectIdentifier(sim)]?["audio"] = sim.audio?.rawValue
         if sim === simulator { refresh() }
+    }
+
+    /// Skin is also the top bar's, tile menu's and agents' to change: what the simulator says now is shown.
+    func skinChanged(_ sim: Simulator) {
+        if state[ObjectIdentifier(sim)] != nil { state[ObjectIdentifier(sim)]?["skin"] = sim.activeSkin ?? "" }
+        if sim === simulator { rebuildSkinMenu() }
+    }
+
+    private static let addSkinTag = "__greenroom_add_skin__"
+
+    private func buildSkinPicker() -> NSView {
+        let pop = NSPopUpButton(frame: .zero, pullsDown: false)
+        pop.controlSize = .regular
+        pop.bezelStyle = .push
+        pop.widthAnchor.constraint(equalToConstant: 196).isActive = true
+        pop.target = self
+        pop.action = #selector(skinPicked(_:))
+        skinPopUp = pop
+        refreshers.append { [weak self] in self?.rebuildSkinMenu() }
+        rebuildSkinMenu()
+        return pop
+    }
+
+    private func rebuildSkinMenu() {
+        guard let pop = skinPopUp else { return }
+        let current = simulator?.activeSkin ?? value("skin", "")
+        pop.removeAllItems()
+        let none = NSMenuItem(title: "None", action: nil, keyEquivalent: "")
+        none.representedObject = ""
+        pop.menu?.addItem(none)
+        let skins = LaunchSettings.cachedSkins
+        if !skins.isEmpty {
+            pop.menu?.addItem(.separator())
+            for s in skins {
+                let item = NSMenuItem(title: s.label, action: nil, keyEquivalent: "")
+                item.representedObject = s.name
+                pop.menu?.addItem(item)
+            }
+        }
+        if !current.isEmpty, !skins.contains(where: { $0.name == current }) {
+            let extra = NSMenuItem(title: current, action: nil, keyEquivalent: "")
+            extra.representedObject = current
+            pop.menu?.addItem(extra)
+        }
+        pop.menu?.addItem(.separator())
+        let add = NSMenuItem(title: "Add Skin…", action: nil, keyEquivalent: "")
+        add.representedObject = Self.addSkinTag
+        pop.menu?.addItem(add)
+        if let match = pop.itemArray.first(where: { ($0.representedObject as? String) == current }) {
+            pop.select(match)
+        } else {
+            pop.selectItem(at: 0)
+        }
+    }
+
+    @objc private func skinPicked(_ sender: NSPopUpButton) {
+        guard let picked = sender.selectedItem?.representedObject as? String else { return }
+        if picked == Self.addSkinTag {
+            rebuildSkinMenu()
+            LaunchSettings.chooseAndAddSkin(for: window) { [weak self] name in
+                guard let self else { return }
+                self.rebuildSkinMenu()
+                if let name {
+                    self.remember("skin", name)
+                    self.send("skin \(name)")
+                }
+            }
+            return
+        }
+        remember("skin", picked)
+        send("skin \(picked.isEmpty ? "off" : picked)")
     }
 
     func refresh() {
@@ -234,6 +322,7 @@ final class DevicePane: NSView {
         addCard(card("Display", [
             row("Device", menu(key: "device", fallback: "phone", options: [("phone", "Phone"), ("foldable", "Foldable"), ("pixel-10-pro-fold", "Pixel 10 Pro Fold"),
                                                                          ("watch", "Watch"), ("tablet", "Tablet"), ("desktop", "Desktop"), ("tv", "TV")]) { "device \($0)" }),
+            row("Skin", buildSkinPicker()),
             row("Language", menu(key: "locale", fallback: "en-US", options: [("en-US", "English (US)"), ("en-GB", "English (UK)"), ("fr-FR", "Français"),
                                                                            ("de-DE", "Deutsch"), ("es-ES", "Español"), ("ja-JP", "日本語"), ("ar-EG", "العربية (RTL)"),
                                                                            ("he-IL", "עברית (RTL)"), ("hi-IN", "हिन्दी")]) { "locale \($0)" }),

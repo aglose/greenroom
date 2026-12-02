@@ -137,6 +137,15 @@ extension AgentTools {
     }
 
     func launchSettingsTool(_ args: [String: Any], _ connection: Connection) throws -> String {
+        if let saveName = (args["save_skin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !saveName.isEmpty {
+            return try saveSkinTool(name: saveName, args: args)
+        }
+        if let fromPath = (args["skin_from"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !fromPath.isEmpty {
+            return try importSkinTool(from: fromPath)
+        }
+        if let removeName = (args["remove_skin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !removeName.isEmpty {
+            return try removeSkinTool(name: removeName)
+        }
         if let given = args["profile"], !(given is NSNull) { return try launchProfile(given as? String ?? "", args) }   // never the repository's options then
         guard args["remove"] == nil || args["remove"] as? Bool == false || args["remove"] is NSNull else { throw Failure(message: "remove needs profile: the launch profile's name") }
         guard let wb = workbench else { throw Failure(message: Self.noSession) }
@@ -210,6 +219,56 @@ extension AgentTools {
         let replaced = try mapped { try LaunchProfiles.save(name, kept) }
         return (["saved profile \(name)" + (replaced ? " (replaced the one there was)" : "") + ": launch takes it with profile", "options: \(LaunchSettings.line(kept))"]
             + (left.map { [$0] } ?? [])).joined(separator: "\n")
+    }
+
+    /// Creates and saves a reusable device skin from a local frame PNG and geometry.
+    private func saveSkinTool(name: String, args: [String: Any]) throws -> String {
+        guard LaunchSettings.isSkinName(name) else {
+            throw Failure(message: "save_skin must be 1 to 64 of a-z, 0-9 and - (not starting with -)")
+        }
+        guard let frameRaw = (args["frame"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !frameRaw.isEmpty else {
+            throw Failure(message: "save_skin needs frame: local path to a PNG frame image (or use skin_from for a skin folder/zip)")
+        }
+        if frameRaw.contains("://") { throw Failure(message: "frame must be a local file path, never a URL") }
+        let frameURL = URL(fileURLWithPath: (frameRaw as NSString).expandingTildeInPath)
+        var spec = LaunchSettings.SkinSpec(name: name, frame: frameURL)
+        spec.screen = (args["screen"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cr = args["corner_radius"] as? Int { spec.cornerRadius = cr }
+        else if let cr = args["corner_radius"] as? Double { spec.cornerRadius = Int(cr.rounded()) }
+        spec.device = (args["device"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        spec.kind = (args["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        spec.title = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        spec.cutout = (args["cutout"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let maskRaw = (args["mask"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !maskRaw.isEmpty {
+            if maskRaw.contains("://") { throw Failure(message: "mask must be a local file path, never a URL") }
+            spec.mask = URL(fileURLWithPath: (maskRaw as NSString).expandingTildeInPath)
+        }
+        if let landRaw = (args["frame_land"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !landRaw.isEmpty {
+            if landRaw.contains("://") { throw Failure(message: "frame_land must be a local file path, never a URL") }
+            spec.frameLand = URL(fileURLWithPath: (landRaw as NSString).expandingTildeInPath)
+        }
+        if let err = LaunchSettings.saveSkinSync(spec) { throw Failure(message: err) }
+        let skins = mainSync { LaunchSettings.cachedSkins }
+        let stored = "stored skins: " + (skins.isEmpty ? "none" : skins.map(\.name).joined(separator: ", "))
+        return "saved skin \(name): apply it with set skin \(name), launch skin: \(name), or the Device > Skin menu\n\(stored)"
+    }
+
+    /// Imports and saves a reusable device skin from a local folder (skin.json + images) or zip.
+    private func importSkinTool(from raw: String) throws -> String {
+        if raw.contains("://") { throw Failure(message: "skin_from must be a local folder or .zip path, never a URL") }
+        let url = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
+        if let err = LaunchSettings.addSkinSync(from: url) { throw Failure(message: err) }
+        let skins = mainSync { LaunchSettings.cachedSkins }
+        let stored = "stored skins: " + (skins.isEmpty ? "none" : skins.map(\.name).joined(separator: ", "))
+        return "saved skin from \(url.lastPathComponent)\n\(stored)"
+    }
+
+    /// Removes a stored device skin by name.
+    private func removeSkinTool(name: String) throws -> String {
+        if let err = LaunchSettings.removeSkinSync(name: name) { throw Failure(message: err) }
+        let skins = mainSync { LaunchSettings.cachedSkins }
+        let stored = "stored skins: " + (skins.isEmpty ? "none" : skins.map(\.name).joined(separator: ", "))
+        return "removed skin \(name)\n\(stored)"
     }
 
     private func profileLines() -> [String] {

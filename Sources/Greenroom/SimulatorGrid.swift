@@ -142,11 +142,11 @@ final class SimulatorGrid: NSView {
         refreshHover()
     }
 
-    /// Marks the one device under the pointer, the frontmost where they overlap, so only its close button and grip
-    /// show. Asked again after every layout, since a device moving out from under a still pointer gets no exit event.
+    /// Marks the one device under the pointer, the frontmost where they overlap, so only its corner chips show.
+    /// Asked again after every layout, since a device moving out from under a still pointer gets no exit event.
     func refreshHover() {
         guard let window, let content = window.contentView else { return }
-        let hit = arrangeable ? content.hitTest(content.convert(window.mouseLocationOutsideOfEventStream, from: nil)) : nil
+        let hit = !views.isEmpty ? content.hitTest(content.convert(window.mouseLocationOutsideOfEventStream, from: nil)) : nil
         for v in views { v.hovering = hit.map { $0 === v || $0.isDescendant(of: v) } ?? false }
     }
 
@@ -496,7 +496,7 @@ final class SimulatorGrid: NSView {
         let items = placed()
         let about = anchor ?? CGPoint(x: bounds.midX, y: bounds.midY)
         let k = factor < 1 ? max(factor, leastFactor(items)) : largestFitting(items, from: 1, to: factor, about: about)
-        guard abs(k - 1) > 0.0005 else { return false }
+        guard abs(k - 1) > 0.002 else { return false }
         store(shiftedIn(items.map { ($0.view, scaled($0.view, $0.place, by: k, about: about)) }), animated: animated, saving: saving)
         return true
     }

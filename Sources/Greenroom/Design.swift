@@ -108,6 +108,8 @@ final class StageBackground: NSView {
 /// icon and title are one group with fixed insets and gap, centred in whatever width the button is given.
 final class GlassButtonCell: NSButtonCell {
     static let inset: CGFloat = 12, gap: CGFloat = 6, iconOnly = NSSize(width: 32, height: 30)
+    /// Flush-left layout with a fixed icon slot so rows in an expanded rail align vertically.
+    var leadingAligned = false
 
     private var iconSize: NSSize { imagePosition == .noImage ? .zero : (image?.size ?? .zero) }
     private var titleSize: NSSize { title.isEmpty ? .zero : attributedTitle.size() }
@@ -126,6 +128,7 @@ final class GlassButtonCell: NSButtonCell {
 
     /// Centred when it fits; squeezed, the group starts at the inset and the title is cut with an ellipsis.
     private func groupOrigin(in bounds: NSRect) -> CGFloat {
+        if leadingAligned { return bounds.minX + 10 }
         let free = bounds.width - groupWidth
         return bounds.minX + (free >= 2 * Self.inset ? floor(free / 2) : min(Self.inset, max(0, floor(free / 2))))
     }
@@ -133,6 +136,11 @@ final class GlassButtonCell: NSButtonCell {
     override func imageRect(forBounds rect: NSRect) -> NSRect {
         let s = iconSize
         guard s.width > 0 else { return .zero }
+        if leadingAligned {
+            let slot: CGFloat = 18
+            let x = rect.minX + 9 + floor((slot - s.width) / 2)
+            return NSRect(x: x, y: rect.minY + floor((rect.height - s.height) / 2), width: s.width, height: s.height)
+        }
         return NSRect(x: groupOrigin(in: rect), y: rect.minY + floor((rect.height - s.height) / 2), width: s.width, height: s.height)
     }
 
@@ -140,8 +148,9 @@ final class GlassButtonCell: NSButtonCell {
         let s = titleSize
         guard s.width > 0 else { return .zero }
         let i = iconSize.width
-        let x = groupOrigin(in: rect) + (i > 0 ? i + Self.gap : 0)
-        let room = max(0, rect.maxX - x - (rect.width - groupWidth >= 2 * Self.inset ? 0 : Self.inset))
+        let x = leadingAligned ? rect.minX + (i > 0 ? 33 : 10) : groupOrigin(in: rect) + (i > 0 ? i + Self.gap : 0)
+        let trailingInset: CGFloat = leadingAligned ? 8 : (rect.width - groupWidth >= 2 * Self.inset ? 0 : Self.inset)
+        let room = max(0, rect.maxX - x - trailingInset)
         return NSRect(x: x, y: rect.minY + floor((rect.height - s.height) / 2), width: min(ceil(s.width), room), height: ceil(s.height))
     }
 
@@ -166,6 +175,11 @@ final class GlassButton: NSButton {
     enum Style { case plain, well, accent, record }
     var style: Style = .plain { didSet { refresh() } }
     var isOn = false { didSet { refresh() } }
+    /// Flush-left icon + title alignment (for expanded rail rows).
+    var leadingAligned: Bool {
+        get { (cell as? GlassButtonCell)?.leadingAligned ?? false }
+        set { (cell as? GlassButtonCell)?.leadingAligned = newValue; needsDisplay = true }
+    }
     /// What a press does, for buttons made in code without a target.
     var onPress: (() -> Void)? { didSet { target = self; action = #selector(pressed) } }
     @objc private func pressed() { onPress?() }

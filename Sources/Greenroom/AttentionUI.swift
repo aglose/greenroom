@@ -104,15 +104,32 @@ extension SessionsController {
     func attentionKey(for s: Session, _ state: AttentionState) -> String {
         let job = buildQueue.job(for: s)
         let jobKey = job.map { "\($0.id)|\($0.state == .queued)|\($0.isActive)|\($0.failure ?? "")" } ?? "-"
-        let sim = s.simulator.map { $0.state == .running ? "run" : "on" } ?? "off"
-        let selected = s.simulator != nil && s.simulator === workbench?.selected
+        let liveSim = simulator(for: s) ?? s.simulator
+        let sim = liveSim.map { $0.state == .running ? "run" : "on" } ?? "off"
+        let simMuted = liveSim?.audio?.rawValue ?? ""
+        let simKind = liveSim.map(Self.deviceKindLabel) ?? ""
+        let taken = workbench?.review.isTaken(s) == true ? "t" : ""
+        let driving = facts(for: s).calls ? "d" : ""
+        let selected = liveSim != nil && liveSim === workbench?.selected
         let mark = Self.mark(for: s.displayAgent)
         let steps: String = loop(for: s).map { $0.state.rawValue + $0.detail }.joined(separator: ",")
         let shortcut: String = shortcutIndex(for: s).map(String.init) ?? ""
         var parts: [String] = [s.title, mark?.letters ?? "", mark?.name ?? "", attentionWhere(s), attentionLine(for: s, state)]
-        parts += ["\(state.group.rawValue)", steps, sim, jobKey, evidence.badgeKey(for: s)]
+        parts += ["\(state.group.rawValue)", steps, sim, simMuted, simKind, taken, driving, jobKey, evidence.badgeKey(for: s)]
         parts += [selected ? "sel" : "", shortcut, s.prURL?.absoluteString ?? ""]
         return parts.joined(separator: "\u{1f}")
+    }
+
+    static func deviceKindLabel(for sim: Simulator) -> String {
+        if let i = sim.options.firstIndex(of: "--device"), i + 1 < sim.options.count {
+            return Workbench.title(sim.options[i + 1])
+        }
+        switch sim.shape.body {
+        case .phone: return "Phone"
+        case .fold: return "Fold"
+        case .watch: return "Watch"
+        case .flat: return "Tablet"
+        }
     }
 
     /// The card's height: its three lines, and the buttons under them when it is the selected one.
@@ -134,7 +151,11 @@ extension SessionsController {
     }
 
     func attentionCell(for s: Session, _ state: AttentionState) -> NSView {
-        let selected = s.simulator != nil && s.simulator === workbench?.selected
+        let liveSim = simulator(for: s) ?? s.simulator
+        let selected = liveSim != nil && liveSim === workbench?.selected
+        let isTaken = workbench?.review.isTaken(s) ?? false
+        let isDriving = facts(for: s).calls
+        let hasAgent = isTaken || isDriving || s.displayAgent != nil
         let steps = loop(for: s)
 
         // Line 1: the harness's mark, the task's title, a running build, the key that picks the row.
@@ -162,6 +183,25 @@ extension SessionsController {
         var overlayButtons: [NSView] = []
         for v in build.views {
             if activeBuild, v is NSProgressIndicator || (v as? ClosureButton)?.toolTip?.hasPrefix("Cancel") == true { header.append(v) } else { overlayButtons.append(v) }
+        }
+        if let sim = liveSim, sim.isAlive {
+            if sim.audio == .on || sim.audio == .mute {
+                let muted = sim.audio == .mute
+                let mute = ClosureButton(symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                         tip: muted ? "Unmute simulator audio" : "Mute simulator audio") { [weak self] in
+                    self?.workbench?.toggleAudioMute(for: sim)
+                }
+                mute.contentTintColor = muted ? Design.warning : .secondaryLabelColor
+                overlayButtons.append(mute)
+            }
+            if hasAgent {
+                let take = ClosureButton(symbol: isTaken ? "play.fill" : "hand.raised.fill",
+                                         tip: isTaken ? "Hand Back: let the agent act on this simulator again" : "Take Over: pause this session's agent") { [weak self] in
+                    self?.workbench?.review.toggleTakeOver(for: s)
+                }
+                take.contentTintColor = isTaken ? Design.warning : (isDriving ? Design.agent : .secondaryLabelColor)
+                overlayButtons.append(take)
+            }
         }
         if state.group == .ready {
             let done = ClosureButton(symbol: "checkmark.circle", tip: "Mark as reviewed: it leaves Ready until its agent does more") { [weak self] in self?.markReviewed(s) }
@@ -192,11 +232,39 @@ extension SessionsController {
         headerStack.spacing = 5
         headerStack.heightAnchor.constraint(equalToConstant: 17).isActive = true
 
-        // Line 2: where it is, and what its walk found.
+        // Line 2: where it is, live simulator badge, and what its walk found.
         let whereLabel = Self.line(attentionWhere(s), size: 10.5, weight: .regular, color: .secondaryLabelColor)
         let whereSpacer = NSView()
         whereSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
         var whereViews: [NSView] = [whereLabel, whereSpacer]
+        if let sim = liveSim, sim.isAlive {
+            let kind = Self.deviceKindLabel(for: sim)
+            let pillText: String
+            let pillColor: NSColor
+            if isTaken {
+                pillText = "⏸ \(kind)"
+                pillColor = Design.warning
+            } else if isDriving {
+                pillText = "● \(kind)"
+                pillColor = Design.agent
+            } else {
+                pillText = (sim.state == .running ? "● " : "◌ ") + kind
+                pillColor = sim.state == .running ? Design.accent : Design.mute
+            }
+            let simPill = Self.makePill(pillText, textColor: pillColor, fill: pillColor.withAlphaComponent(0.14),
+                                        border: pillColor.withAlphaComponent(0.28), font: .systemFont(ofSize: 9.5, weight: .semibold))
+            simPill.toolTip = isTaken ? "Simulator live (\(kind)) — You have control (agent paused)"
+                            : (isDriving ? "Simulator live (\(kind)) — Agent is driving" : "Simulator live (\(kind))")
+            whereViews.append(simPill)
+            if sim.audio == .mute || sim.audio == .off {
+                let muteIcon = NSImageView(image: NSImage(systemSymbolName: "speaker.slash.fill", accessibilityDescription: "Muted") ?? NSImage())
+                muteIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+                muteIcon.contentTintColor = Design.warning
+                muteIcon.toolTip = sim.audio == .off ? "Audio disabled (--audio off)" : "Simulator audio muted"
+                muteIcon.setContentHuggingPriority(.required, for: .horizontal)
+                whereViews.append(muteIcon)
+            }
+        }
         if let walk = evidence.badge(for: s) { whereViews.append(walk) }
         let whereRow = NSStackView(views: whereViews)
         whereRow.orientation = .horizontal

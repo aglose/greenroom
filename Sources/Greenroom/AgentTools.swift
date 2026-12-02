@@ -264,10 +264,23 @@ final class AgentTools {
         ("launch_settings", "This worktree's repository's simulator skin and custom apksim launch options, which every simulator Greenroom starts "
             + "for it uses (main, sessions, pull requests, agents), and its walks and comparisons (a walk with other options is another map history). "
             + "Without arguments answers them and the stored skins. With skin and/or options it changes them for the repository: a running "
-            + "simulator takes a new skin now, new options when it next launches. Also the launch profiles, named options for launches of "
+            + "simulator takes a new skin now, new options when it next launches. Also saves and removes reusable device skins on this Mac "
+            + "(save_skin with frame PNG + geometry, or skin_from with a local skin folder or zip, or remove_skin). Also the launch profiles, named options for launches of "
             + "any APK (launch's profile), from any folder: listed without arguments; profile with options saves one, with remove removes it, alone answers it. "
             + "default_profile names the one every simulator Greenroom starts for this repository has (the session's own included), after its options; no walk has it.",
          schema(["skin": ["type": "string", "description": "a stored skin's name, or \"\" (or off) for none"],
+                 "save_skin": ["type": "string", "description": "create and save a reusable device skin under this name (a-z, 0-9, -), using frame (a local PNG) and optional screen/corner_radius/device/kind/title/cutout/mask/frame_land"],
+                 "skin_from": ["type": "string", "description": "import and save a device skin from a local folder (with skin.json and images) or local .zip file"],
+                 "remove_skin": ["type": "string", "description": "remove a stored device skin by name"],
+                 "frame": ["type": "string", "description": "local path to the skin's frame PNG (with save_skin)"],
+                 "screen": ["type": "string", "description": "screen rect \"X,Y,W,H\" in frame pixels, or \"auto\" (with save_skin)"],
+                 "corner_radius": ["type": "integer", "description": "screen corner radius in pixels (with save_skin)"],
+                 "device": ["type": "string", "description": "device name or WxH@D for the skin (with save_skin)"],
+                 "kind": ["type": "string", "description": "device kind: phone, tablet, watch, foldable, desktop, tv (with save_skin)"],
+                 "title": ["type": "string", "description": "human-readable display title for the skin (with save_skin)"],
+                 "cutout": ["type": "string", "description": "camera cutout spec such as hole:X,Y,R (with save_skin)"],
+                 "mask": ["type": "string", "description": "local path to an optional mask PNG (with save_skin)"],
+                 "frame_land": ["type": "string", "description": "local path to an optional landscape frame PNG (with save_skin)"],
                  "options": ["type": "string", "description": "the whole options line, replacing the old one (\"\" for none): --appearance dark --locale de-DE ..."],
                  "profile": ["type": "string", "description": "a launch profile's name (a-z, 0-9, -): options are then the profile's, and the repository's settings stay as they are"],
                  "default_profile": ["type": "string", "description": "the repository's default launch profile (a saved one's name), or \"\" for none"],

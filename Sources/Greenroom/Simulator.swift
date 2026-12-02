@@ -90,6 +90,12 @@ final class Simulator {
     /// Posted (main thread) when `audio` is known, and after every command that sets it, also one that was refused (a
     /// control that already shows the new state then goes back to this one); the object is the simulator.
     static let audioChanged = Notification.Name("GreenroomSimulatorAudioChanged")
+    /// The device skin currently applied to this simulator (main thread only); nil for none.
+    private(set) var activeSkin: String? {
+        didSet { if activeSkin != oldValue { NotificationCenter.default.post(name: Self.skinChanged, object: self) } }
+    }
+    /// Posted (main thread) when `activeSkin` changes; the object is the simulator.
+    static let skinChanged = Notification.Name("GreenroomSimulatorSkinChanged")
     /// Whether the engine said the app needs `--move-shared-data` (a 4 KB-aligned native library whose writable data
     /// shares a 16 KB page with its code): set before the process ends, so the exit handler can relaunch with it.
     private(set) var asksToMoveSharedData = false
@@ -239,6 +245,9 @@ final class Simulator {
         // to mute it with. It is not one of `options`, which another launch (Open Beside As) takes as asked for.
         process.arguments = control + (LaunchSettings.startsMuted ? LaunchSettings.muted(options) : options) + [apk.path]
         self.options = options
+        if let i = options.firstIndex(of: "--skin"), i + 1 < options.count, options[i + 1] != "off" {
+            activeSkin = options[i + 1]
+        }
         device = DeviceShape.launched(options)
         var env = ProcessInfo.processInfo.environment
         env["APKSIM_HOME"] = stateDir.path
@@ -576,9 +585,13 @@ final class Simulator {
             return
         }
         let switches = command.hasPrefix("device ") || command.hasPrefix("skin "), sounds = command.hasPrefix("audio "), to = connected
+        let skinCommand = command.hasPrefix("skin ") ? String(command.dropFirst(5)).trimmingCharacters(in: .whitespaces) : nil
         control.send(command, reply: reply == nil && !switches && !sounds ? nil : { [weak self] answer in
             reply?(self?.explained(answer, to) ?? answer)
             if switches { self?.askDevice() }   // the new one may have the pixels of the last
+            if let skinCommand, !answer.hasPrefix("error") {
+                self?.activeSkin = (skinCommand.isEmpty || skinCommand == "off" || skinCommand == "none") ? nil : skinCommand
+            }
             if sounds { self?.heard(audio: answer) }
         })
     }
