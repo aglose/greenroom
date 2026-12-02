@@ -58,7 +58,9 @@ person sees that and can undo it.
    machine-observed proof instead of your word alone. When **fixing a bug (Red → Green)**, reproduce the bug on the
    base build first with `check` (or `replay`) passing `criterion` and `phase: "repro"` so Greenroom records
    `Reproduced ✗`, then after fixing run `check` again to prove `Reproduced ✗ → Fixed ✓` and `changes` for regressions.
-8. **`screenshot`**: only for what text does not show (pictures, layout, colours), or as evidence at the end. A
+8. **`screenshot`**: only for what text does not show (pictures, layout, colours), or as evidence at the end. For
+   one control, `ref` or `text` (or `x`, `y`, `w`, `h`) answers only that part, at a fraction of the tokens; `out`
+   writes the picture to a file in the worktree and answers its path, for evidence. A
    criterion only a picture can settle is ticked with `check`'s `criterion`, `passed` and a `note` of what you saw:
    the person is shown it as your word, not as something Greenroom saw.
 9. **`highlight`**: before you ask the person to look, show them where. `ref` or `text` puts a glowing outline
