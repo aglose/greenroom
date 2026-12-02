@@ -26,7 +26,7 @@
 set -euo pipefail
 
 REPO=${GREENROOM_RUNNER_REPO:-aglose/greenroom}
-BASE=${GREENROOM_RUNNER_BASE:-ghcr.io/cirruslabs/macos-sequoia-base:latest}   # macOS 15, as GitHub's macos-15
+BASE=${GREENROOM_RUNNER_BASE:-ghcr.io/cirruslabs/macos-tahoe-base:latest}   # macOS 26; GitHub's builds are what tries macOS 15
 IMAGE=greenroom-runner          # the image: the base, Xcode and the login item
 JOB=greenroom-runner-job        # the copy a job runs in
 LABEL=greenroom-mac             # ci.yml: runs-on [self-hosted, greenroom-mac]
@@ -175,7 +175,7 @@ run() {
 
 # The image: the base, this Mac's Xcode, and a login item that starts vm-agent.sh from the shared folder. Xcode is
 # copied from /Applications and not downloaded: a download needs an Apple ID, and the base image with Xcode in it is
-# 66 GB to fetch where this is 25.
+# 66 GB to fetch where this is 27.
 image() {
   local xcode=${1:-/Applications/Xcode.app}
   [[ -d "$xcode/Contents/Developer" ]] || die "$xcode is not Xcode"
@@ -186,19 +186,26 @@ image() {
   tart clone "$BASE" "$build"
   # The base's disk has 15 GB free: Xcode and one build would fill it. A sparse file, so only what is written counts.
   tart set "$build" --cpu "$CPUS" --memory "$MEMORY_MB" --disk-size "$DISK_GB"
-  tart run --no-graphics --no-audio --dir="xcode:$xcode:ro" "$build" >/dev/null 2>&1 &
+  tart run --no-graphics --no-audio "$build" >/dev/null 2>&1 &
   local pid=$!
   trap 'tart stop "'"$build"'" >/dev/null 2>&1 || true' EXIT
   for _ in $(seq 120); do tart exec "$build" true 2>/dev/null && break; sleep 2; done
   tart exec "$build" true || die "the VM did not come up"
   log "copying Xcode $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$xcode/Contents/version.plist") into the image"
+  # As a tar stream, not through a shared folder: a macOS 26 guest reads every symbolic link in a shared Xcode as
+  # "Too many levels of symbolic links" (a macOS 15 one only now and then). Its signature then says it came whole.
+  tar -C "$(dirname "$xcode")" -cf - "$(basename "$xcode")" | tart exec -i "$build" sudo -n tar -xpf - -C /Applications ||
+    die "Xcode was not copied into the VM"
+  [[ "$(basename "$xcode")" == Xcode.app ]] || tart exec "$build" sudo -n mv "/Applications/$(basename "$xcode")" /Applications/Xcode.app
+  tart exec "$build" codesign --verify /Applications/Xcode.app || die "Xcode in the VM is not whole"
   tart exec -i "$build" /bin/bash -s <<'VM' || die "the image's setup failed in the VM (above)"
 set -euo pipefail
 # The disk grew; the volume has to be told (the second says "must be different" when the first already did it).
-(yes || true) | sudo -n diskutil repairDisk disk0 >/dev/null
-sudo -n diskutil apfs resizeContainer disk0s2 0 >/dev/null 2>&1 || true
+# Its name differs between macOS versions, so it is asked for.
+store=$(diskutil info -plist / | plutil -extract APFSPhysicalStores.0.APFSPhysicalStore raw -)
+(yes || true) | sudo -n diskutil repairDisk "${store%s*}" >/dev/null
+sudo -n diskutil apfs resizeContainer "$store" 0 >/dev/null 2>&1 || true
 df -h / | tail -1
-sudo -n ditto "/Volumes/My Shared Files/xcode" /Applications/Xcode.app
 sudo -n xcode-select -s /Applications/Xcode.app/Contents/Developer
 sudo -n xcodebuild -license accept
 sudo -n xcodebuild -runFirstLaunch

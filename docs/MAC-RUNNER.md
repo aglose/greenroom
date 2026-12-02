@@ -44,7 +44,7 @@ no disk until it is written to. No VM waits for work: an idle one held 8.2 GB of
   need the owner's password, and would refuse to start while the owner's Greenroom runs.
 - The VM is registered for one job (a just-in-time runner), so no registration outlives it.
 
-The image (`greenroom-runner`) is macOS 15 with the Mac's own Xcode copied in, and a login item. Everything else comes
+The image (`greenroom-runner`) is macOS 26 with the Mac's own Xcode copied in, and a login item. Everything else comes
 from a folder the VM can only read: GitHub's runner (the newest, looked for once a day, since GitHub stops giving jobs
 to an old one), the registration, and two scripts, so a change to them needs no new image.
 
@@ -56,11 +56,22 @@ to an old one), the registration, and two scripts, so a change to them needs no 
 The VM has 6 of the Mac's cores and 8 GB of memory (`GREENROOM_RUNNER_CPUS`, `GREENROOM_RUNNER_MEMORY_MB` when the
 image is built), for the length of a job, and the Mac is kept awake for that long.
 
+### The engine's video in a VM
+
+In a macOS VM, VideoToolbox offers a paravirtualized H.264 encoder that opens the engine's low-latency session and
+then fails every frame (-12908; seen with macOS 15 and 26 guests on a macOS 26.1 host). Engine 0.74.0 then streams
+JPEG, and `--smoke-stream` fails: the first job through the Mac failed so. An engine with apksim#717 falls back to the
+ordinary encoder; with 0.74.0 and only that change, every step of `build` passed in the VM. Start the loop only once
+`engine.lock` names an engine that has it.
+
 ### Xcode
 
 GitHub's runners build with Xcode 26.3 (`ci.yml`); the VM has whichever Xcode is in the Mac's `/Applications` when
 the image is made, the one the app is written with there. A pull request can therefore be built by either, depending
 on which Mac was free. A release is always built by 26.3, on GitHub's.
+
+It is copied in as a tar stream, not through a shared folder: a macOS 26 guest read every symbolic link in a shared
+Xcode as "Too many levels of symbolic links". `host.sh image` checks Xcode's signature in the VM afterwards.
 
 ## Whose code runs there
 
@@ -73,8 +84,9 @@ event payload, which a fork cannot change). It does not just fail: a failed hook
 `if: always()` run, so it kills the job's worker. (Tried on the real runner: a scratch workflow naming the Mac's
 labels, with an `if: always()` step, ended failed with none of its steps run. The same workflow ran its step when
 the hook's path had a space in it, which the runner cannot start: a hook that does not start stops nothing, so
-`vm-agent.sh` runs it from a copy in the home folder and takes no job without it.) Keep "Require approval for all external contributors" on as well
-(Settings → Actions → General), and read a fork's workflow changes before approving a run.
+`vm-agent.sh` runs it from a copy in the home folder and takes no job without it.) Keep "Require approval for all
+external contributors" on as well (Settings → Actions → General), and read a fork's workflow changes before approving
+a run.
 
 What a job that is let in can reach is the VM, the network the Mac is on, and the read-only folder: the two scripts
 and the runner. The registration is removed from the folder as soon as the runner is listening.
@@ -91,7 +103,7 @@ owner (registering a runner and writing the variable are the owner's to do).
 ```bash
 # Tart: the notarized app from its releases (or `brew install openai/tools/tart`, which builds nothing but wants
 # current Command Line Tools)
-scripts/mac-runner/host.sh image      # the VM image: fetches the 25 GB base and copies Xcode in, about ten minutes
+scripts/mac-runner/host.sh image      # the VM image: fetches the 27 GB base and copies Xcode in, about ten minutes
 scripts/mac-runner/host.sh install    # copies the scripts out of the checkout and starts the loop at login
 scripts/mac-runner/host.sh status     # what it is doing, and what ci.yml is told
 ```
