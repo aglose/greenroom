@@ -225,7 +225,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             waited += 0.5
             guard sim.framesShown > 0 || waited > 90 else { return }
             timer.invalidate()
-            sim.send("open apksim://network?url=https://www.apple.com/")
+            // A long address, so a row too narrow for it shows on one line, cut in the middle, rather than wrapping
+            // over its neighbours as it once did.
+            let long = "https://www.apple.com/library/test/stream.m3u8?src=driveway_sub%26quality=high%26from=greenroom-network-check"
+            sim.send("open apksim://network?url=\(long)")
             let taps = ["Get", "Get URL", "Fetch", "Fetch other"]
             for (n, t) in taps.enumerated() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3 + Double(n) * 2) { sim.send("tap-text \(t)") }
