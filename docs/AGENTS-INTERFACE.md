@@ -463,7 +463,7 @@ costs the app one call through Compose's observer for each composable that runs 
 | Tool | |
 | --- | --- |
 | `app` | the version, the engine's, the state folder, what the person sees on the stage (the devices, waiting for an agent, the Connect screen, the APK screen), and every app setting with its value. `setting` and `value` change `sessions_warm`, `complete_on_merge`, `jobs_at_once`, `evidence_cap_gb`, `build_timeout_minutes`, `reopen_last`, `start_muted` (simulators start muted, unless their launch options name `--audio`), `app_icon`, `update_checks`. `crash_reports`, `usage_reports`, `claude_sessions`, `t3_sessions`, `watch_ci`, `post_verdict` and `agents_paused` are answered and never set |
-| `workspace` | a repository's settings (default: the connection's; `repo` names another by folder name or path, so an agent outside every worktree can use it). Settable: `base_ref`, `module`, `variant`, `default_recipe`, `auto`, `walk_with_data`, `quick_walk`, `keep_main`, `unsigned_baseline`, `skip_local_apk_scan`, `disable_local_builds`, `ci_workflow`, `ci_artifact`, `ci_apk`. The skin, options and default launch profile are `launch_settings`. `base_ref` is followed by a note when there is no such branch here, or when the remote's default branch is another |
+| `workspace` | a repository's settings (default: the connection's; `repo` names another by folder name or path, so an agent outside every worktree can use it). Settable: `base_ref`, `module`, `variant`, `default_recipe`, `auto`, `walk_with_data`, `quick_walk`, `keep_main`, `unsigned_baseline`, `skip_local_apk_scan`, `disable_local_builds`, `ci_workflow`, `ci_artifact`, `ci_apk`. `ci_url` and `ci_fetch` (where the `ci` recipe fetches the APK when CI leaves it in a store other than GitHub's artifacts) are answered and never set: they are the owner's, in Settings > Recipes. The skin, options and default launch profile are `launch_settings`. `base_ref` is followed by a note when there is no such branch here, or when the remote's default branch is another |
 | `sessions` | every repository with its sessions (branch, title, build and whether it is stale, simulator, pull request, the walk of its newest build, and where the sidebar files it when that is not Quiet: `ready for review: 5 of 5 checks passed`, `needs you: Codex is waiting for you`, `working: …`), its main build and the pull requests Greenroom holds |
 | `session_action` | by `session` (a branch, title or worktree path; default the connection's): `open`, `close`, `build` (queued, not waited for), `cancel_build`, `walk`, `stop_walk`, `show`, `hide`; and `add_repository` with `path` |
 | `jobs` | the job queue, then the recent jobs; a running job says how far it is in what it works on ("23.1 of 48.0 MB · 3.2 MB/s", "214 of about 530 tasks", "9 of 23 screens") when it can; `cancel`, `pause`, `resume`, `prioritize` one by its `job` id, `pause_all`, `resume_all` |
@@ -760,6 +760,9 @@ From a worktree of a repository added to Greenroom, with the agent started in th
   allowed it for that repository in Greenroom; an agent that asks for it without that yes gets a failure telling it
   so, and can never give the yes itself. `ci` fetches what CI already built for the commit and never starts a
   workflow from an agent's call (the answer says so when there is no run); only the person's Build button may.
+  When the owner has set an artifact address or script for the repository, `ci` fetches from that store instead of
+  GitHub's artifacts, for the session's commit and for the base that `changes` and `launch` compare with: there is
+  no need to look up a run number, download the APK and `link_apk` it.
   `build` counts as an action: it is refused while the agent is paused.
 - `changes` answers from stored maps (history) when both builds' commits have one: no walk, no simulator, and its first line says so.
   Otherwise it starts a walk of the two builds (hidden simulators, a minute or two for a large app) when that pair has
@@ -777,7 +780,7 @@ From a worktree of a repository added to Greenroom, with the agent started in th
 asks GitHub for that commit's runs by itself (`gh run list --commit`, the person's sign-in; every half minute
 while a run goes). While one goes the session is Working and its loop strip reads `CI run 4812 · 3 min`; `session`
 has a `ci:` line. When the runs pass, a repository that builds its APKs on CI (its default recipe is `ci`, an
-artifact or a workflow is set for it, or a CI build of it was fetched before) has the APK fetched by the `ci`
+artifact, a workflow or an artifact address or script is set for it, or a CI build of it was fetched before) has the APK fetched by the `ci`
 recipe through the ordinary queue, and the session's simulator, when one runs, reloads on it; nothing is fetched for a worktree
 with uncommitted changes or one that already has a build of that commit. The agent is told how it ended, once:
 `CI built a1b2c3d: Greenroom fetched its APK ...` (and whether the session's simulator runs it), `CI passed for a1b2c3d.`, or `CI failed for a1b2c3d: run 4812

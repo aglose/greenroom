@@ -245,7 +245,7 @@ final class CIWatch {
     /// (most repositories' runs are tests and linters, with no APK in them).
     func fetches(_ ws: Workspace) -> Bool {
         if ws.recipe(named: "ci") == nil { return false }
-        if ws.defaultRecipeName == "ci" || !ws.ci.artifact.isEmpty || !ws.ci.workflow.isEmpty { return true }
+        if ws.defaultRecipeName == "ci" || !ws.ci.artifact.isEmpty || !ws.ci.workflow.isEmpty || ws.ci.hasStore { return true }
         let store = sessions.store
         return sessions.sessions.contains { s in
             s.workspace.path == ws.root.path && store.history(of: s.worktree.path).contains { store.build($0)?.source == .ci }

@@ -156,6 +156,16 @@ first run and needs your yes for each repository; no run happens without it. The
 The **ci** recipe starts a GitHub Actions workflow (`gh workflow run`) only when you press Build on a session with a
 workflow set in its settings, never when Greenroom looks for a base or a pull request's build.
 
+The **ci** recipe fetches from GitHub and nowhere else, unless you name another place: an **artifact address** or
+an **artifact script** for a repository, in Settings > Recipes, for a CI that leaves its APKs in a store of its own.
+Then the recipe, wherever it runs (a Build, a base or a pull request's build, a pushed session whose CI passed),
+asks that store for the commit's APK: with `curl` for an `https://`, `http://` or `file://` address, `aws` for
+`s3://`, `gcloud` or `gsutil` for `gs://`, or your script for anything else. What the request carries is the address
+you wrote with the commit, branch, pull request and run numbers filled in, your tools' own sign-ins (`curl` reads
+`~/.netrc` when you have one) and, if you made a variable called `GREENROOM_CI_HEADER` in Settings > Variables, that
+line as a header. It only downloads: nothing of the repository is sent but those names and numbers. Only you can set
+either: an agent is told the address and whether a script is set, and is refused when it tries to change them.
+
 Adding a pull request runs `gh` for that pull request's head commit and its CI artifact; the APK it fetches is
 opened on this Mac like any other. What a build leaves comes back to this Mac; no APK is uploaded.
 

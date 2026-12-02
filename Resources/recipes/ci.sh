@@ -12,6 +12,26 @@
 #                          with -R, so the repository never depends on which remote gh would guess.
 #   GREENROOM_CI_DISPATCH  0: never start a workflow (base resolution and pull-request rows set it). Otherwise only
 #                          an explicit Build starts one, and only when the branch on GitHub is at GREENROOM_SHA.
+# Another store than GitHub's artifacts (the owner's to set, in Settings > Recipes: they say where the APK comes from):
+#   GREENROOM_CI_URL       where CI leaves the APK: one address or several (spaces or lines between them), tried in
+#                          order. https://, http://, file:// and a path are fetched with curl, s3:// with `aws s3 cp`,
+#                          gs:// with `gcloud storage cp` (else gsutil): your tools, your sign-ins. In it, {sha},
+#                          {short_sha}, {branch}, {pr}, {repo} (owner/repo), {variant}, and of the commit's run on
+#                          GitHub {run_number}, {run_id}, {run_attempt} and {workflow} are filled in. An address
+#                          naming something this commit has none of (a {pr} for a commit in no pull request) is
+#                          left out, so one address can be a pull request's and the next the base branch's. What
+#                          arrives is the APK, or a zip with the APK in it (GREENROOM_CI_APK chooses among several).
+#   GREENROOM_CI_FETCH     a program of yours, for a store an address cannot describe (a sign-in, a look-up, another
+#                          tool). It is run once for each successful run of the commit, newest first, and leaves the
+#                          APK or a zip of it at GREENROOM_OUT, or prints GREENROOM_APK=/path/to/app.apk; not zero
+#                          means "not this run". It is told what this script is, and GREENROOM_CI_RUN_ID,
+#                          GREENROOM_CI_RUN_NUMBER, GREENROOM_CI_RUN_ATTEMPT and GREENROOM_CI_RUN_WORKFLOW (empty for
+#                          a commit with no run), and GREENROOM_CI_URL filled in for that run when one is set.
+#   GREENROOM_CI_HEADER    a line sent with each https:// and http:// request ("Authorization: Bearer ..."). Not a
+#                          setting: a variable of yours (Settings > Variables, kept in the Keychain and masked in
+#                          this log). curl also reads ~/.netrc when there is one.
+# With an address that names nothing of a run, or a program, GitHub need not have built the commit at all: the store
+# is asked first, gh is used only when it is there and signed in, and a commit with no run is fetched all the same.
 # Knobs for slow or fast CI: GREENROOM_CI_WAIT (the longest this script waits for runs, seconds, 1200), GREENROOM_CI_GRACE (seconds a commit with no run is waited for before anything is
 # started, 10), GREENROOM_CI_APPEAR_SECONDS (how long a started workflow may take to show a run, 180),
 # GREENROOM_CI_POLL (seconds between looks, 5).
@@ -20,7 +40,7 @@
 # job's bar and keeps out of the log: the steps of a run that is waited for, the bytes of an artifact as it arrives.
 #
 # Only pushed commits have a run: the script says so for one that is not. Uncommitted changes are never in it.
-# Copy this file, change it, and choose it with "Custom..." for another CI.
+# Copy this file, change it, and choose it with "Custom..." for a CI none of this fits.
 set -eu
 cd "${GREENROOM_WORKTREE:?GREENROOM_WORKTREE is not set}"
 out="${GREENROOM_OUT:?GREENROOM_OUT is not set}"
@@ -42,8 +62,33 @@ short="$(printf '%s' "$sha" | cut -c1-7)"
 
 fail() { echo "error: $*" >&2; exit 1; }
 
-command -v gh >/dev/null 2>&1 || fail "the ci recipe needs the GitHub CLI (gh) and it is not installed. Install it (brew install gh) and sign in with gh auth login, or use the local recipe."
-gh auth status >/dev/null 2>&1 || fail "gh is not signed in to GitHub. Run gh auth login in a terminal, or use the local recipe."
+# The owner's store, when one is set (issue 197): the addresses as a list, with no file name expanded from a ? or *.
+fetcher="${GREENROOM_CI_FETCH:-}"
+templates=()
+set -f
+for t in ${GREENROOM_CI_URL:-}; do templates+=("$t"); done
+set +f
+store=0
+if [ -n "$fetcher" ] || [ "${#templates[@]}" -gt 0 ]; then store=1; fi
+# Whether nothing can be fetched without a run of the commit on GitHub: always for GitHub's own artifacts, and for a
+# store whose every address names something of the run.
+needs_run=1
+if [ -n "$fetcher" ]; then needs_run=0; fi
+for t in ${templates[@]+"${templates[@]}"}; do
+  case "$t" in *"{run_id}"*|*"{run_number}"*|*"{run_attempt}"*|*"{workflow}"*) ;; *) needs_run=0 ;; esac
+done
+
+# gh: needed for a run. A store that needs none uses it when it is there, signed in and told the repository.
+have_gh=1
+if ! command -v gh >/dev/null 2>&1; then
+  [ "$needs_run" = 0 ] || fail "the ci recipe needs the GitHub CLI (gh) and it is not installed. Install it (brew install gh) and sign in with gh auth login, or use the local recipe."
+  have_gh=0
+elif ! gh auth status >/dev/null 2>&1; then
+  [ "$needs_run" = 0 ] || fail "gh is not signed in to GitHub. Run gh auth login in a terminal, or use the local recipe."
+  have_gh=0
+elif [ "$needs_run" = 0 ] && [ -z "$slug" ]; then
+  have_gh=0
+fi
 
 # A commit this checkout knows but no remote branch contains was never pushed. One it does not know (a pull
 # request's head, not fetched) is taken as pushed: GitHub is asked.
@@ -61,14 +106,14 @@ trap 'rm -rf "$tmp"' EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
-# The commit's runs, one per line: ID, status, conclusion, workflow name (tab separated), newest first. With a
+# The commit's runs, one per line: ID, status, conclusion, workflow name, number, attempt (tab separated), newest first. With a
 # workflow setting, the runs of that workflow (its name or its file's name, any case) when there are some: a run's
 # JSON names the workflow by its display name, which need not be the file's. When none match, every run counts:
 # the artifacts decide which one has the APK.
 list_runs() {
   local lines
-  if ! lines="$(gh run list ${R[@]+"${R[@]}"} --commit "$sha" --limit 50 --json databaseId,status,conclusion,workflowName,headSha \
-        --jq '.[] | select(.headSha == "'"$sha"'") | [.databaseId, .status, .conclusion, .workflowName] | @tsv' 2>"$tmp/err")"; then
+  if ! lines="$(gh run list ${R[@]+"${R[@]}"} --commit "$sha" --limit 50 --json databaseId,status,conclusion,workflowName,headSha,number,attempt \
+        --jq '.[] | select(.headSha == "'"$sha"'") | [.databaseId, .status, .conclusion, .workflowName, .number, .attempt] | @tsv' 2>"$tmp/err")"; then
     fail "gh could not list the runs of $short: $(tail -n 1 "$tmp/err")"
   fi
   lines="$(printf '%s\n' "$lines" | sed '/^$/d')"
@@ -116,15 +161,225 @@ fetch_artifact() {
   return 1
 }
 
+
+# ---- Another store than GitHub's artifacts ---------------------------------------------------------------------------
+
+run_id=""; run_number=""; run_attempt=""; run_workflow=""
+# The run the store is asked for: its line of $runs, or nothing for a commit that has no run.
+run_facts() {
+  local line=""
+  if [ -n "$1" ]; then line="$(printf '%s\n' "$runs" | awk -F'\t' -v id="$1" '$1 == id { print; exit }')"; fi
+  run_id="$1"
+  run_workflow="$(printf '%s' "$line" | cut -s -f4)"
+  run_number="$(printf '%s' "$line" | cut -s -f5)"
+  run_attempt="$(printf '%s' "$line" | cut -s -f6)"
+}
+
+# The commit's pull request, for {pr}: the one Greenroom named, else the open one GitHub lists for the commit (else
+# any). Asked once, and only by an address that has {pr} in it.
+pr="${GREENROOM_PR_NUMBER:-}"
+pr_asked=0
+find_pr() {
+  if [ -n "$pr" ] || [ "$pr_asked" = 1 ] || [ "$have_gh" = 0 ]; then return 0; fi
+  pr_asked=1
+  pr="$(gh api "$api_repo/commits/$sha/pulls" --jq '([.[] | select(.state == "open")] + .)[0].number // empty' 2>/dev/null | head -n 1 || true)"
+  case "$pr" in *[!0-9]*) pr="" ;; esac
+}
+
+# A value as part of an https address: everything but letters, digits and . _ ~ - / as %XX (a workflow called
+# "Android CI", a branch with a # in it).
+urlencode() {
+  local LC_ALL=C s="$1" i c o=""
+  for ((i = 0; i < ${#s}; i++)); do
+    c="${s:i:1}"
+    case "$c" in
+      [A-Za-z0-9._~/-]) o="$o$c" ;;
+      *) o="$o%$(printf '%s' "$c" | od -An -tx1 | tr -d ' \n' | tr 'a-f' 'A-F')" ;;
+    esac
+  done
+  printf '%s' "$o"
+}
+
+# Fills an address in for the run at hand, into $expanded. Not zero, with $missing the name, when it names
+# something this commit has none of. A name nobody knows is the setting's mistake and ends the script.
+expanded=""; missing=""
+expand() {
+  local t="$1" o="" name value enc=0
+  case "$t" in http://*|https://*) enc=1 ;; esac
+  while :; do
+    case "$t" in *"{"*"}"*) ;; *) break ;; esac
+    o="$o${t%%\{*}"; t="${t#*\{}"
+    name="${t%%\}*}"; t="${t#*\}}"
+    case "$name" in
+      sha) value="$sha" ;;
+      short_sha) value="$short" ;;
+      branch) value="$ref" ;;
+      repo) value="$slug" ;;
+      variant) value="${GREENROOM_VARIANT:-}" ;;
+      pr) find_pr; value="$pr" ;;
+      run_id) value="$run_id" ;;
+      run_number) value="$run_number" ;;
+      run_attempt) value="$run_attempt" ;;
+      workflow) value="$run_workflow" ;;
+      *) fail "the CI artifact address has {$name} in it, which is not one of {sha}, {short_sha}, {branch}, {pr}, {repo}, {variant}, {run_number}, {run_id}, {run_attempt}, {workflow}. Change it in the workspace's settings." ;;
+    esac
+    if [ -z "$value" ]; then missing="$name"; return 1; fi
+    if [ "$enc" = 1 ]; then value="$(urlencode "$value")"; fi
+    o="$o$value"
+  done
+  expanded="$o$t"
+}
+
+# Why the store gave nothing, for the last line of a failure.
+store_why=""
+
+# Fetches one address into a file, saying how many bytes have arrived as they do (no store says the total before
+# all of them do). Not zero, with $store_why, when nothing is there.
+download() {
+  local url="$1" dest="$2" pid got
+  local args=()
+  rm -f "$dest"; mkdir -p "$(dirname "$dest")"
+  case "$url" in
+    http://*|https://*|file://*|/*)
+      command -v curl >/dev/null 2>&1 || fail "the CI artifact address needs curl, and it is not installed."
+      args=(-fsSL --retry 2 --connect-timeout 20 -o "$dest")
+      case "$url" in
+        http*)
+          args+=(--netrc-optional)
+          # The header in a file only this script's folder holds, not in the arguments every process can list.
+          if [ -n "${GREENROOM_CI_HEADER:-}" ]; then printf '%s\n' "$GREENROOM_CI_HEADER" > "$tmp/header"; args+=(-H "@$tmp/header"); fi ;;
+        /*) url="file://$url" ;;
+      esac
+      echo "+ curl $url"
+      curl "${args[@]}" "$url" 2>"$tmp/err" & ;;
+    s3://*)
+      command -v aws >/dev/null 2>&1 || fail "an s3:// artifact address needs the AWS CLI (aws), and it is not installed. Install it and sign in, or set an artifact script."
+      echo "+ aws s3 cp $url"
+      aws s3 cp --only-show-errors "$url" "$dest" >"$tmp/err" 2>&1 & ;;
+    gs://*)
+      if command -v gcloud >/dev/null 2>&1; then
+        echo "+ gcloud storage cp $url"
+        gcloud storage cp "$url" "$dest" >"$tmp/err" 2>&1 &
+      elif command -v gsutil >/dev/null 2>&1; then
+        echo "+ gsutil cp $url"
+        gsutil -q cp "$url" "$dest" >"$tmp/err" 2>&1 &
+      else
+        fail "a gs:// artifact address needs the Google Cloud CLI (gcloud or gsutil), and it is not installed. Install it and sign in, or set an artifact script."
+      fi ;;
+    *) fail "the CI artifact address $url is not one the ci recipe can fetch: https://, http://, s3://, gs://, file:// or a path. Set an artifact script for another store." ;;
+  esac
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    got=0
+    if [ -f "$dest" ]; then got="$(wc -c < "$dest" 2>/dev/null | tr -d ' ')"; fi
+    if [ "${got:-0}" -gt 0 ]; then echo "greenroom: progress $got/? bytes"; fi
+    sleep 1
+  done
+  echo "greenroom: progress -"
+  if wait "$pid" && [ -s "$dest" ]; then return 0; fi
+  store_why="nothing at $url: $(tail -n 1 "$tmp/err" 2>/dev/null)"
+  rm -f "$dest"
+  return 1
+}
+
+# What a fetch left ($1, from $2) becomes the build: the APK itself, or the one APK matching the pattern in a zip.
+# Ends the script when it is; not zero, with $store_why, when it is neither.
+place() {
+  local f="$1" from="$2" dir="$tmp/store/unpacked" files count apk list name="the APK"
+  if ! unzip -Z1 "$f" > "$tmp/names" 2>/dev/null; then
+    store_why="what came from $from is not an APK, nor a zip with one in it (a sign-in page, perhaps)."
+    return 1
+  fi
+  if grep -qx 'AndroidManifest.xml' "$tmp/names"; then
+    apk="$f"
+  else
+    rm -rf "$dir"; mkdir -p "$dir"
+    if ! unzip -q -o "$f" -d "$dir" 2>"$tmp/err"; then store_why="the zip from $from could not be unpacked: $(tail -n 1 "$tmp/err")"; return 1; fi
+    case "$pattern" in
+      */*) files="$(find "$dir" -type f -path "*/$pattern" | sort)" ;;
+      *)   files="$(find "$dir" -type f -name "$pattern" | sort)" ;;
+    esac
+    count="$(printf '%s\n' "$files" | grep -c . || true)"
+    if [ "$count" = 0 ]; then store_why="the zip from $from holds no APK matching $pattern. Check the CI APK pattern in the workspace's settings."; return 1; fi
+    if [ "$count" -gt 1 ]; then
+      list="$(printf '%s\n' "$files" | while IFS= read -r x; do printf '%s ' "${x#"$dir/"}"; done)"
+      fail "the zip from $from holds several APKs matching $pattern: ${list% }. Set the CI APK pattern in the workspace's settings to match one."
+    fi
+    apk="$files"; name="$(basename "$apk")"
+  fi
+  mkdir -p "$(dirname "$out")"
+  cp "$apk" "$out"
+  echo "got $name from $from${run_id:+, CI run $run_id}"
+  exit 0
+}
+
+# The owner's program, for the run at hand. Its output is the log's. Ends the script when it left an APK.
+run_fetcher() {
+  local dl="$tmp/store/download" code t url=""
+  [ -f "$fetcher" ] && [ -x "$fetcher" ] || fail "the CI artifact script $fetcher is not an executable file (chmod +x it, or choose another in the workspace's settings)."
+  for t in ${templates[@]+"${templates[@]}"}; do
+    if expand "$t"; then url="$expanded"; break; fi
+  done
+  rm -f "$dl"; mkdir -p "$(dirname "$dl")"
+  echo "+ $fetcher${run_id:+ (CI run $run_id)}"
+  GREENROOM_OUT="$dl" GREENROOM_CI_URL="$url" GREENROOM_CI_APK="$pattern" GREENROOM_CI_RUN_ID="$run_id" GREENROOM_CI_RUN_NUMBER="$run_number" \
+    GREENROOM_CI_RUN_ATTEMPT="$run_attempt" GREENROOM_CI_RUN_WORKFLOW="$run_workflow" "$fetcher" 2>&1 | tee "$tmp/fetch.log"
+  code="${PIPESTATUS[0]}"
+  if [ "$code" != 0 ]; then
+    store_why="the CI artifact script gave no APK for $short${run_id:+ (CI run $run_id)}: $(grep . "$tmp/fetch.log" | tail -n 1)"
+    return 1
+  fi
+  if [ -s "$dl" ]; then place "$dl" "the CI artifact script"; return 1; fi
+  # A file it named instead: Greenroom reads the line from the log and takes the file (as for a PR APK script).
+  if grep -q '^[[:space:]]*GREENROOM_APK=' "$tmp/fetch.log"; then exit 0; fi
+  store_why="the CI artifact script ended without an APK at GREENROOM_OUT or a GREENROOM_APK= line."
+  return 1
+}
+
+# Asks the store for the run at hand (or for the commit alone): the program when there is one, else each address in
+# turn. An address already tried is not tried again for another run. Returns only when the store had nothing.
+tried=""
+from_store() {
+  local t
+  if [ -n "$fetcher" ]; then run_fetcher || true; return 1; fi
+  for t in ${templates[@]+"${templates[@]}"}; do
+    if ! expand "$t"; then
+      [ -n "$store_why" ] || store_why="{$missing} in the CI artifact address has no value for $short$([ "$missing" != pr ] || echo ' (it is in no pull request)')."
+      continue
+    fi
+    case "$tried" in *"
+$expanded
+"*) continue ;; esac
+    tried="$tried
+$expanded
+"
+    if download "$expanded" "$tmp/store/download"; then place "$tmp/store/download" "$expanded" || true; fi
+  done
+  return 1
+}
+
+# An address that names nothing of a run may be there already, whatever GitHub is doing: asked before anything is
+# waited for.
+if [ "$store" = 1 ] && [ "$needs_run" = 0 ] && [ -z "$fetcher" ]; then
+  run_facts ""
+  from_store || true
+fi
+
 started=$SECONDS
 dispatched=0
 runs=""
-while :; do
-  runs="$(list_runs)"
+while [ "$have_gh" = 1 ]; do
+  # For a store that needs no run, gh failing is not the end: the store is asked without one.
+  if ! runs="$(list_runs)"; then
+    [ "$needs_run" = 0 ] || exit 1
+    runs=""; break
+  fi
   [ -n "$runs" ] && break
   waited=$((SECONDS - started))
   if [ "$dispatched" = 0 ]; then
     if [ "$waited" -lt "$grace" ]; then sleep "$poll"; continue; fi
+    # No run, and a store that needs none: nothing to wait for unless this Build is to start a workflow.
+    if [ "$needs_run" = 0 ] && { [ -z "$workflow" ] || [ "$dispatch" != 1 ]; }; then break; fi
     if [ "$dispatch" != 1 ] && [ -n "$workflow" ]; then
       fail "no CI run for $short. It was not started here: a workflow is started only by pressing Build on a session. Wait for CI, or build that session."
     fi
@@ -144,7 +399,7 @@ done
 
 # Wait for every run of the commit that has not finished (at most GREENROOM_CI_WAIT seconds in all).
 while :; do
-  active="$(printf '%s\n' "$runs" | awk -F'\t' '$2 != "completed" { print $1 "\t" $2; exit }')"
+  active="$(printf '%s\n' "$runs" | awk -F'\t' 'NF && $2 != "completed" { print $1 "\t" $2; exit }')"
   [ -n "$active" ] || break
   aid="${active%%	*}"; astatus="${active#*	}"
   [ $((SECONDS - overall)) -lt "$wait_limit" ] || {
@@ -156,6 +411,7 @@ while :; do
     sleep "$poll"
   else
     echo "waiting for CI run $aid"
+    tried=""   # what the store did not have before this run may be there after it
     gh run watch ${R[@]+"${R[@]}"} "$aid" --exit-status >/dev/null 2>"$tmp/err" &
     watch=$!
     asked=$SECONDS
@@ -177,12 +433,32 @@ while :; do
 done
 
 good="$(printf '%s\n' "$runs" | awk -F'\t' '$3 == "success" { print $1 }')"
-bad="$(printf '%s\n' "$runs" | awk -F'\t' '$3 != "success" && $3 != "skipped" && $3 != "neutral" { print $1 }' | head -n 1)"
+bad="$(printf '%s\n' "$runs" | awk -F'\t' 'NF && $3 != "success" && $3 != "skipped" && $3 != "neutral" { print $1 }' | head -n 1)"
 
 run_url() { gh run view ${R[@]+"${R[@]}"} "$1" --json url --jq .url 2>/dev/null || echo "run $1"; }
 failed_run() { fail "CI run $1 of $short did not succeed: $(run_url "$1")"; }
 
-[ -n "$good" ] || { [ -n "$bad" ] && failed_run "$bad"; fail "the CI runs of $short finished without a result: $(printf '%s' "$runs" | tr '\t\n' ' ;')"; }
+if [ "$needs_run" = 1 ] && [ -z "$good" ]; then
+  [ -z "$bad" ] || failed_run "$bad"
+  fail "the CI runs of $short finished without a result: $(printf '%s' "$runs" | tr '\t\n' ' ;')"
+fi
+
+# The owner's store instead of GitHub's artifacts: each successful run, newest first, then the commit with no run
+# when the store needs none.
+if [ "$store" = 1 ]; then
+  for id in $good; do
+    run_facts "$id"
+    from_store || true
+  done
+  if [ "$needs_run" = 0 ] && { [ -z "$fetcher" ] || [ -z "$good" ]; }; then
+    run_facts ""
+    from_store || true
+  fi
+  store_why="${store_why:-the store has no build of $short.}"
+  # A run that failed may be why the store has nothing: said with what the store said.
+  if [ -z "$good" ] && [ -n "$bad" ]; then store_why="$store_why CI run $bad of $short did not succeed: $(run_url "$bad")"; fi
+  fail "$store_why"
+fi
 
 # Look in each successful run (newest first) for the APK.
 for id in $good; do

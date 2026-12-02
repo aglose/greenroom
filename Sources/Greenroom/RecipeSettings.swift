@@ -12,14 +12,27 @@ struct CISettings: Codable, Equatable {
     var apk = ""
     /// A workflow with `workflow_dispatch`, started when a commit has no run. Empty: none is started.
     var workflow = ""
+    /// Where CI leaves the APK when that is not GitHub's artifacts (issue 197): one address or several, with
+    /// `{run_number}`, `{sha}`, `{pr}` and the like in them (`ci.sh` lists them). Empty: GitHub's artifacts.
+    var url = ""
+    /// The owner's program that fetches the APK from such a store, for one an address cannot describe.
+    var fetch = ""
+
+    /// The APK comes from the owner's store: the recipe then needs no GitHub remote, and no run for an address
+    /// that names nothing of one.
+    var hasStore: Bool {
+        !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !fetch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     init() {}
-    private enum Keys: String, CodingKey { case artifact, apk, workflow }
+    private enum Keys: String, CodingKey { case artifact, apk, workflow, url, fetch }
     init(from decoder: Decoder) throws {
         guard let c = try? decoder.container(keyedBy: Keys.self) else { return }
         artifact = (try? c.decodeIfPresent(String.self, forKey: .artifact)) ?? ""
         apk = (try? c.decodeIfPresent(String.self, forKey: .apk)) ?? ""
         workflow = (try? c.decodeIfPresent(String.self, forKey: .workflow)) ?? ""
+        url = (try? c.decodeIfPresent(String.self, forKey: .url)) ?? ""
+        fetch = (try? c.decodeIfPresent(String.self, forKey: .fetch)) ?? ""
     }
 }
 
@@ -49,11 +62,18 @@ extension Workspace {
         if !ci.artifact.isEmpty { env["GREENROOM_CI_ARTIFACT"] = ci.artifact }
         if !ci.apk.isEmpty { env["GREENROOM_CI_APK"] = ci.apk }
         if !ci.workflow.isEmpty { env["GREENROOM_CI_WORKFLOW"] = ci.workflow }
+        let url = ci.url.trimmingCharacters(in: .whitespacesAndNewlines), fetch = ci.fetch.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !url.isEmpty { env["GREENROOM_CI_URL"] = url }
+        if !fetch.isEmpty { env["GREENROOM_CI_FETCH"] = (fetch as NSString).expandingTildeInPath }
         if !remote.sandbox.isEmpty { env["GREENROOM_REMOTE_SANDBOX"] = remote.sandbox }
         if !remote.template.isEmpty { env["GREENROOM_REMOTE_TEMPLATE"] = remote.template }
         if remote.consent == true { env["GREENROOM_REMOTE_CONSENT"] = "1" }
         return env
     }
+
+    /// Whether the `ci` recipe has somewhere to look: a recipe of the owner's by that name, a GitHub remote, or a
+    /// store of the owner's (which a repository on another host, built by another CI, can have too).
+    var offersCI: Bool { recipes["ci"] != nil || ci.hasStore || GitHubRemote.has(root) }
 
     /// Why a recipe may not run for this workspace yet, or nil.
     func refusal(forRecipe name: String) -> String? {
@@ -73,19 +93,20 @@ extension Workspace {
 enum PRFetchScript {
     static var folder: URL { Engine.shared.state.appendingPathComponent("recipes", isDirectory: true) }
 
-    /// Writes an executable starter script for `repoName` and returns its URL.
-    static func createTemplate(for repoName: String) throws -> URL {
+    /// Writes an executable starter script for `repoName` and returns its URL: the PR APK script's, or the `ci`
+    /// recipe's artifact script (`suffix` "ci-apk", `text` its starter).
+    static func createTemplate(for repoName: String, suffix: String = "pr-apk", text: String = template) throws -> URL {
         let fm = FileManager.default
         try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let safe = repoName.map { ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") ? $0 : "-" }
         let base = String(safe).isEmpty ? "repo" : String(safe)
-        var url = folder.appendingPathComponent("\(base)-pr-apk.sh")
+        var url = folder.appendingPathComponent("\(base)-\(suffix).sh")
         var n = 2
         while fm.fileExists(atPath: url.path) {
-            url = folder.appendingPathComponent("\(base)-pr-apk-\(n).sh")
+            url = folder.appendingPathComponent("\(base)-\(suffix)-\(n).sh")
             n += 1
         }
-        guard fm.createFile(atPath: url.path, contents: Data(template.utf8), attributes: [.posixPermissions: 0o700]) else {
+        guard fm.createFile(atPath: url.path, contents: Data(text.utf8), attributes: [.posixPermissions: 0o700]) else {
             throw CocoaError(.fileWriteUnknown)
         }
         return url
@@ -147,7 +168,55 @@ enum PRFetchScript {
         """#
 }
 
-/// Whether a repository has a GitHub remote (the `ci` recipe is offered only then), and what CI would be behind by.
+/// The starter for the `ci` recipe's artifact script (`CISettings.fetch`): what it is told, and the stores people
+/// keep APKs in, each as a few lines to uncomment.
+enum CIFetchScript {
+    static let template = #"""
+        #!/bin/bash
+        # Greenroom CI artifact script: fetches the APK your CI built for a commit, from wherever your CI leaves it,
+        # with your own tools and sign-ins. The ci recipe runs it once for each successful GitHub Actions run of
+        # the commit (newest first), or once with no run when the commit has none. Exit non-zero for "not this run".
+        #
+        # Given in the environment:
+        #   GREENROOM_SHA              the commit
+        #   GREENROOM_REF              its branch (empty when not on one)
+        #   GREENROOM_PR_NUMBER        its pull request, when Greenroom knows one
+        #   GREENROOM_REPO_SLUG        owner/repo on GitHub, when there is such a remote
+        #   GREENROOM_CI_RUN_NUMBER    the run's number in its workflow (github.run_number); empty with no run
+        #   GREENROOM_CI_RUN_ID        the run's id (github.run_id)
+        #   GREENROOM_CI_RUN_ATTEMPT   which attempt of the run succeeded
+        #   GREENROOM_CI_RUN_WORKFLOW  the workflow's name
+        #   GREENROOM_CI_URL           the artifact address from the settings, filled in for this run (empty: none set)
+        #   GREENROOM_CI_APK           the APK pattern from the settings (default *.apk)
+        #   GREENROOM_OUT              where to leave the APK, or a zip with the APK in it
+        #   and your variables from Greenroom > Settings > Variables (secret ones are masked in the log).
+        #
+        # Instead of writing GREENROOM_OUT you can name a file you already have:  echo "GREENROOM_APK=/path/to/app.apk"
+        # A progress bar in Greenroom's job list:  echo "greenroom: progress 1048576/52428800 bytes"
+        set -euo pipefail
+
+        sha="${GREENROOM_SHA:?}"
+        run="${GREENROOM_CI_RUN_NUMBER:-}"
+
+        # Amazon S3, with a named profile:
+        # aws --profile ci s3 cp --only-show-errors "s3://my-builds/android/${run:?no run}/app-debug.apk" "$GREENROOM_OUT"
+
+        # Artifactory, with the JFrog CLI:
+        # jf rt dl --flat "android-builds/${sha}/app-debug.apk" "$GREENROOM_OUT"
+
+        # An address that needs a token from Settings > Variables:
+        # curl -fsSL -H "Authorization: Bearer ${ARTIFACT_TOKEN:?}" -o "$GREENROOM_OUT" "${GREENROOM_CI_URL:?set the artifact address}"
+
+        # A CI with an API to ask first (the build of this commit, then its artifact):
+        # id="$(curl -fsS -H "Authorization: Bearer ${CI_TOKEN:?}" "https://ci.example.com/api/builds?commit=${sha}" | /usr/bin/python3 -c 'import json, sys; print(json.load(sys.stdin)[0]["id"])')"
+        # curl -fsSL -H "Authorization: Bearer ${CI_TOKEN:?}" -o "$GREENROOM_OUT" "https://ci.example.com/api/builds/${id}/artifacts/app-debug.apk"
+
+        echo "error: edit $0 with the command that fetches the APK (sha=${sha:0:7}, run=${run:-none})" >&2
+        exit 1
+        """#
+}
+
+/// Whether a repository has a GitHub remote (the `ci` recipe is offered then, or with a store of the owner's), and what CI would be behind by.
 enum GitHubRemote {
     /// `owner/repo` of a remote URL on GitHub (https, ssh or scp-like), or nil for any other host.
     static func slug(of url: String) -> String? {

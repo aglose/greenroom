@@ -45,14 +45,14 @@ extension Workspace {
 
     var hasPRFetchScript: Bool { !prFetchScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
-    /// Every recipe name offered, PR script and built-ins first; "ci" only for a repository with a GitHub remote,
-    /// and "local" omitted when local Gradle builds are disabled.
+    /// Every recipe name offered, PR script and built-ins first; "ci" only for a repository with a GitHub remote or
+    /// a store of its own, and "local" omitted when local Gradle builds are disabled.
     var recipeNames: [String] {
         var names: [String] = []
         if hasPRFetchScript { names.append("pr-script") }
         names += Recipe.builtInNames.filter { name in
             if name == "local" && disableLocalBuilds { return false }
-            if name == "ci" && recipes["ci"] == nil && !GitHubRemote.has(root) { return false }
+            if name == "ci" && !offersCI { return false }
             return true
         }
         names += recipes.keys.filter { !Recipe.builtInNames.contains($0) && $0 != "pr-script" }.sorted()
@@ -69,7 +69,7 @@ extension Workspace {
             }
             if disableLocalBuilds {
                 if hasPRFetchScript { return "pr-script" }
-                if recipes["ci"] != nil || GitHubRemote.has(root) { return "ci" }
+                if offersCI { return "ci" }
                 if let first = recipeNames.first { return first }
             }
             return "local"
