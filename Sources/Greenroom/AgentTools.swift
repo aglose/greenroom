@@ -23,6 +23,12 @@ final class AgentTools {
         get { Thread.current.threadDictionary["greenroom.checkSeen"] as? Date }
         set { Thread.current.threadDictionary["greenroom.checkSeen"] = newValue }
     }
+    /// Where the nodes the last check on this thread matched were on the settled screen, in fractions of it
+    /// (`Work.Spec.Criterion.region`), for `noteCheck`. Nil when it matched none.
+    var checkRegion: [Double]? {
+        get { Thread.current.threadDictionary["greenroom.checkRegion"] as? [Double] }
+        set { Thread.current.threadDictionary["greenroom.checkRegion"] = newValue }
+    }
     /// The folder of the newest `changes` answer of each session (by worktree path), for `screenshot`'s `screen`.
     var lastChanges: [String: ChangeSet] = [:]
     let changesLock = NSLock()
@@ -1280,6 +1286,7 @@ final class AgentTools {
         let exact = args["exact"] as? Bool == true
         let properties = try PropertyAssertion.parse(args["properties"])
         checkSeen = nil
+        checkRegion = nil
         // The agent's own judgement of a criterion that texts cannot show: said as its word, never as seen on screen.
         if AgentTools.word(args), let passed = args["passed"] as? Bool {
             guard args["criterion"] != nil else { throw Failure(message: "passed goes with criterion: say which of the spec's criteria you judged") }
@@ -1289,7 +1296,7 @@ final class AgentTools {
         guard let s = seenOn, !(visible.isEmpty && absent.isEmpty && properties.isEmpty) else {
             throw Failure(message: "check needs visible or absent texts or properties (or, for a criterion neither can show, criterion with passed)")
         }
-        func labels() -> [String] { nodes(s).map(\.label).filter { !$0.isEmpty } }
+        func labels(_ read: [ScreenNode]? = nil) -> [String] { (read ?? nodes(s)).map(\.label).filter { !$0.isEmpty } }
         func on(_ t: String, _ labels: [String]) -> Bool { labels.contains { AgentTools.matches($0, t, exact: exact) } }
         // Read before settling as well as after: a screen with an animation on it takes all of the 2.5 s to settle, and
         // a snackbar that was there when the check began was gone by then, so the check said it never was (#161). What
@@ -1298,7 +1305,23 @@ final class AgentTools {
         let at = Date()
         AgentTools.beforeCheckSettles?(s)
         _ = s.sendSync("settle 2500 150", timeout: 10)
-        let settled = labels()
+        let settledNodes = nodes(s)
+        let settled = labels(settledNodes)
+        // Where what it looked for is, for a before/after picture cropped to it (issue 196): the settled screen's
+        // nodes that any of its texts matched, absent ones that are there included (a bug's check often is one).
+        let device = DispatchQueue.main.sync { s.deviceSize }
+        // For each text the smallest node on screen it matched: a parent whose label folds its children's in, or a
+        // row scrolled away, would stretch the box past what was checked.
+        let screen = CGRect(origin: .zero, size: device)
+        let boxes = (visible + absent).compactMap { t in
+            settledNodes.filter { !$0.label.isEmpty && AgentTools.matches($0.label, t, exact: exact) }
+                .map { CGRect(x: $0.left, y: $0.top, width: $0.right - $0.left, height: $0.bottom - $0.top).intersection(screen) }
+                .filter { !$0.isEmpty }.min { $0.width * $0.height < $1.width * $1.height }
+        }
+        if device.width > 0, device.height > 0, let first = boxes.first {
+            let box = boxes.dropFirst().reduce(first) { $0.union($1) }
+            checkRegion = [box.minX / device.width, box.minY / device.height, box.width / device.width, box.height / device.height].map(Double.init)
+        }
         if settled.isEmpty { early = [] }   // the app crashed or the simulator no longer answers: not a text that went by itself
         let passing = visible.filter { !on($0, settled) && on($0, early) }
         let missing = visible.filter { !on($0, settled) && !on($0, early) }

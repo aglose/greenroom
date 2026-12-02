@@ -62,6 +62,8 @@ person sees that and can undo it.
    pixels, against the base build running beside it). When **fixing a bug (Red → Green)**, reproduce the bug on the
    base build first with `check` (or `replay`) passing `criterion` and `phase: "repro"` so Greenroom records
    `Reproduced ✗`, then after fixing run `check` again to prove `Reproduced ✗ → Fixed ✓` and `changes` for regressions.
+   For the pull request, **`evidence`** writes each criterion's before (the repro's still) and after as PNG files and a
+   Markdown table that shows them (`crop` cuts them to the checked nodes): upload the pictures, paste the table.
 8. **`screenshot`**: only for what text does not show (pictures, layout, colours), or as evidence at the end. For
    one control, `ref` or `text` (or `x`, `y`, `w`, `h`) answers only that part, at a fraction of the tokens; `out`
    writes the picture to a file in the worktree and answers its path, for evidence. A
@@ -163,10 +165,10 @@ a harness without them.
 ## What you cannot do, and what to do instead
 
 - **Paused.** The person can pause the agent in Greenroom. While paused every action is refused (`build`,
-  `changes`, `launch`, `tap`, `type`, `set`...); only reading works, and `spec`, `review` and `feedback` (`session`, `simulators`, `screen`, `check`,
+  `changes`, `launch`, `tap`, `type`, `set`...); only reading works, and `spec`, `review`, `feedback` and `evidence` (`session`, `simulators`, `screen`, `check`,
   `wait_for`, `compare`, `screenshot`, `logs`, `network`, `perf`, `sessions`, and the other tools when they only list or answer a status). Do not retry an action: tell the person that Greenroom's Agent button (✦) has the switch, and wait.
 - **Taken over.** The person can take one session's device (`The person at the Mac took over this session's
-  device`): your actions on it wait, reading still works, and so do `spec`, `review` and `feedback`. Do not retry in
+  device`): your actions on it wait, reading still works, and so do `spec`, `review`, `feedback` and `evidence`. Do not retry in
   a loop: the answer of your next call after they hand it back says so (`--- from Greenroom`).
 - **`remote` builds need the person's consent.** The `remote` recipe uploads source code to the person's own
   account, so it runs only after they allowed it for that repository in Greenroom. You cannot give that yes: if

@@ -15,7 +15,8 @@ import SwiftUI
 /// worktree through the `spec` tool itself, the file read again when it changes, a criterion taken out after it
 /// failed, one ticked by a second agent, and what was checked posted to the pull request through the stand-in `gh`:
 /// by the panel's button, and with the person's switch on by Approve and before Merge; and criteria ticked on an APK
-/// beside the session, with what they were seen on. Pictures are written to DIR
+/// beside the session, with what they were seen on. And `evidence`, each criterion's before and after as PNG files
+/// and a table, cropped or whole, from made-up stills (issue 196). Pictures are written to DIR
 /// (review.png, review-spec-file.png).
 /// One `[greenroom] review: ok|FAIL ...` line per step, then `review check: PASS|FAIL`; exits 0 or 1.
 enum ReviewCheck {
@@ -741,6 +742,80 @@ enum ReviewCheck {
             expect(said.hasPrefix("error: nothing was ticked: this folder is not a worktree") && said.hasSuffix("with worktree, or its simulator with sim"), "from no session it is refused, and says how: \(said)")
             said = await call(["passed": true], AgentTools.Connection())
             expect(said.hasPrefix("error: passed goes with criterion"), "with no criterion that is what is said: \(said)")
+
+            // The before and after of each criterion, exported for a pull request (issue 196): made-up stills, as
+            // `check` keeps them (JPEG before, PNG after), with where the checked node was.
+            func tool(_ name: String, _ args: [String: Any], _ c: AgentTools.Connection) async -> String {
+                await withCheckedContinuation { cont in
+                    DispatchQueue.global().async {
+                        do { cont.resume(returning: (try agentTools.call(name, args, connection: c).first?["text"] as? String) ?? "") }
+                        catch { cont.resume(returning: "error: " + ((error as? AgentTools.Failure)?.message ?? "\(error)")) }
+                    }
+                }
+            }
+            func still(_ colour: NSColor, _ format: EvidenceImageFormat) -> String? {
+                guard let ctx = CGContext(data: nil, width: 360, height: 720, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                ctx.setFillColor(NSColor.white.cgColor); ctx.fill(CGRect(x: 0, y: 0, width: 360, height: 720))
+                // The "Total" node at [36,288 .. 144,324] of the screen (y from the top), as the region below says.
+                ctx.setFillColor(colour.cgColor); ctx.fill(CGRect(x: 36, y: 720 - 324, width: 108, height: 36))
+                guard let cg = ctx.makeImage(), let e = EvidenceImageFormat.encode(cg, format: format) else { return nil }
+                let file = dir.appendingPathComponent("still-\(UUID().uuidString).\(e.ext)")
+                return (try? e.data.write(to: file)) == nil ? nil : file.path
+            }
+            let region = [0.1, 0.4, 0.3, 0.05]
+            store.setSpec(claimsPath, title: "Total", text: "", criteria: ["The total has two decimals", "The badge is green", "The date shows", "The tax line shows"], link: nil)
+            store.noteRepro(claimsPath, build: "b0", criteria: [0, 1], why: "the total had one decimal", picture: still(.systemRed, .jpeg), region: region)
+            store.noteCheck(claimsPath, passed: true, summary: "PASS | CartActivity", build: "0123456789abcdef", criteria: [0], picture: still(.systemGreen, .png), region: region)
+            store.noteCheck(claimsPath, passed: true, summary: "PASS | CartActivity", build: "0123456789abcdef", criteria: [1], said: "looked at it")
+            store.noteCheck(claimsPath, passed: false, summary: "FAIL | CartActivity", build: "older", criteria: [3], why: "not on screen: \"Tax\"", picture: still(.systemOrange, .png))
+            expect(standing(0)?.region == region && standing(0)?.repro?.region == region && standing(3)?.region == nil, "a check keeps where the texts it matched were, beside its still")
+            let out = dir.appendingPathComponent("before-after", isDirectory: true)
+            try? fm.createDirectory(at: out, withIntermediateDirectories: true)
+            try? Data("stale".utf8).write(to: out.appendingPathComponent("criterion-3-after.png"))
+            said = await tool("evidence", ["folder": out.path, "crop": true], named)
+            let rows = said.split(separator: "\n").map(String.init)
+            expect(rows.first == "wrote 4 pictures and before-after.md to \(out.standardizedFileURL.path) (links in the table are relative to it):"
+                   && rows.contains("| 1. The total has two decimals | ![Criterion 1 before](criterion-1-before.png) | ![Criterion 1 after](criterion-1-after.png) |")
+                   && rows.contains("| 2. The badge is green | ![Criterion 2 before](criterion-2-before.png) | no picture |")
+                   && rows.contains("| 3. The date shows (not checked) | not reproduced | not checked |")
+                   && rows.contains("| 4. The tax line shows (**failed**) (after on an older build) | not reproduced | ![Criterion 4 after](criterion-4-after.png) |"),
+                   "evidence answers a table of each criterion's before and after: \(rows)")
+            expect(rows.contains("criterion 2: no after: its last check was your word, with no picture of its own") && rows.contains("criterion 3: not checked yet, so no after")
+                   && rows.contains("criterion 4: its last check FAILED, so its after shows the failure") && rows.contains("criterion 4: its after was checked on an older build")
+                   && rows.contains("criterion 3: no before: check it with phase repro on the base build to record one"),
+                   "... and says what is missing, failed or of an older build: \(rows.filter { !$0.hasPrefix("|") })")
+            let pictures = ["criterion-1-before.png", "criterion-1-after.png", "criterion-2-before.png", "criterion-4-after.png"].map { NSBitmapImageRep(data: (try? Data(contentsOf: out.appendingPathComponent($0))) ?? Data()) }
+            expect(pictures.allSatisfy { $0 != nil } && !fm.fileExists(atPath: out.appendingPathComponent("criterion-3-after.png").path)
+                   && (try? String(contentsOf: out.appendingPathComponent("before-after.md"), encoding: .utf8))?.contains("![Criterion 1 after](criterion-1-after.png)") == true,
+                   "the pictures are PNG files beside the table's file, and one of an earlier export with nothing now is gone")
+            let after = pictures[1], before = pictures[0], whole = pictures[3]
+            // Cropped round the node, before and after alike; one with no region of its own stays whole.
+            let middle = after?.colorAt(x: (after?.pixelsWide ?? 0) / 2, y: (after?.pixelsHigh ?? 0) / 2)
+            expect(after?.pixelsWide == before?.pixelsWide && after?.pixelsHigh == before?.pixelsHigh && (after?.pixelsWide ?? 999) < 360 && (after?.pixelsHigh ?? 999) < 300
+                   && whole?.pixelsWide == 360 && whole?.pixelsHigh == 720 && (middle?.greenComponent ?? 0) > 0.5 && (middle?.redComponent ?? 1) < 0.5,
+                   "crop cuts before and after to the same part round the checked node: \(after?.pixelsWide ?? 0)x\(after?.pixelsHigh ?? 0), uncropped \(whole?.pixelsWide ?? 0)x\(whole?.pixelsHigh ?? 0)")
+            said = await tool("evidence", ["criterion": "1"], named)
+            let inTree = claims2.worktree.appendingPathComponent("greenroom-evidence/criterion-1-after.png").path
+            expect(said.hasPrefix("wrote 2 pictures and before-after.md to greenroom-evidence") && fm.fileExists(atPath: inTree)
+                   && NSBitmapImageRep(data: (try? Data(contentsOf: URL(fileURLWithPath: inTree))) ?? Data())?.pixelsHigh == 720 && !said.contains("| 2."),
+                   "with no folder they go in the worktree, whole, and criterion picks which: \(said.split(separator: "\n").first ?? "")")
+            expect((try? String(contentsOfFile: claims2.worktree.appendingPathComponent("greenroom-evidence/.gitignore").path, encoding: .utf8)) == "*\n"
+                   && !fm.fileExists(atPath: claims2.worktree.appendingPathComponent("greenroom-evidence/criterion-4-after.png").path),
+                   "... a folder that ignores itself, so the worktree is not dirty nor its build stale, holding only what the table shows")
+            said = await tool("evidence", ["folder": "../elsewhere"], named)
+            expect(said.hasPrefix("error: folder \"../elsewhere\" is outside the worktree"), "a relative folder out of the worktree is refused: \(said)")
+            store.noteCheck(claimsPath, passed: true, summary: "PASS | CartActivity", build: "0123456789abcdef", criteria: [0], region: region)
+            said = await tool("evidence", ["folder": out.path, "criterion": "1"], named)
+            expect(standing(0)?.picture == nil && standing(0)?.region == nil && said.contains("| ![Criterion 1 before](criterion-1-before.png) | no picture |") && said.contains("criterion 1: no after: its last check kept no picture")
+                   && !fm.fileExists(atPath: out.appendingPathComponent("criterion-1-after.png").path),
+                   "a check on screen that kept no picture leaves none, so an earlier one is not shown as its after: \(said)")
+            store.noteCheck(claimsPath, passed: true, summary: "PASS | CartActivity", build: "0123456789abcdef", criteria: [0], picture: still(.systemGreen, .png), region: region, proof: "properties")
+            said = await tool("evidence", ["folder": out.path, "criterion": "1"], named)
+            expect(said.contains("| ![Criterion 1 before](criterion-1-before.png) | ![Criterion 1 after](criterion-1-after.png) |"),
+                   "a check of nodes' properties is one of the screen: its picture is the after (#205): \(said)")
+            said = await tool("evidence", ["criterion": "9"], named)
+            expect(said == "error: no criterion \"9\": the spec has 4 (call spec)", "a criterion the spec does not have is refused: \(said)")
             expect(!AgentTools.tools.contains { $0.name.contains("post") || $0.name.contains("comment") } && AgentTools.reviewTools.first { $0.name == "spec" }?.description.contains("file") == true,
                    "no tool of the agent interface posts to a pull request; spec says it reads a file")
 
