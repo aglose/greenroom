@@ -4,16 +4,16 @@ import Foundation
 // reading of the screen to the next, the rows a filter leaves, and the difference between two readings. Foundation
 // only and no state: made and compared on the inspector's queue (InspectorFeed), applied on the main thread.
 
-/// A tree of the app's UI the engine can be asked for. A third (Compose's layout nodes, with composables, source lines
-/// and recomposition counts) is a case here with its command and its `snapshot`: the switch, the rows and the
-/// properties take it from these.
+/// A tree of the app's UI the engine can be asked for. Each is a case here with its command and its `snapshot`: the
+/// switch, the rows and the properties take it from these.
 enum InspectorLayer: Int, CaseIterable {
-    case accessibility, views
+    case accessibility, views, compose
 
     var title: String {
         switch self {
         case .accessibility: return "Accessibility"
         case .views: return "Views"
+        case .compose: return "Compose"
         }
     }
 
@@ -21,19 +21,28 @@ enum InspectorLayer: Int, CaseIterable {
         switch self {
         case .accessibility: return "Every accessibility node of every window: Views and what Compose's semantics say"
         case .views: return "The View hierarchy of every window, with visibility, alpha and transforms; a Compose host is one box"
+        case .compose: return "Views and, inside each Compose host, its layout nodes as one tree: composables and their call sites, modifiers, recomposition counts"
         }
     }
 
-    /// What the engine is asked for this layer's tree.
+    /// What the engine is asked for this layer's tree (the Compose layer adds `since=REV`).
     var command: String {
         switch self {
         case .accessibility: return "nodes tree all"
         case .views: return "viewtree"
+        case .compose: return "ui tree"
         }
     }
 
-    /// The other tree, whose node of the same thing the properties show beside this one's.
-    var joinLayer: InspectorLayer { self == .accessibility ? .views : .accessibility }
+    /// The other tree, whose node of the same thing the properties show beside this one's. The Compose layer's tree
+    /// has both, and its properties come from `ui node`.
+    var joinLayer: InspectorLayer? {
+        switch self {
+        case .accessibility: return .views
+        case .views: return .accessibility
+        case .compose: return nil
+        }
+    }
 }
 
 /// One row: a window, or a node of the layer.
@@ -61,8 +70,15 @@ struct InspectorItem {
     /// Short words for what it is now: `click`, `edit`, `checked`, `off`, `gone`, `alpha 0.5`, `compose`.
     var states: [String] = []
     var problems = Problems()
-    /// Kept for a layer with counts (recompositions); none has one yet.
+    /// A layer with counts (Compose, with recompositions on): its composable's compositions and skips.
     var count: Int?
+    var skips: Int?
+    /// Its count went up since the last reading: it is recomposing now.
+    var hot = false
+    /// Said after its name, muted: a composable's call site (`Home.kt:120`), the layout XML a view came from.
+    var detail = ""
+    /// Its id in the engine's `ui tree` (`v12`, `c345`), on the Compose layer.
+    var uiId = ""
 
     struct Problems: OptionSet, Equatable {
         let rawValue: Int
@@ -80,13 +96,16 @@ struct InspectorItem {
         var problems = Problems()
         var onScreen = true, tappable = false, field = false
         var count: Int?
+        var skips: Int?
+        var hot = false
+        var detail = ""
         /// Shown only as the way to a match of the filter.
         var path = false
     }
 
     func row(path: Bool) -> Row {
         Row(kind: kind, simpleClass: simpleClass, idName: idName, label: label, states: states, problems: problems,
-            onScreen: onScreen, tappable: tappable, field: field, count: count, path: path)
+            onScreen: onScreen, tappable: tappable, field: field, count: count, skips: skips, hot: hot, detail: detail, path: path)
     }
 
     var rect: CGRect { CGRect(x: bounds.left, y: bounds.top, width: max(bounds.width, 0), height: max(bounds.height, 0)) }
@@ -106,6 +125,9 @@ struct InspectorSnapshot {
     var index: [Int: Int] = [:]
     var access = AccessTree()
     var views = ViewTree()
+    /// The Compose layer's tree, and its rows by the engine's id.
+    var ui = UITree()
+    var uiIndex: [String: Int] = [:]
     /// How many nodes have an accessibility problem.
     var problemCount = 0
     /// Screen pixels to dp.
@@ -123,7 +145,93 @@ struct InspectorSnapshot {
         switch layer {
         case .accessibility: return make(access: AccessTree.parse(raw), density: density)
         case .views: return make(views: ViewTree.parse(raw), density: density)
+        case .compose: return UITree.parse(raw).map { make(ui: $0, previous: nil) } ?? InspectorSnapshot(layer: .compose, density: density)
         }
+    }
+
+    /// The Compose layer: windows, views and Compose layout nodes as one tree, keyed by the engine's own ids (stable
+    /// for as long as a node lives: no guessing from what it says). `previous`: the last reading, for which nodes'
+    /// counts went up since.
+    static func make(ui t: UITree, previous: InspectorSnapshot?) -> InspectorSnapshot {
+        var s = InspectorSnapshot(layer: .compose, density: t.density)
+        s.ui = t
+        let minPx = 48 * t.density
+        var item = [Int](repeating: -1, count: t.count)
+        var window = -1
+        for i in 0..<t.count {
+            let n = t[i]
+            var it = InspectorItem(depth: n.depth, parent: nil, source: i, bounds: n.bounds)
+            it.uiId = n.id
+            it.onScreen = n.shown
+            switch n.kind {
+            case .window:
+                window += 1
+                it.kind = .window
+                it.className = n.className
+                it.simpleClass = "Window \(window + 1)"
+                it.label = n.activity.isEmpty ? n.simpleClass : n.activity
+                if n.focused { it.states.append("focused") }
+                if n.visibility != "visible" { it.states.append(n.visibility) }
+                if !n.state.isEmpty, n.state != "resumed" { it.states.append(n.state) }
+            case .view:
+                it.className = n.className
+                it.simpleClass = n.simpleClass
+                it.idName = n.idName
+                it.label = n.password ? "" : n.label
+                if !n.layout.isEmpty { it.detail = n.layout + ".xml" }
+                if n.visibility != "visible" { it.states.append(n.visibility) }
+                if n.isHost { it.states.append(n.composeSource == "layout" ? "compose" : "compose (\(n.composeSource))") }
+                if n.interop { it.states.append("in compose") }
+                if n.clickable { it.states.append("click") }
+                if let a = n.alpha { it.states.append("alpha " + short(a)) }
+                if n.translation != nil || n.scale != nil || n.rotation != nil { it.states.append("moved") }
+                it.tappable = n.clickable || n.longClickable
+            case .compose:
+                // A node is named by its composable once names are on; before that by what it is laid out with.
+                it.className = n.name.isEmpty ? "LayoutNode" : n.name
+                it.simpleClass = n.name.isEmpty ? (n.keyModifiers.first.map { "Layout · " + $0 } ?? "Layout") : n.name
+                it.idName = n.semantic("testTag") ?? ""
+                it.label = n.semantic("password") == "true" ? "" : n.label
+                it.detail = n.src
+                if !n.placed { it.states.append("not placed") }
+                if !n.attached { it.states.append("detached") }
+                if n.semantic("clickable") == "true" { it.states.append("click") }
+                if n.semantic("editable") == "true" { it.states.append("edit") }
+                if let toggle = n.semantic("toggle") { it.states.append(toggle == "On" ? "checked" : "unchecked") }
+                if n.semantic("scrollable") == "true" { it.states.append("scroll") }
+                if n.semantic("enabled") == "false" { it.states.append("off") }
+                it.tappable = n.tappable
+                it.field = n.semantic("editable") == "true"
+                if let c = t.counts(of: n) {
+                    it.count = c.compositions
+                    it.skips = c.skips
+                }
+            }
+            it.window = max(window, 0)
+            if it.tappable, it.onScreen, Double(n.bounds.width) < minPx || Double(n.bounds.height) < minPx { it.problems.insert(.small) }
+            if !it.problems.isEmpty { s.problemCount += 1 }
+            let parent = t.hierarchy.parents[i].map { item[$0] }
+            if let now = it.count, let then = previous?[Self.key(uiId: n.id)]?.count, now > then { it.hot = true }
+            s.append(it, parent: parent, key: Self.key(uiId: n.id))
+            item[i] = s.items.count - 1
+            s.uiIndex[n.id] = item[i]
+        }
+        return s
+    }
+
+    /// A row's key from the engine's id: `w12`, `v12` and `c12` apart.
+    static func key(uiId: String) -> Int {
+        let number = Int(uiId.dropFirst().prefix { $0.isNumber }) ?? 0
+        let kind: Int
+        switch uiId.first {
+        case "w": kind = 1
+        case "v": kind = 2
+        case "c": kind = 3
+        default: kind = 4
+        }
+        var k = number &* 8 &+ kind
+        if uiId.contains(":") || uiId.count > 1 + String(number).count { var h = Hasher(); h.combine(uiId); k = h.finalize() | 7 }
+        return k
     }
 
     static func make(access tree: AccessTree, density: Double) -> InspectorSnapshot {
@@ -202,6 +310,20 @@ struct InspectorSnapshot {
             }
         }
         return s
+    }
+
+    /// Adds a row under `parent` with a key of its own (the engine's id made a number).
+    private mutating func append(_ item: InspectorItem, parent: Int?, key wanted: Int) {
+        var it = item
+        it.parent = parent
+        var key = wanted
+        while key == 0 || index[key] != nil { key &+= 1 }
+        it.key = key
+        let at = items.count
+        items.append(it)
+        children.append([])
+        index[key] = at
+        if let parent { children[parent].append(at) } else { roots.append(at) }
     }
 
     /// Adds a row under `parent` (a row's index), giving it its key.

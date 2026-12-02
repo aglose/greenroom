@@ -479,6 +479,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 (3, { [self] in captureWindow(to: dir.appendingPathComponent("i7-menu-views.png")); say("i7") }),
             ]
         }
+        // The Compose layer, where the engine has `ui` (apksim 0.77.0 and later) and the app is the test app: the
+        // layer with names off (i8), then names and counts on, on its inspect screen recomposing every frame, the
+        // counter picked (i9), and again two seconds later, the counts gone up (i10).
+        func composeSay(_ step: String) {
+            let t = pane.uiTree
+            let counted = t.nodes.compactMap { t.counts(of: $0) }
+            let most = counted.map(\.compositions).max() ?? 0
+            let modifiers = pane.pickedProperties?.sections.first { $0.title.hasPrefix("Modifiers") }?.rows.map(\.value).joined(separator: " ") ?? ""
+            print("[greenroom] inspector \(step): names \(t.names), recompositions \(t.recompositions), \(t.nodes.filter { !$0.name.isEmpty }.count) named nodes, the most compositions \(most), \(pane.hotRows) rows recomposing; modifiers: \(modifiers)")
+        }
+        if menu == nil {
+            steps += [
+                (1, { [self] in if pane.composeOffered { pane.setLayer(.compose) } else { print("[greenroom] inspector i8: the engine (\(Engine.shared.version)) has no ui commands: no Compose layer") } }),
+                (3, { [self] in guard pane.composeOffered else { return }; captureWindow(to: dir.appendingPathComponent("i8-compose.png")); say("i8"); composeSay("i8") }),
+                (0.5, { pane.sendUI("ui recompositions on"); sim.send("open apksim://inspect?tick=1") }),
+                (5, { pane.pick(atDeviceX: 72, y: 196) }),
+                (3, { [self] in guard pane.composeOffered else { return }; captureWindow(to: dir.appendingPathComponent("i9-compose-counts.png")); say("i9"); composeSay("i9") }),
+                (2, { [self] in guard pane.composeOffered else { return }; captureWindow(to: dir.appendingPathComponent("i10-compose-counts-later.png")); say("i10"); composeSay("i10") }),
+            ]
+        }
         func run(_ k: Int) {
             guard k < steps.count else { NSApp.terminate(nil); return }
             DispatchQueue.main.asyncAfter(deadline: .now() + steps[k].0) { steps[k].1(); run(k + 1) }

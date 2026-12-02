@@ -203,7 +203,11 @@ version of it and adds the workbench.
   visibility, alpha and transforms. Search by text, class or id, or show only what is tappable or has an
   accessibility problem. The pointer over the picture outlines what it is on; a click picks it, opens the tree to its
   row and shows its properties (bounds and size in px and dp, text, state, problems, the same node in the other
-  tree). "Show all bounds" boxes every node. While it is open, clicks pick instead of tapping.
+  tree). "Show all bounds" boxes every node. While it is open, clicks pick instead of tapping. The **Compose** layer
+  (with apksim 0.77.0 and later) is views and Compose's layout nodes as one tree, as Layout Inspector's component tree:
+  each composable with its call site, the view's layout XML, a node's modifiers with their values, the composable's
+  parameters and semantics. **Counts** shows each composable's recompositions and skips beside it, rows recomposing now
+  lit and boxed on the picture; **Reset** zeroes them. A minified app says plainly what it cannot show.
 - **Log** (⇧⌘L): the chosen simulator's log as it is written, with a filter.
 - **Can't reach**: when the app keeps failing to connect to an address (two failed connects or lookups within a
   minute, and nothing to that host working since), the stage names it and the likely reason, in this Mac's terms:

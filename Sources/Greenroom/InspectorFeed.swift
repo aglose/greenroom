@@ -12,8 +12,12 @@ import AppKit
 /// shown is read, and the other tree (the properties' View or accessibility node) only while a row is picked: with
 /// every reading when it is the cheap `viewtree`, else when picked and then at most every 2 s.
 ///
-/// A later engine counts its UI's revisions: asking that number instead of counting the picture's frames is the
-/// change to `pump()`.
+/// The Compose layer (`ui tree`, apksim 0.77.0 and later) is asked differently. The engine counts its UI's revisions
+/// and answers `ui tree since=REV` with "unchanged" from that counter on its control thread, without the app's main
+/// thread; a changed tree is copied on the app's main thread in the slack after a frame, about 1 µs a node. So that
+/// layer is asked when the picture changed, with no share of the app's time to keep to, at most once in forty times
+/// what reading it costs Greenroom and never more than ten times a second; a still screen gets a `since` once a
+/// second, which the app never sees. The picked node's `ui node` comes with a reading at most once a second.
 final class InspectorFeed {
     struct Result {
         var snapshot: InspectorSnapshot?
@@ -27,6 +31,9 @@ final class InspectorFeed {
         var properties: InspectorProperties?
         /// Milliseconds the reading took on `queue`.
         var work = 0.0
+        /// The Compose layer: the picked node's `ui node`, and whether the tree was unchanged since the last reading.
+        var detail: UINodeDetail?
+        var unchanged = false
     }
 
     /// A reading or a new filter was applied: `snapshot`, `display` and `join` are the new ones.
@@ -35,6 +42,8 @@ final class InspectorFeed {
     private(set) var snapshot = InspectorSnapshot()
     private(set) var display = InspectorDisplay()
     private(set) var join: InspectorSnapshot?
+    /// The Compose layer's picked node, as `ui node` last said it.
+    private(set) var detail: UINodeDetail?
     private(set) weak var sim: Simulator?
     private(set) var layer = InspectorLayer.accessibility
     private(set) var filter = InspectorFilter()
@@ -47,6 +56,8 @@ final class InspectorFeed {
     // For the checks: what it asked of the engine and what its work on the main thread took.
     private(set) var commands = 0
     private(set) var readings = 0
+    /// Compose layer readings the engine answered "unchanged" (from its counter, without the app).
+    private(set) var unchangedReadings = 0
     private(set) var longestApply = 0.0
     private(set) var interval: CFTimeInterval = InspectorFeed.fastest
     private(set) var lastCost = 0.0
@@ -65,6 +76,9 @@ final class InspectorFeed {
     static let tick: TimeInterval = 0.125
     static let heartbeat: CFTimeInterval = 10
     static let fastest: CFTimeInterval = 0.25, slowest: CFTimeInterval = 2
+    /// The Compose layer's: a `since` costs the app nothing, so it is asked more often.
+    static let composeHeartbeat: CFTimeInterval = 1, composeFastest: CFTimeInterval = 0.1
+    static let detailEvery: CFTimeInterval = 1
     /// A reading is at most this many times its cost apart: the app's main thread gives a sixtieth of its time to it.
     static let share = 60.0
     /// And at most this many times what reading it costs Greenroom (parsing, rows, comparing on `queue`): a fortieth
@@ -119,6 +133,7 @@ final class InspectorFeed {
         snapshot = InspectorSnapshot(layer: layer)
         display = InspectorDisplay()
         join = nil
+        detail = nil
         seenFrames = -1
         lastAsked = -.infinity
         lastJoin = -.infinity
@@ -139,18 +154,42 @@ final class InspectorFeed {
         let now = CACurrentMediaTime()
         let frames = sim.framesShown
         let changed = frames != seenFrames
-        let read = (changed && now - lastAsked >= interval) || now - lastAsked >= Self.heartbeat
-        let cheapJoin = layer.joinLayer == .views
-        let readJoin = picked != nil && (joinDue || (read && (cheapJoin || now - lastJoin >= Self.joinEvery)))
+        let compose = layer == .compose
+        let read = (changed && now - lastAsked >= interval) || now - lastAsked >= (compose ? Self.composeHeartbeat : Self.heartbeat)
+        let readJoin: Bool
+        if compose {
+            readJoin = picked.flatMap { snapshot[$0] } != nil && (joinDue || (read && changed && now - lastJoin >= Self.detailEvery))
+        } else {
+            let cheapJoin = layer.joinLayer == .views
+            readJoin = picked != nil && (joinDue || (read && (cheapJoin || now - lastJoin >= Self.joinEvery)))
+        }
         guard read || readJoin else { return }
         fetch(sim, frames: frames, read: read, readJoin: readJoin)
+    }
+
+    /// Sends a command of the Compose layer's (`ui recompositions reset`), then reads the tree again.
+    func send(_ command: String, then: ((String) -> Void)? = nil) {
+        guard let sim else { return }
+        commands += 1
+        sim.send(command) { [weak self] answer in
+            then?(answer)
+            self?.refresh()
+        }
+    }
+
+    /// Asks the engine something once (`ui at X Y`); the answer comes on the main thread.
+    func ask(_ command: String, answer: @escaping (String) -> Void) {
+        guard let sim else { return }
+        commands += 1
+        sim.send(command, reply: answer)
     }
 
     private func fetch(_ sim: Simulator, frames: Int, read: Bool, readJoin: Bool) {
         busy = true
         joinDue = false
         let gen = generation, layer = layer, filter = filter, density = density, picked = picked
-        let base = (snapshot, display), oldJoin = join
+        let base = (snapshot, display), oldJoin = join, oldDetail = detail
+        let pickedId = picked.flatMap { snapshot[$0]?.uiId } ?? ""
         let sent = CACurrentMediaTime()
         if read { seenFrames = frames; lastAsked = sent }
         if readJoin { lastJoin = sent }
@@ -160,12 +199,18 @@ final class InspectorFeed {
         if read {
             commands += 1
             group.enter()
-            sim.send(layer.command) { answer in raw = answer; cost = (CACurrentMediaTime() - sent) * 1000; group.leave() }
+            // The Compose layer says which revision it has: an unchanged tree is answered from a counter, and a
+            // host's table of calls is left out when it has not changed since.
+            let command = layer == .compose && !snapshot.isEmpty ? "ui tree since=\(snapshot.ui.rev)" : layer.command
+            sim.send(command) { answer in raw = answer; cost = (CACurrentMediaTime() - sent) * 1000; group.leave() }
         }
         if readJoin {
-            commands += 1
-            group.enter()
-            sim.send(layer.joinLayer.command) { answer in joinRaw = answer; group.leave() }
+            let command = layer == .compose ? (pickedId.isEmpty ? nil : "ui node \(pickedId)") : layer.joinLayer?.command
+            if let command {
+                commands += 1
+                group.enter()
+                sim.send(command) { answer in joinRaw = answer; group.leave() }
+            }
         }
         group.notify(queue: Self.queue) { [weak self] in
             var r = Result()
@@ -173,25 +218,43 @@ final class InspectorFeed {
             autoreleasepool {
                 // An error (the app restarting) leaves the tree as it was.
                 if let raw, !raw.hasPrefix("error") {
-                    let s = InspectorSnapshot.make(layer, raw: raw, density: density)
-                    let d = InspectorDisplay(s, filter)
-                    r.snapshot = s
-                    r.display = d
-                    r.delta = InspectorDelta(from: base, to: (s, d))
+                    var made: InspectorSnapshot?
+                    if layer == .compose {
+                        if let t = UITree.parse(raw, previous: base.0.ui) {
+                            if t.unchanged { r.unchanged = true } else { made = InspectorSnapshot.make(ui: t, previous: base.0) }
+                        }
+                    } else {
+                        made = InspectorSnapshot.make(layer, raw: raw, density: density)
+                    }
+                    if let s = made {
+                        let d = InspectorDisplay(s, filter)
+                        r.snapshot = s
+                        r.display = d
+                        r.delta = InspectorDelta(from: base, to: (s, d))
+                    }
                 }
-                if let joinRaw, !joinRaw.hasPrefix("error") { r.join = InspectorSnapshot.make(layer.joinLayer, raw: joinRaw, density: density) }
+                if let joinRaw, !joinRaw.hasPrefix("error") {
+                    if layer == .compose { r.detail = UINodeDetail.parse(joinRaw) }
+                    else if let other = layer.joinLayer { r.join = InspectorSnapshot.make(other, raw: joinRaw, density: density) }
+                }
                 let s = r.snapshot ?? base.0
                 let now = picked.flatMap { s.index[$0] != nil ? $0 : s.successor(of: $0, in: base.0) }
-                if let now, let i = s.index[now] { r.picked = now; r.properties = InspectorProperties(i, of: s, join: r.join ?? oldJoin) }
+                if let now, let i = s.index[now] {
+                    r.picked = now
+                    let detail = r.detail ?? oldDetail
+                    r.properties = InspectorProperties(i, of: s, join: r.join ?? oldJoin, detail: detail?.id == s.items[i].uiId ? detail : nil)
+                }
             }
             r.work = (CACurrentMediaTime() - started) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
                 guard gen == self.generation else { self.pump(); return }
-                if raw != nil {
+                if raw != nil, !r.unchanged {
                     self.lastCost = cost
-                    self.interval = min(max(cost / 1000 * Self.share, r.work / 1000 * Self.ownShare, Self.fastest), Self.slowest)
+                    self.interval = layer == .compose
+                        ? min(max(r.work / 1000 * Self.ownShare, Self.composeFastest), Self.slowest)
+                        : min(max(cost / 1000 * Self.share, r.work / 1000 * Self.ownShare, Self.fastest), Self.slowest)
                 }
                 self.apply(r)
                 self.pump()
@@ -223,6 +286,8 @@ final class InspectorFeed {
         if let s = r.snapshot { snapshot = s; readings += 1 }
         if let d = r.display { display = d }
         if let j = r.join { join = j }
+        if let d = r.detail { detail = d }
+        if r.unchanged { unchangedReadings += 1 }
         onUpdate?(r)
         longestApply = max(longestApply, (CACurrentMediaTime() - started) * 1000)
         MainThreadWatch.shared?.markInspector()

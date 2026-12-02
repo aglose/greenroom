@@ -3,8 +3,10 @@ import AppKit
 /// `Greenroom --inspector-perf-check DIR APK [TEXT]`: what the open inspector costs the app in the simulator and
 /// Greenroom's window. It opens the APK, measures a still screen with the inspector closed and open, then taps TEXT
 /// (default "Shader", the test app's tab that animates without end; "Scroll" for a View-based app that scrolls by
-/// itself) and measures the moving screen with the inspector closed, open on the Accessibility layer and open on the
-/// Views layer, then closed again.
+/// itself; an `apksim://` link is opened instead: `apksim://inspect?spin=1&tick=1`, the test app's screen of 1,048 nodes
+/// that draws and recomposes every frame) and measures the moving screen with the inspector closed, open on the
+/// Accessibility, Views and Compose layers, on Compose with names and recomposition counts on, then closed again. With
+/// an engine that has `ui` (apksim 0.77.0 and later) the still screen is measured on the Compose layer too.
 ///
 /// Each step prints the app's frame rate and frame times as the engine counts them (`frames`), the frames Greenroom
 /// showed, Greenroom's processor time, the longest its main thread was busy in one pass of its run loop, the longest
@@ -40,6 +42,8 @@ enum InspectorPerfCheck {
         var footprint = 0.0
         /// The inspector's: engine commands sent, readings applied, its longest apply on the main thread, its interval.
         var commands = 0, readings = 0, longestApply = 0.0, interval = 0.0, cost = 0.0
+        /// Compose layer questions the engine answered "unchanged".
+        var unchanged = 0
         var line: String {
             String(format: "app %.1f fps, p95 %.1f ms, p99 %.1f ms, %.0f%% on pace; Greenroom showed %.1f fps, CPU %.1f%% of a core, main thread's longest pass %.1f ms (%d over 8 ms; with the inspector's work %.1f ms), footprint %.0f MB; inspector %d commands, %d readings, longest apply %.1f ms, a reading cost %.1f ms, asked every %.2f s",
                    appFps, p95, p99, onPace, shownFps, cpu, longestPass, passesOver8, inspectorPass, footprint, commands, readings, longestApply, cost, interval)
@@ -81,7 +85,7 @@ enum InspectorPerfCheck {
         func measure(_ label: String, _ seconds: Double, then: @escaping (Step) -> Void) {
             sim.send("frames") { _ in
                 let c0 = PerfCheck.cpuSeconds(), t0 = Date(), shown0 = sim.framesShown
-                let readings0 = wb.inspectorPane.feedFigures.readings
+                let readings0 = wb.inspectorPane.feedFigures.readings, unchanged0 = wb.inspectorPane.unchangedReadings
                 wb.inspectorPane.resetFeedFigures()
                 watch.reset()
                 after(seconds) {
@@ -96,6 +100,7 @@ enum InspectorPerfCheck {
                         let f = wb.inspectorPane.feedFigures
                         (s.commands, s.longestApply, s.interval, s.cost) = (f.commands, f.longestApply, f.interval, f.cost)
                         s.readings = f.readings - readings0
+                        s.unchanged = wb.inspectorPane.unchangedReadings - unchanged0
                         print("[greenroom] inspector-perf: \(label): \(s.line)")
                         fflush(stdout)
                         then(s)
@@ -135,50 +140,78 @@ enum InspectorPerfCheck {
             NSApp.terminate(nil)
         }
 
+        /// The Compose layer on a still screen: the app draws nothing and is asked for no tree; what the inspector asks
+        /// (`ui tree since=`) the engine answers "unchanged" from its counter, on its own thread.
+        func holdStillCompose(_ open: Step) {
+            say(open.appFrames == 0 && open.readings == 0,
+                "still, Compose: the app drew \(open.appFrames) frames and gave \(open.readings) trees; the inspector's \(open.commands) questions were answered \"unchanged\" (\(open.unchanged)) without it")
+            say(open.inspectorPass <= mainPass, String(format: "still, Compose: Greenroom's main thread at most %.1f ms at a time where the inspector worked", open.inspectorPass))
+        }
+
+        // The steps, one after another: a pause, then what to do.
+        let compose = { wb.inspectorPane.composeOffered }
+        var results: [String: Step] = [:]
+        var steps: [(Double, (@escaping () -> Void) -> Void)] = []
+        func step(_ wait: Double, _ f: @escaping () -> Void) { steps.append((wait, { done in f(); done() })) }
+        func measured(_ wait: Double, _ label: String, _ seconds: Double, when: @escaping () -> Bool = { true }) {
+            steps.append((wait, { done in
+                guard when() else { return done() }
+                measure(label, seconds) { results[label] = $0; done() }
+            }))
+        }
+        measured(4, "still, inspector closed", 6)
+        step(0) { wb.setInspecting(true) }
+        measured(3, "still, inspector open", 10)
+        step(0) { if let o = results["still, inspector open"], let c = results["still, inspector closed"] { hold("still", o, against: c, moving: false) }
+                  if compose() { wb.inspectorPane.setLayer(.compose) } }
+        measured(3, "still, inspector open on Compose", 10, when: compose)
+        step(0) {
+            if let o = results["still, inspector open on Compose"] { holdStillCompose(o) }
+            wb.inspectorPane.setLayer(.accessibility)
+            wb.setInspecting(false)
+            // An apksim:// link opens a screen of the test app (`apksim://inspect?spin=1&tick=1`: 1,048 nodes, drawing
+            // and recomposing every frame); anything else is a text to tap.
+            sim.send(motion.hasPrefix("apksim://") ? "open \(motion)" : "tap-text \(motion)")
+        }
+        measured(3, "moving, inspector closed", 8)
+        step(0) { wb.setInspecting(true) }
+        measured(2, "moving, inspector open", 8)
+        step(0) { wb.inspectorPane.setLayer(.views) }
+        measured(2, "moving, inspector open on Views", 8)
+        step(0) { if compose() { wb.inspectorPane.setLayer(.compose) } }
+        measured(3, "moving, inspector open on Compose", 8, when: compose)
+        step(0) { if compose() { wb.inspectorPane.sendUI("ui recompositions on") } }
+        measured(3, "moving, Compose with names and counts on", 8, when: compose)
+        step(0) {
+            if compose() { wb.inspectorPane.sendUI("ui recompositions off"); wb.inspectorPane.sendUI("ui names off") }
+            wb.inspectorPane.setLayer(.accessibility)
+            wb.setInspecting(false)
+        }
+        measured(2, "moving, inspector closed again", 8)
+        step(0) {
+            guard let closed = results["moving, inspector closed"], let again = results["moving, inspector closed again"] else { return }
+            var low = closed
+            low.appFps = min(closed.appFps, again.appFps)
+            low.onPace = min(closed.onPace, again.onPace)
+            low.shownFps = min(closed.shownFps, again.shownFps)
+            low.cpu = max(closed.cpu, again.cpu)
+            for (label, key) in [("moving, Accessibility", "moving, inspector open"), ("moving, Views", "moving, inspector open on Views"),
+                                 ("moving, Compose", "moving, inspector open on Compose"), ("moving, Compose, names and counts", "moving, Compose with names and counts on")] {
+                if let open = results[key] { hold(label, open, against: low, moving: true) }
+            }
+            if !compose() { print("[greenroom] inspector-perf: the engine (\(Engine.shared.version)) has no ui commands: no Compose layer to measure") }
+        }
+        func run(_ k: Int) {
+            guard k < steps.count else { return finish() }
+            after(steps[k].0) { steps[k].1 { run(k + 1) } }
+        }
+
         var waited = 0.0
         Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { timer in
             waited += 0.1
             guard sim.framesShown > 0 || waited > 120 else { return }
             timer.invalidate()
-            after(4) {
-                measure("still, inspector closed", 6) { stillClosed in
-                    wb.setInspecting(true)
-                    after(3) {
-                        measure("still, inspector open", 10) { stillOpen in
-                            hold("still", stillOpen, against: stillClosed, moving: false)
-                            wb.setInspecting(false)
-                            sim.send("tap-text \(motion)")
-                            after(3) {
-                                measure("moving, inspector closed", 8) { closed in
-                                    wb.setInspecting(true)
-                                    after(2) {
-                                        measure("moving, inspector open", 8) { open in
-                                            wb.inspectorPane.setLayer(.views)
-                                            after(2) {
-                                                measure("moving, inspector open on Views", 8) { views in
-                                                    wb.setInspecting(false)
-                                                    after(2) {
-                                                        measure("moving, inspector closed again", 8) { again in
-                                                            var low = closed
-                                                            low.appFps = min(closed.appFps, again.appFps)
-                                                            low.onPace = min(closed.onPace, again.onPace)
-                                                            low.shownFps = min(closed.shownFps, again.shownFps)
-                                                            low.cpu = max(closed.cpu, again.cpu)
-                                                            hold("moving, Accessibility", open, against: low, moving: true)
-                                                            hold("moving, Views", views, against: low, moving: true)
-                                                            finish()
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            run(0)
         }
     }
 }

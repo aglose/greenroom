@@ -159,6 +159,9 @@ enum InspectorCheck {
         expect(c.counterpart(of: turned).map { c.items[$0].label } == "Half-seen, turned" && v.counterpart(of: c.items[lisbon]).map { v.items[$0].simpleClass } == "AndroidComposeView",
                "picking stays on the same thing across a switch of layer")
 
+        // MARK: the Compose layer (ui tree)
+        InspectorComposeCheck.run(expect)
+
         // MARK: what a reading costs here
         // A reading is parsed, made into rows and compared on the inspector's queue, as often as four times a second:
         // it must cost Greenroom little beside the app's walk of its tree. 469 nodes and 470 views, a list scrolled.

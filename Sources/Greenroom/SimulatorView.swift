@@ -95,6 +95,8 @@ final class SimulatorView: NSView {
     /// (InspectorMarks). Device pixels.
     var hovered: CGRect? { didSet { if hovered != oldValue { syncInspectorMarks() } } }
     var allBounds: [CGRect] = [] { didSet { if allBounds != oldValue { syncInspectorMarks() } } }
+    /// The inspector's nodes recomposing now (Compose layer, counts on).
+    var hotBounds: [CGRect] = [] { didSet { if hotBounds != oldValue { syncInspectorMarks() } } }
     private var inspectorMarks: InspectorMarks?
     /// While inspecting, the pointer picks nodes and touches are not sent to the app.
     var inspecting = false { didSet { updateTracking() } }
@@ -647,10 +649,10 @@ final class SimulatorView: NSView {
     }
 
     private func syncInspectorMarks() {
-        guard inspectorMarks != nil || hovered != nil || !allBounds.isEmpty else { return }
+        guard inspectorMarks != nil || hovered != nil || !allBounds.isEmpty || !hotBounds.isEmpty else { return }
         let marks = inspectorMarks ?? InspectorMarks(host: self)
         inspectorMarks = marks
-        marks.update(hover: hovered, all: allBounds, picture: pictureRect, device: simulator?.deviceSize ?? .zero)
+        marks.update(hover: hovered, all: allBounds, hot: hotBounds, picture: pictureRect, device: simulator?.deviceSize ?? .zero)
     }
 
     /// Draws what an agent points out where the picture is now. Called when the marks change (several times a
@@ -942,7 +944,7 @@ final class SimulatorView: NSView {
         let t = NSTrackingArea(rect: .zero, options: options, owner: self)
         addTrackingArea(t)
         tracking = t
-        if !inspecting { outlined = nil; hovered = nil; allBounds = [] }
+        if !inspecting { outlined = nil; hovered = nil; allBounds = []; hotBounds = [] }
     }
 
     /// The pointer came onto the view (true) or left it (false).

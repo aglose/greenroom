@@ -367,6 +367,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             guard let self, let sim = self.selected else { return }
             self.grid.view(for: sim)?.allBounds = rects
         }
+        inspector.onHot = { [weak self] rects in
+            guard let self, let sim = self.selected else { return }
+            self.grid.view(for: sim)?.hotBounds = rects
+        }
         inspector.onClose = { [weak self] in self?.setInspecting(false) }
         inspector.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
         window.contentViewController = split

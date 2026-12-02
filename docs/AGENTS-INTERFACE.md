@@ -345,8 +345,9 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
 | `accessibility` | the Diagnostics pane's audit: each finding with its bounds and the node it is on |
 | `background` | scheduled jobs, services and alarms; `run_job` runs a job now |
 | `clipboard` | the device's clipboard, or `text` to set it |
-| `inspect` | one node (`ref` or `text`): kind, text (never a password field's), hint, content description, resource id, bounds, where a tap lands, the box that takes it, and accessibility problems (no label, under 48 dp). From the engine's trees it adds `class:`, `state:` (every flag, focusable and visibility too), `in:` (the classes above it, a window's root first), `children:` and, when a View has the node's bounds and its id or class, `view:` with the view's visibility, alpha, translate, scale, rotation and z. A Compose node has no view of its own and says it is drawn by its Compose host |
-| `tree` | the UI as a tree, two spaces a level, where `screen` is a flat list. `kind`: `accessibility` (default), `views` or `windows` (below). `ref` or `text` answers one node's subtree and, on a line of its own, the path above it (`in: FrameLayout > ComposeView > View`); `up` starts that many levels higher (the row a text is in); `depth` shows that many levels below the start (`0`: the node alone) and counts what it cut on the line (`(+5 below)`). `all` adds the windows under the one on top; `bounds` adds each node's `[l,t,r,b]`. At most 200 lines: past them the answer says how many more nodes there are and how to narrow it. It asks the engine when called and keeps nothing |
+| `inspect` | one node (`ref` or `text`): kind, text (never a password field's), hint, content description, resource id, bounds, where a tap lands, the box that takes it, and accessibility problems (no label, under 48 dp). From the engine's trees it adds `class:`, `state:` (every flag, focusable and visibility too), `in:` (the classes above it, a window's root first), `children:` and, when a View has the node's bounds and its id or class, `view:` with the view's visibility, alpha, translate, scale, rotation and z. A Compose node has no view of its own and says it is drawn by its Compose host. With apksim 0.77.0 and later it also says what `ui node` has of it (below): `ui:` with its id, its composable and call site, `modifiers:` with their values, `parameters`, `semantics:` and `calls:` with their counts; for a view its layout XML, `layout params:`, `padding:`, `text:` attributes and drawables. `id` (`c220`, `v17` from `tree kind compose`) answers those lines alone |
+| `tree` | the UI as a tree, two spaces a level, where `screen` is a flat list. `kind`: `accessibility` (default), `views`, `windows` or `compose` (below; `id` for one node's subtree there). `ref` or `text` answers one node's subtree and, on a line of its own, the path above it (`in: FrameLayout > ComposeView > View`); `up` starts that many levels higher (the row a text is in); `depth` shows that many levels below the start (`0`: the node alone) and counts what it cut on the line (`(+5 below)`). `all` adds the windows under the one on top; `bounds` adds each node's `[l,t,r,b]`. At most 200 lines: past them the answer says how many more nodes there are and how to narrow it. It asks the engine when called and keeps nothing |
+| `recompositions` | where a Compose app recomposes (apksim 0.77.0 and later): `action` `counts` (default: the composables that ran most, with call sites and node ids), `on`, `off`, `reset`, `names_on`, `names_off`, `recreate`. Below, under Recompositions |
 | `set` | also takes the Device pane's controls: `statusbar`, `navbar`, `keyboard`, `layoutbounds`, `clock` (ISO 8601 or `real`), `thermal`, `bluetooth`, `fold`, `tilt`, `shake`, `light`, `proximity`, `camera`, `biometrics`, `audio` (`mute` or `unmute`, at once; one started with `--audio off` refuses it), `lowmemory`, `push` (a notification's text), `notification` (opens the last) |
 | `devtools` | the developer hooks: `status`, `adb_on` (answers `adb connect localhost:PORT`), `adb_off`, `debugger_on` (a JDWP port for Remote JVM Debug), `debugger_off`, `har_record`, `har_save`, `har_stop`, `har_list`, `har_replay` (`name` from `har_list`). Each but the reading ones restarts the app with the same options and data, and the answer starts with the restarted simulator's id. HARs are kept in the engine's `hars` folder; an agent replays only those, never a file it names |
 | `recorder` | the flight recorder: `status`, `on`, `off`, `save` (answers the recording's name), `list` |
@@ -377,7 +378,28 @@ answer (`nodes tree`, `viewtree`, `windows`) in compact lines:
 - **`windows`**: the windows alone: `window 1 PopupLayout 360x320 at 454,160 MainActivity{resumed}`. A menu or dialog is a
   window of its own, and the accessibility tree without `all` answers only the one on top.
 
+- **`compose`** (apksim 0.77.0 and later, `ui tree`): windows, views and, inside each Compose host, its layout nodes
+  as one tree, each with the engine's id, which stays with the node while it lives. A layout node's line:
+  `c220 BasicText Home.kt:79 "Count 2" tag=count click {testTag clickable background padding} ×12/0`: the composable
+  and its call site (with names on), its text, test tag and role, what it can do, `not-placed`/`detached`, the modifiers
+  a person writes (Compose's own plumbing left out), and with counting on its compositions/skips. A view's:
+  `v17 TextView #title "Hello" layout=header click`, `layout=` the XML it was inflated from, `[compose host]` and
+  `[in compose]` (an `AndroidView`'s view). `id` answers one node's subtree with the path above it; `text` finds a
+  node by its text, composable, call site, test tag, id or class. A minified app's hosts say `[compose host:
+  accessibility]` (their nodes are what Compose publishes to accessibility) and the answer says what could not be had
+  and why, in the engine's words. Names and counts are off until `recompositions` turns them on.
+
 `tree` reads only: it is answered while agents are paused, and it makes no change on the device.
+
+### Recompositions
+
+`recompositions` (apksim 0.77.0 and later) is where a Compose app recomposes. `action`: `counts` (default) answers
+the composables that ran since counting began or was reset, the most compositions first, each with its call site,
+compositions, skips and the ids of its nodes (`tree kind compose` with that `id`, or `inspect` with it); `on` counts
+from now and names every composable with its call site; `off`; `reset` zeroes the counts; `names_on` and `names_off`
+the names alone; `recreate` composes the screen again (the activity is recreated, as on a rotation), so that what was
+composed before names or counts were on has them. A minified app has neither, and the answer says why. Counting
+costs the app one call through Compose's observer for each composable that runs (about 0.2 µs).
 
 ### Greenroom itself
 

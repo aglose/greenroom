@@ -25,6 +25,12 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     private let outline = InspectorOutlineView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let properties = InspectorPropertiesView()
+    // The Compose layer's switches, and what its tree could not give, in its own words.
+    private var namesButton: GlassButton!, countsButton: GlassButton!, resetButton: GlassButton!, recreateButton: GlassButton!
+    private let composeRow = NSStackView()
+    private let banner = NSTextField(wrappingLabelWithString: "")
+    /// Whether each simulator's engine answers `ui` (apksim 0.77.0 and later), asked once when it is first followed.
+    private var uiSupport: [ObjectIdentifier: Bool] = [:]
 
     private var feed: InspectorFeed?
     private var top: [Node] = []
@@ -50,6 +56,8 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     var onHover: ((CGRect?) -> Void)?
     /// Every node's box with "show all bounds" on, none with it off.
     var onAllBounds: (([CGRect]) -> Void)?
+    /// The boxes of the nodes recomposing now (their count went up in the last reading), on the Compose layer.
+    var onHot: (([CGRect]) -> Void)?
     var onClose: (() -> Void)?
     /// Reports a short status message to the window (text, isProblem).
     var onSay: ((String, Bool) -> Void)?
@@ -94,6 +102,26 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
         let layerRow = NSStackView(views: [layers, layerSpacer, boundsButton])
         layerRow.alignment = .centerY
         layerRow.spacing = 6
+
+        // The Compose layer's switches: names and call sites, recomposition counts, and a reset of the counts. Names
+        // reach what composes after they are turned on: Recreate composes the screen again (as a rotation would).
+        func small(_ symbol: String, _ title: String, _ tip: String, _ action: Selector) -> GlassButton {
+            let b = GlassButton(symbol: symbol, title: title, label: tip, style: .well, target: self, action: action)
+            b.font = .systemFont(ofSize: 11.5, weight: .medium)
+            b.heightAnchor.constraint(equalToConstant: 24).isActive = true
+            return b
+        }
+        namesButton = small("textformat", "Names", "Name each layout node by its composable and call site (ui names)", #selector(namesPressed))
+        countsButton = small("arrow.triangle.2.circlepath", "Counts", "Count each composable's recompositions and skips (ui recompositions)", #selector(countsPressed))
+        resetButton = small("arrow.counterclockwise", "Reset", "Zero the recomposition counts", #selector(resetPressed))
+        recreateButton = small("arrow.clockwise.circle", "Recreate", "Compose the screen again, so that what was composed before names were on is named too", #selector(recreatePressed))
+        composeRow.setViews([namesButton, countsButton, resetButton, recreateButton, NSView()], in: .leading)
+        composeRow.orientation = .horizontal
+        composeRow.alignment = .centerY
+        composeRow.spacing = 6
+        banner.font = .systemFont(ofSize: 11)
+        banner.textColor = Design.warning
+        banner.maximumNumberOfLines = 6
 
         search.placeholderString = "Search text, class or id"
         search.controlSize = .small
@@ -145,7 +173,13 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
 
         properties.onCopy = { [weak self] in self?.copyCommand() }
 
-        for v in [header, layerRow, search, filterRow, scroll, emptyLabel, properties] as [NSView] {
+        // A stack, so the Compose layer's row and the banner take no room when they are hidden.
+        let controls = NSStackView(views: [search, filterRow, composeRow, banner])
+        controls.orientation = .vertical
+        controls.alignment = .leading
+        controls.spacing = 8
+        for v in [search, filterRow, composeRow, banner] as [NSView] { v.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true }
+        for v in [header, layerRow, controls, scroll, emptyLabel, properties] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -164,14 +198,11 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
             layerRow.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             layerRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             layerRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-            search.topAnchor.constraint(equalTo: layerRow.bottomAnchor, constant: 8),
-            search.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-            filterRow.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
-            filterRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            filterRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            controls.topAnchor.constraint(equalTo: layerRow.bottomAnchor, constant: 8),
+            controls.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            controls.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
 
-            scroll.topAnchor.constraint(equalTo: filterRow.bottomAnchor, constant: 8),
+            scroll.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 8),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 6),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -6),
             scroll.bottomAnchor.constraint(equalTo: properties.topAnchor, constant: -8),
@@ -188,6 +219,7 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
         ])
         view = root
         refreshChrome()
+        refreshLayers()
         showPicked()
     }
 
@@ -227,11 +259,36 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
             let f = feed ?? makeFeed()
             f.density = Self.density(of: sim)
             f.follow(sim)
+            probeUI(sim)
         } else {
             feed?.follow(nil)
             onAllBounds?([])
         }
         if changed, isViewLoaded { refreshChrome(); showPicked() }
+    }
+
+    /// Asks the engine once whether it has the `ui` commands; the Compose layer is offered only where it does. An
+    /// older engine answers `unknown command`.
+    private func probeUI(_ sim: Simulator) {
+        let id = ObjectIdentifier(sim)
+        guard uiSupport[id] == nil else { return refreshLayers() }
+        uiSupport[id] = false
+        sim.send("ui rev") { [weak self, weak sim] answer in
+            guard let self, let sim else { return }
+            self.uiSupport[ObjectIdentifier(sim)] = answer.hasPrefix("{")
+            self.refreshLayers()
+        }
+    }
+
+    private var composeAvailable: Bool { simulator.map { uiSupport[ObjectIdentifier($0)] == true } ?? false }
+
+    private func refreshLayers() {
+        guard isViewLoaded else { return }
+        let on = composeAvailable
+        layers.setEnabled(on, forSegment: InspectorLayer.compose.rawValue)
+        layers.setToolTip(on ? InspectorLayer.compose.tip : "This simulator's engine (\(Engine.shared.version)) has no `ui` commands: the Compose layer needs apksim 0.77.0 or later",
+                          forSegment: InspectorLayer.compose.rawValue)
+        if !on, layer == .compose { setLayer(.accessibility) }
     }
 
     private func makeFeed() -> InspectorFeed {
@@ -253,6 +310,8 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
 
     private func apply(_ r: InspectorFeed.Result) {
         guard isViewLoaded, let feed else { return }
+        // The engine said nothing changed (`ui tree since=`): nothing to do.
+        if r.unchanged, r.detail == nil, r.snapshot == nil, !r.delta.reset { return }
         let s = feed.snapshot, d = feed.display
         applying = true
         if r.delta.reset || r.refiltered {
@@ -275,8 +334,8 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
         if let key = pickedKey {
             if let it = s[key] {
                 pickedLast = it
-                if r.picked == key, let p = r.properties { properties.show(p) } else if r.snapshot != nil || r.join != nil, let i = s.index[key] {
-                    properties.show(InspectorProperties(i, of: s, join: feed.join))
+                if r.picked == key, let p = r.properties { properties.show(p) } else if r.snapshot != nil || r.join != nil || r.detail != nil, let i = s.index[key] {
+                    properties.show(InspectorProperties(i, of: s, join: feed.join, detail: detail(for: s.items[i])))
                 }
                 onPick?(it.onScreen ? it.rect : nil)
                 if outline.selectedRow < 0 || (outline.item(atRow: outline.selectedRow) as? Node)?.key != key, let n = rows[key] {
@@ -290,7 +349,14 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
         }
         if let k = hoveredKey { onHover?(s[k].map(\.rect)) }
         if showsAllBounds { onAllBounds?(s.allBounds) }
+        if r.snapshot != nil || r.delta.reset { onHot?(layer == .compose ? s.items.filter { $0.hot && $0.onScreen }.map(\.rect) : []) }
         refreshChrome()
+    }
+
+    /// The `ui node` the feed has of a row, when it is that row's.
+    private func detail(for it: InspectorItem) -> UINodeDetail? {
+        guard let d = feed?.detail, !it.uiId.isEmpty, d.id == it.uiId else { return nil }
+        return d
     }
 
     private func reloadAll(_ s: InspectorSnapshot, _ d: InspectorDisplay, openAll: Bool) {
@@ -366,8 +432,20 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     // MARK: Picking and pointing
 
     /// Picks the deepest node at a device position (a click on the picture) and shows its row, opening the way to it.
+    /// On the Compose layer the engine says which (`ui at`): it knows what is drawn in front, and passes over an empty
+    /// container laid over the content.
     func pick(atDeviceX x: Int, y: Int) {
-        guard let s = feed?.snapshot, let i = s.deepest(atX: x, y: y) else { return }
+        guard let feed else { return }
+        let s = feed.snapshot
+        if layer == .compose {
+            feed.ask("ui at \(x) \(y)") { [weak self] answer in
+                guard let self, self.layer == .compose, let f = self.feed else { return }
+                if let id = UIHit.parse(answer)?.id, let i = f.snapshot.uiIndex[id] { self.pick(f.snapshot.items[i].key, reveal: true) }
+                else if let i = f.snapshot.deepest(atX: x, y: y) { self.pick(f.snapshot.items[i].key, reveal: true) }
+            }
+            return
+        }
+        guard let i = s.deepest(atX: x, y: y) else { return }
         pick(s.items[i].key, reveal: true)
     }
 
@@ -423,7 +501,7 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
             return
         }
         let note = rows[key] == nil ? "Not shown: the filter leaves it out" : ""
-        properties.show(InspectorProperties(i, of: feed.snapshot, join: feed.join), note: note)
+        properties.show(InspectorProperties(i, of: feed.snapshot, join: feed.join, detail: detail(for: feed.snapshot.items[i])), note: note)
     }
 
     // MARK: Chrome
@@ -435,10 +513,36 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
         let windows = s.roots.count
         // Called with every reading: setting a button's title or a label's text lays the pane out again, so only
         // what changed is set (the same text set again cost a whole layout of the pane, 6 to 14 ms in a debug build).
+        let ui = s.ui
+        let compose = layer == .compose
+        let named = compose && ui.nodes.contains { !$0.name.isEmpty }
+        var notes = compose ? ui.unavailable : []
+        if compose {
+            if ui.names == "unavailable", !ui.namesNote.isEmpty { notes.append("Names: " + ui.namesNote) }
+            if ui.recompositions == "unavailable", !ui.recompositionsNote.isEmpty { notes.append("Counts: " + ui.recompositionsNote) }
+            for (id, h) in ui.hosts.sorted(by: { $0.key < $1.key }) where h.source != "layout" {
+                notes.append("\(id): " + (h.note.isEmpty ? "its Compose nodes are read through accessibility" : h.note) + (h.stale ? " (from an earlier frame)" : ""))
+            }
+            if ui.namesPending { notes.append("Reading composables' names…") }
+            else if ui.names == "on", !named, !s.isEmpty { notes.append("Names reach what composes from now on: Recreate composes this screen again.") }
+        }
+        let composeKey = compose ? [ui.names, ui.recompositions, named ? "named" : "", notes.joined(separator: "\n")].joined(separator: "|") : ""
         let state = ChromeState(sim: simulator.map(ObjectIdentifier.init), nodes: nodes, windows: windows, matches: d.matchCount, filter: filter,
-                                problems: s.problemCount, bounds: showsAllBounds, empty: top.isEmpty, reading: feed?.isReading ?? true, hasTree: !s.isEmpty)
+                                problems: s.problemCount, bounds: showsAllBounds, empty: top.isEmpty, reading: feed?.isReading ?? true, hasTree: !s.isEmpty,
+                                compose: composeKey, layer: layer)
         guard state != chromeShown else { return }
         chromeShown = state
+        composeRow.isHidden = !compose
+        banner.isHidden = notes.isEmpty
+        banner.stringValue = notes.joined(separator: "\n")
+        if compose {
+            namesButton.isOn = ui.names == "on"
+            namesButton.isEnabled = ui.names != "unavailable"
+            countsButton.isOn = ui.recompositions == "on"
+            countsButton.isEnabled = ui.recompositions != "unavailable"
+            resetButton.isEnabled = ui.recompositions == "on"
+            recreateButton.isHidden = !(ui.names == "on" && !named && !s.isEmpty)
+        }
         if simulator == nil || s.isEmpty {
             countBadge.stringValue = "0"
         } else {
@@ -474,6 +578,8 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
         var filter: InspectorFilter
         var problems: Int
         var bounds, empty, reading, hasTree: Bool
+        var compose: String
+        var layer: InspectorLayer
     }
     private var chromeShown: ChromeState?
 
@@ -489,6 +595,10 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     /// Shows another layer of the same screen; what was picked stays picked when the other layer has it too.
     func setLayer(_ l: InspectorLayer) {
         guard l != layer else { return }
+        if l == .compose, !composeAvailable {
+            if isViewLoaded { layers.selectedSegment = layer.rawValue }
+            return
+        }
         carried = pickedKey.flatMap { feed?.snapshot[$0] } ?? pickedLast
         layer = l
         if isViewLoaded { layers.selectedSegment = l.rawValue }
@@ -498,8 +608,30 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
         feed?.picked = nil
         onPick?(nil)
         onHover?(nil)
+        onHot?([])
+        // Compose's trees run deep (a dozen levels inside one host is common): less indent a level.
+        outline.indentationPerLevel = l == .compose ? 8 : 11
         feed?.setLayer(l)
         showPicked()
+    }
+
+    @objc private func namesPressed() {
+        guard let f = feed else { return }
+        f.send(f.snapshot.ui.names == "on" ? "ui names off" : "ui names on")
+    }
+
+    @objc private func countsPressed() {
+        guard let f = feed else { return }
+        let on = f.snapshot.ui.recompositions == "on"
+        f.send(on ? "ui recompositions off" : "ui recompositions on")
+        onSay?(on ? "Recomposition counts off" : "Counting recompositions: the counts column shows compositions · skips", false)
+    }
+
+    @objc private func resetPressed() { feed?.send("ui recompositions reset") }
+
+    @objc private func recreatePressed() {
+        feed?.send("recreate")
+        onSay?("Composing the screen again: names reach all of it", false)
     }
 
     @objc private func toggleBounds() {
@@ -575,12 +707,18 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     var shownRows: Int { isViewLoaded ? outline.numberOfRows : 0 }
     var nodeCount: Int { feed?.snapshot.items.filter { $0.kind == .node }.count ?? 0 }
     var windowCount: Int { feed?.snapshot.roots.count ?? 0 }
-    var pickedProperties: InspectorProperties? { pickedKey.flatMap { k in feed.flatMap { f in f.snapshot.index[k].map { InspectorProperties($0, of: f.snapshot, join: f.join) } } } }
+    var pickedProperties: InspectorProperties? { pickedKey.flatMap { k in feed.flatMap { f in f.snapshot.index[k].map { InspectorProperties($0, of: f.snapshot, join: f.join, detail: detail(for: f.snapshot.items[$0])) } } } }
+    var composeOffered: Bool { composeAvailable }
+    var uiTree: UITree { feed?.snapshot.ui ?? UITree() }
+    var hotRows: Int { feed?.snapshot.items.filter(\.hot).count ?? 0 }
+    /// Sends a `ui` command as the pane's buttons do (for the checks).
+    func sendUI(_ command: String) { feed?.send(command) }
     var feedFigures: (commands: Int, readings: Int, longestApply: Double, interval: Double, cost: Double) {
         guard let f = feed else { return (0, 0, 0, 0, 0) }
         return (f.commands, f.readings, f.longestApply, f.interval, f.lastCost)
     }
     func resetFeedFigures() { feed?.resetFigures() }
+    var unchangedReadings: Int { feed?.unchangedReadings ?? 0 }
     var currentLayer: InspectorLayer { layer }
     func setFilterForCheck(_ f: InspectorFilter) {
         filter = f
