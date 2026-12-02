@@ -155,14 +155,15 @@ final class HighlightOverlay {
             var badge: String?
             if model.isPath {
                 if text.isEmpty { text = mark.gesture.map { $0.words.prefix(1).uppercased() + $0.words.dropFirst() } ?? "Look here" }
-                way = mark.gesture != nil ? .skip : (model.isLast ? .done : .next)
+                // A button the agent named goes on as Next does, beside the step's gesture if it has one (#191).
+                way = mark.gesture != nil && mark.button == nil ? .skip : (model.isLast ? .done : .next)
                 badge = "\(model.index + 1)/\(model.steps.count)"
             } else if i == 0, model.until == nil, marks.allSatisfy({ $0.note.isEmpty }) {
                 // One that stays needs a way to be closed.
                 text = "Pointed out by the agent"
             }
             if !text.isEmpty {
-                let note = HighlightNote(text: text, badge: badge, way: way, closes: i == 0)
+                let note = HighlightNote(text: text, badge: badge, way: way, title: model.isPath ? mark.button : nil, closes: i == 0)
                 note.onGo = { [weak model] in model?.next() }
                 note.onClose = { [weak model] in model?.dismiss() }
                 note.alphaValue = 0
@@ -572,7 +573,8 @@ final class HighlightNote: NSView {
     private var fitted: (widest: CGFloat, size: CGSize)?
     private var laid: (body: CGRect, tailUp: Bool?, tailX: CGFloat)?
 
-    init(text: String, badge step: String?, way: Way?, closes: Bool) {
+    /// `title`: the button's words, when the agent named them; else Next, Done or Skip by `way`.
+    init(text: String, badge step: String?, way: Way?, title named: String? = nil, closes: Bool) {
         label = NSTextField(wrappingLabelWithString: text)
         super.init(frame: .zero)
         wantsLayer = true
@@ -603,7 +605,7 @@ final class HighlightNote: NSView {
             addSubview(badge)
         }
         if let way {
-            let title = way == .skip ? "Skip" : way == .done ? "Done" : "Next"
+            let title = named ?? (way == .skip ? "Skip" : way == .done ? "Done" : "Next")
             let b = NSButton(title: title, target: self, action: #selector(goPressed))
             b.isBordered = false
             b.wantsLayer = true

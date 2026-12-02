@@ -4,7 +4,7 @@ import AppKit
 /// out the steps for them to repeat what it verified. Nothing is sent to the app: the marks are drawn over its
 /// picture (Highlights, HighlightOverlay).
 extension AgentTools {
-    static let highlightMarks = 6, highlightSteps = 12, highlightNote = 140
+    static let highlightMarks = 6, highlightSteps = 12, highlightNote = 140, highlightButton = 24
 
     private static let highlightMark: [String: Any] = [
         "ref": ["type": "string", "description": "a node on screen now (e3)"],
@@ -16,20 +16,31 @@ extension AgentTools {
                     "description": "what to do there, shown by a fingertip; a swipe is the finger's way, as swipe's direction (swipe_up shows later content)"],
     ]
 
+    /// A step of a path is a mark that can also name its note's button.
+    private static let highlightStep: [String: Any] = highlightMark.merging([
+        "button": ["type": "string", "description": "the words of a button on the step's note that goes on to the next step (\"Next\"), with or without a gesture; "
+                   + "on the last step it ends the path. At most \(highlightButton) characters. Without it, a step with no gesture has Next (Done on the last) and one with a gesture Skip"],
+    ]) { a, _ in a }
+
     static let highlightTool: (name: String, description: String, schema: [String: Any]) = (
         "highlight", "Point something out on the simulator's screen to the person at the Mac, without touching the app: a glowing outline round "
             + "a node (ref or text) or an area (x, y, w, h), a note beside it, and a gesture shown on it. marks: up to \(highlightMarks) on this screen at once. "
             + "steps: a path of up to \(highlightSteps) for the person to repeat what you verified, one step shown at a time: a step is done when they make its "
-            + "gesture (or press its note's button), and names its node by text, as later screens are not there yet. A mark follows its node while the "
+            + "gesture (or press its note's button), and names its node by text, as later screens are not there yet. You are told on your next answer "
+            + "each time the person goes on a step; to drive the app between steps yourself (the person only presses Next), call highlight with wait: it "
+            + "answers when the person goes on or ends the path, then bring the app to the next step's screen. A mark follows its node while the "
             + "screen scrolls. It shows for seconds (default 8); with hold, and always for steps, until you clear it or the person closes it. "
             + "clear takes it away. Without arguments it answers what shows and how far the person is.",
         schema(highlightMark.merging([
             "marks": ["type": "array", "minItems": 1, "maxItems": highlightMarks, "items": ["type": "object", "properties": highlightMark, "additionalProperties": false]],
-            "steps": ["type": "array", "minItems": 1, "maxItems": highlightSteps, "items": ["type": "object", "properties": highlightMark, "additionalProperties": false]],
+            "steps": ["type": "array", "minItems": 1, "maxItems": highlightSteps, "items": ["type": "object", "properties": highlightStep, "additionalProperties": false]],
             "seconds": ["type": "integer", "description": "how long it shows, 1-600 (default 8; steps stay until walked unless this is given)"],
             "hold": ["type": "boolean", "description": "stay until cleared or closed"],
             "dim": ["type": "boolean", "description": "dim the rest of the screen (default true)"],
             "clear": bool,
+            "wait": ["type": "boolean", "description": "with no marks or steps: wait until the person goes on from the step shown or the path ends "
+                     + "(at once if they did since your last highlight call), then answer how far they are"],
+            "timeout_s": ["type": "integer", "description": "with wait: how long this call waits, 1-200 s (default 120); the steps stay"],
         ]) { a, _ in a }))
 
     /// Whether this call only asks what is highlighted.
@@ -48,7 +59,8 @@ extension AgentTools {
             return "\(sid) " + (was ? "the highlight is cleared" : "nothing was highlighted")
         }
         if AgentTools.highlightReads(args) {
-            return "\(sid) " + DispatchQueue.main.sync { s.highlights?.status ?? "nothing is highlighted" }
+            if args["wait"] as? Bool == true { return "\(sid) " + waitForStep(s, args, connection) }
+            return "\(sid) " + DispatchQueue.main.sync { heard(s, connection) }
         }
         let single = ["ref", "text", "x", "y", "note", "gesture"].contains { args[$0] != nil && !(args[$0] is NSNull) }
         let many = args["marks"] as? [[String: Any]], path = args["steps"] as? [[String: Any]]
@@ -73,21 +85,34 @@ extension AgentTools {
         var seconds: TimeInterval? = (args["seconds"] as? Int).map { TimeInterval(min(max($0, 1), 600)) }
         if args["hold"] as? Bool == true { seconds = nil } else if seconds == nil, path == nil { seconds = 8 }
 
-        // The session's agent hears of a path walked to its end, or closed, on its next answer.
-        let worktree = connection.session?.worktree.path ?? sessionOf(s)?.worktree.path
+        // The session's agent hears of a path walked to its end, or closed, and of each step the person goes on
+        // from, on its next answer (#191).
+        let worktree = highlightWorktree(s, connection)
         let isPath = path != nil
         let onStage: Bool = DispatchQueue.main.sync {
             let h = s.highlights ?? Highlights(s)
             s.highlights = h
             h.onEnd = { [weak self] end, step, of in
-                guard isPath, let worktree else { return }
+                guard isPath, let self, let worktree else { return }
+                // The end says more than the last step's notice, which goes.
+                if end == .finished || end == .dismissed { self.dropNotices(worktree) { Self.isStepNotice($0, sid: sid) } }
                 switch end {
-                case .finished: self?.addNotice(worktree, "The person walked the \(of) step\(of == 1 ? "" : "s") you highlighted on \(sid) to the end.")
-                case .dismissed: self?.addNotice(worktree, "The person closed the steps you highlighted on \(sid) at step \(step) of \(of).")
+                case .finished: self.addNotice(worktree, "The person walked the \(of) step\(of == 1 ? "" : "s") you highlighted on \(sid) to the end.")
+                case .dismissed: self.addNotice(worktree, "The person closed the steps you highlighted on \(sid) at step \(step) of \(of).")
                 default: break
                 }
             }
+            h.onStep = nil
             h.show(steps, path: isPath, seconds: seconds, dims: args["dim"] as? Bool ?? true, nodes: fresh)
+            h.heard = h.moves
+            // Set after showing: a first step already behind on the screen as it is now is no news of the person.
+            // One notice of the steps at a time, the latest: a long path must not push the session's other notices
+            // out of the few that are kept.
+            h.onStep = { [weak self] step, of, on in
+                guard isPath, let self, let worktree, step >= 2, step - 2 < steps.count else { return }
+                self.dropNotices(worktree) { Self.isStepNotice($0, sid: sid) }
+                self.addNotice(worktree, Self.stepNotice(steps[step - 2][0], step: step, of: of, on: on, sid: sid))
+            }
             return self.workbench?.isOnStage(s) ?? false
         }
 
@@ -108,12 +133,63 @@ extension AgentTools {
                 let there = m.isNode ? (Highlights.place(m, in: fresh) != nil ? " (on screen)" : " (not on screen yet)") : ""
                 lines.append("\(i + 1) \(said(m))\(there)")
             }
-            lines.append("highlight without arguments answers how far they are")
+            lines.append("highlight without arguments answers how far they are; with wait, it answers when they go on")
         } else {
             lines = ["\(sid) highlighted \(steps[0].map(said).joined(separator: ", ")) \(life)"]
         }
         if !onStage { lines.append("\(sid) is not on the stage now, so the person does not see it until it is") }
         return lines.joined(separator: "\n")
+    }
+
+    /// What the agent is told when the person went on from a step: `step` is the one shown now, `done` the one before.
+    static func stepNotice(_ done: Highlight, step: Int, of: Int, on: Highlights.On, sid: String) -> String {
+        let was = "step \(step - 1) of \(of) you highlighted on \(sid)"
+        switch on {
+        case .button:
+            let words = done.button ?? (done.gesture == nil ? "Next" : "Skip")
+            return "The person pressed \(ScreenNode.quote(words)) on \(was): step \(step) shows now."
+        case .gesture: return "The person did \(was): step \(step) shows now."
+        case .there: return "The screen moved on past \(was): step \(step) shows now."
+        }
+    }
+
+    /// Whether a notice tells of a step of a path on this simulator (not of its end).
+    static func isStepNotice(_ text: String, sid: String) -> Bool {
+        ["The person pressed ", "The person did step ", "The screen moved on past "].contains { text.hasPrefix($0) } && text.contains(" you highlighted on \(sid):")
+    }
+
+    /// The worktree whose agent hears of a highlight: the caller's session, else the simulator's.
+    private func highlightWorktree(_ s: Simulator, _ connection: Connection) -> String? {
+        connection.session?.worktree.path ?? sessionOf(s)?.worktree.path
+    }
+
+    /// What shows, marked as heard (main thread): the notices of the same steps are not told again.
+    private func heard(_ s: Simulator, _ connection: Connection) -> String {
+        guard let h = s.highlights else { return "nothing is highlighted" }
+        h.heard = h.moves
+        let sid = id(s)
+        if let worktree = highlightWorktree(s, connection) {
+            dropNotices(worktree) { Self.isStepNotice($0, sid: sid) || ($0.hasPrefix("The person ") && $0.contains(" you highlighted on \(sid) ")) }
+        }
+        return h.status
+    }
+
+    /// `highlight` with `wait`: blocks this call (never the main thread) until the step shown changes or the path
+    /// ends, so an agent that drives the app between steps need not ask over and over (#191).
+    private func waitForStep(_ s: Simulator, _ args: [String: Any], _ connection: Connection) -> String {
+        let timeout = TimeInterval(min(200, max(1, args["timeout_s"] as? Int ?? 120)))
+        let done = DispatchSemaphore(value: 0)
+        let waiter: (Highlights, Int)? = DispatchQueue.main.sync {
+            guard let h = s.highlights, h.stepsOn, h.heard == h.moves else { return nil }
+            return (h, h.whenMoved { done.signal() })
+        }
+        var late = false
+        if let (h, token) = waiter, done.wait(timeout: .now() + timeout) == .timedOut {
+            late = true
+            DispatchQueue.main.sync { h.forget(token) }
+        }
+        let status = DispatchQueue.main.sync { heard(s, connection) }
+        return late ? status + "; the person did not go on in \(Int(timeout)) s (call again with wait to go on waiting)" : status
     }
 
     /// One mark as the agent wrote it. `here`: it must be on the screen now (a step of a path need not be yet).
@@ -157,6 +233,15 @@ extension AgentTools {
             if gesture == .tap || gesture == .longPress { throw Failure(message: "\(what): a \(gesture!.words) needs a place: ref, text, or x and y") }
             if gesture == nil, note.isEmpty { throw Failure(message: "\(what) points at nothing: give ref, text, x and y, a swipe gesture or a note") }
         }
-        return Highlight(target: target, note: note, gesture: gesture)
+        var button: String?
+        if let b = m["button"] as? String {
+            guard !here else { throw Failure(message: "\(what): button is for a step of steps") }
+            let words = b.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+            guard !words.isEmpty, words.count <= AgentTools.highlightButton else {
+                throw Failure(message: "\(what): button is a few words, 1 to \(AgentTools.highlightButton) characters")
+            }
+            button = words
+        }
+        return Highlight(target: target, note: note, gesture: gesture, button: button)
     }
 }

@@ -75,7 +75,7 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `device-shape` | plain | which body a screen is drawn in | CI | 1 s |
 | `tree` | plain | the engine's accessibility tree, view hierarchy and windows parsed from made-up answers, and the lines the `tree` tool makes of them | CI | 1 s |
 | `inspector` | plain (`GREENROOM_UI_SAMPLE` optional: a saved `ui tree` to time) | the inspector's rows from made-up answers: keys that stay with a node as a list scrolls and windows come and go, the difference that turns the outline into the next reading, filters, picking at a point, the two trees joined; the Compose layer's `ui tree`, `ui node` and `ui at` (keys from the engine's ids, a host's calls kept across `since`, counts tied to their composable, a row recomposing lit, a minified app's notes, the agents' lines), and what a reading costs | CI | 1 s |
-| `highlight` | plain (or `DIR`, for pictures) | what an agent points out: a mark follows its node, a path goes on with the person, where the outline and note go | CI | 1 s |
+| `highlight` | plain (or `DIR`, for pictures) | what an agent points out: a mark follows its node, a path goes on with the person and tells the agent each step, a step's own button, where the outline and note go | CI | 1 s |
 | `git` | plain | git's turns beside a scan, a timeout with the pool full | CI | 12 s |
 | `claude-scale` | plain | joining thousands of Claude Code sessions costs in step | CI | 1 s |
 | `connect` | dir | Connect, against stand-in `claude`, `codex` and Cursor | CI | 13 s |

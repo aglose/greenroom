@@ -42,6 +42,9 @@ struct Highlight: Equatable {
     var target: Target
     var note = ""
     var gesture: Gesture?
+    /// On a path, the words of the note's button the agent asked for (`"Next"`): the step then has the button
+    /// whether or not it has a gesture, and either goes on (#191). Nil: the button its gesture implies.
+    var button: String?
     /// Where it is on the screen now; nil while its node is not there (scrolled away, another screen).
     var frame: CGRect?
     /// The box a touch on it lands in (the row a label was folded into): where the person's tap counts as done.
@@ -98,6 +101,20 @@ final class Highlights {
     private(set) var last: (end: End, step: Int, of: Int, path: Bool)?
     /// Told how it ended (the agent of the session hears of a path walked or closed).
     var onEnd: ((End, _ step: Int, _ of: Int) -> Void)?
+    /// How a path went on to its next step: the note's button, the step's gesture, or the person got there another way.
+    enum On: Equatable { case button, gesture, there }
+    /// Told when a path goes on to a step short of its end (`step` is the one now shown, from 1), so the agent of
+    /// the session can drive the app between steps without asking over and over (#191).
+    var onStep: ((_ step: Int, _ of: Int, On) -> Void)?
+    /// Called once, and dropped, the next time the step shown changes or it ends: `highlight` calls that wait.
+    private var waiters: [(id: Int, then: () -> Void)] = []
+    private var waiterCount = 0
+    /// Counts up whenever the step shown changes or it ends; `heard` is the count the agent was last told of, so a
+    /// `highlight` call that waits answers at once when the person moved since (they may press Next between calls).
+    private(set) var moves = 0
+    var heard = 0
+    /// How the path last went on to a step.
+    private(set) var lastOn: On?
 
     var isShowing: Bool { !steps.isEmpty }
     /// The marks to draw now.
@@ -174,6 +191,7 @@ final class Highlights {
         ready = false
         until = seconds.map { clock() + $0 }
         last = nil
+        lastOn = nil
         still = 0
         swiped = false
         down = nil
@@ -189,13 +207,30 @@ final class Highlights {
 
     func clear() { if isShowing { end(.cleared) } }
 
+    /// Calls `then` once when the step shown changes or it ends (main thread). Answers what `forget` takes, for a
+    /// call that stopped waiting first.
+    @discardableResult func whenMoved(_ then: @escaping () -> Void) -> Int {
+        waiterCount += 1
+        waiters.append((waiterCount, then))
+        return waiterCount
+    }
+
+    func forget(_ waiter: Int) { waiters.removeAll { $0.id == waiter } }
+
+    private func moved() {
+        moves += 1
+        let w = waiters
+        waiters = []
+        w.forEach { $0.then() }
+    }
+
     /// The person closed it.
     func dismiss() { if isShowing { end(.dismissed) } }
 
     /// The person pressed the note's button of the step shown: on to the next, whatever its gesture was.
     func next() {
         guard stepsOn else { return }
-        advance(quiet: 0)
+        advance(quiet: 0, .button)
     }
 
     /// Replays the last guided walkthrough shown on this simulator, starting from step 1.
@@ -223,9 +258,10 @@ final class Highlights {
         timer = nil
         post()
         onEnd?(how, how == .finished ? of : step, of)
+        moved()
     }
 
-    private func advance(quiet: CFTimeInterval) {
+    private func advance(quiet: CFTimeInterval, _ on: On) {
         guard isShowing else { return }
         if isLast { end(.finished); return }
         index += 1
@@ -235,7 +271,10 @@ final class Highlights {
         down = nil
         still = 0
         quietUntil = clock() + quiet
+        lastOn = on
         post()
+        onStep?(index + 1, steps.count, on)
+        moved()
     }
 
     private func post() { NotificationCenter.default.post(name: Self.changed, object: owner) }
@@ -269,7 +308,11 @@ final class Highlights {
         if isPath {
             // At most the whole path in one look: each step on asks the same of the next.
             var hops = steps.count
+            var on: On?
             while hops > 0, stepIsDone(on: nodes) {
+                // A swipe the person made is the step's gesture. A step left behind otherwise (the person's way of
+                // their own, or the agent's taps), or more than one at once, is only seen to be behind.
+                on = on == nil && mark0IsSwipe && swiped ? .gesture : .there
                 hops -= 1
                 if isLast { end(.finished); return }
                 index += 1
@@ -277,6 +320,11 @@ final class Highlights {
                 ready = false
                 swiped = false
                 down = nil
+            }
+            if let on {
+                lastOn = on
+                onStep?(index + 1, steps.count, on)
+                moved()
             }
         }
         var moved = !ready
@@ -293,6 +341,8 @@ final class Highlights {
         still = moved ? 0 : still + 1
         if moved { post() }
     }
+
+    private var mark0IsSwipe: Bool { steps[index].first?.gesture?.direction != nil }
 
     /// Whether the step shown is behind the person on this screen: what the next step points at is there and this
     /// step's own node is not (they got there another way), or its swipe was made and brought the next into view.
@@ -327,7 +377,7 @@ final class Highlights {
                 if dx * way.dx + dy * way.dy >= min(device.width, device.height) / 12 { swiped = true; seenFrames = -1 }
             } else if mark.gesture != nil, let box = mark.touch ?? mark.frame,
                       box.insetBy(dx: -12, dy: -12).contains(from), hypot(dx, dy) < min(device.width, device.height) / 12 {
-                advance(quiet: 0.45)
+                advance(quiet: 0.45, .gesture)
             }
         case .wheel:
             // The scroll wheel is a swipe along its axis; which way it turns the content is the app's to say.
@@ -380,7 +430,8 @@ final class Highlights {
                 let mark = steps[index].first
                 let what = mark.map { $0.note.isEmpty ? $0.name : ScreenNode.quote($0.note) } ?? ""
                 let there = (mark?.isNode ?? false) && ready && mark?.frame == nil ? ", not on screen now" : ""
-                return "step \(index + 1) of \(steps.count) is showing (\(what)\(there)); the person did \(index)" + left
+                let how = index == 0 ? "" : lastOn == .button ? " (the last by its button)" : lastOn == .there ? " (the last left behind as the screen moved on)" : ""
+                return "step \(index + 1) of \(steps.count) is showing (\(what)\(there)); the person did \(index)\(how)" + left
             }
             let names = steps[index].map(\.name).joined(separator: ", ")
             let gone = steps[index].filter { $0.isNode && $0.frame == nil }.count
