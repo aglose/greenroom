@@ -116,6 +116,10 @@ final class InspectorCell: NSTableCellView {
         if !row.idName.isEmpty {
             text.append(NSAttributedString(string: " #" + row.idName, attributes: [.foregroundColor: Design.accent.withAlphaComponent(dim ? 0.5 : 0.85), .font: NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)]))
         }
+        if !row.detail.isEmpty {
+            // A composable's call site, or the layout XML a view came from.
+            text.append(NSAttributedString(string: " " + row.detail, attributes: [.foregroundColor: Design.mute.withAlphaComponent(dim ? 0.5 : 0.8), .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)]))
+        }
         if !row.label.isEmpty {
             let said = row.kind == .window ? "  " + row.label : "  “" + row.label.replacingOccurrences(of: "\n", with: " ") + "”"
             text.append(NSAttributedString(string: said, attributes: [.foregroundColor: dim ? Design.mute.withAlphaComponent(0.7) : Design.mute, .font: NSFont.systemFont(ofSize: 11.5)]))
@@ -126,9 +130,18 @@ final class InspectorCell: NSTableCellView {
         if row.problems.contains(.small) { words.insert("small", at: 0) }
         states.stringValue = words.prefix(3).joined(separator: " ")
         states.textColor = row.problems.isEmpty ? Design.mute : Design.warning
-        count.stringValue = row.count.map(String.init) ?? ""
+        // Compositions · skips, as Layout Inspector's two columns; lit while it is recomposing.
+        count.stringValue = row.count.map { "\($0)" + (row.skips.map { " · \($0)" } ?? "") } ?? ""
+        count.textColor = row.hot ? Design.onAccent : (row.count ?? 0) > 0 ? Design.warning : Design.mute
+        count.drawsBackground = row.hot
+        count.backgroundColor = row.hot ? Design.warning : .clear
         count.isHidden = row.count == nil
-        toolTip = row.states.isEmpty ? nil : row.states.joined(separator: ", ")
+        wantsLayer = true
+        layer?.backgroundColor = row.hot ? Design.warning.withAlphaComponent(0.13).cgColor : nil
+        layer?.cornerRadius = 5
+        var tip = row.states.joined(separator: ", ")
+        if let c = row.count { tip += (tip.isEmpty ? "" : "\n") + "\(c) compositions, \(row.skips ?? 0) skips" + (row.hot ? ": recomposing now" : "") }
+        toolTip = tip.isEmpty ? nil : tip
         needsLayout = true
     }
 
@@ -139,7 +152,7 @@ final class InspectorCell: NSTableCellView {
         var right = bounds.width - 4
         if !count.isHidden {
             count.sizeToFit()
-            let w = max(count.frame.width, 22)
+            let w = max(count.frame.width + (count.drawsBackground ? 6 : 0), 22)
             count.frame = CGRect(x: right - w, y: (h - count.frame.height) / 2, width: w, height: count.frame.height)
             right -= w + 6
         }
@@ -288,10 +301,21 @@ final class InspectorPropertiesView: NSView {
 
     var command: String { shown?.command ?? "" }
 
+    private var sectionViews: [String: NSView] = [:]
+
+    /// Scrolls the properties to the first section whose title starts with `title` (a check shows the modifiers).
+    func reveal(section title: String) {
+        guard let v = sectionViews.first(where: { $0.key.hasPrefix(title) })?.value else { return }
+        layoutSubtreeIfNeeded()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, min(v.frame.minY - 4, stack.frame.height - scroll.contentView.bounds.height))))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
     private func rebuild(_ sections: [InspectorProperties.Section]) {
         for v in stack.arrangedSubviews { stack.removeArrangedSubview(v); v.removeFromSuperview() }
         shape = sections.map { [$0.title] + $0.rows.map(\.name) }
         values = []
+        sectionViews = [:]
         for s in sections {
             let head = NSTextField(labelWithString: s.title.uppercased())
             head.font = .systemFont(ofSize: 9.5, weight: .semibold)
@@ -324,6 +348,7 @@ final class InspectorPropertiesView: NSView {
             section.alignment = .leading
             section.spacing = 4
             stack.addArrangedSubview(section)
+            sectionViews[s.title] = section
             section.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             grid.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
             values.append(fields)

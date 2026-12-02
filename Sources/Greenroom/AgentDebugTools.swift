@@ -46,8 +46,12 @@ extension AgentTools {
         ("clipboard", "The device's clipboard: answers it, or with text puts text on it.", schema(["text": str])),
         ("inspect", "Everything about one node: kind, label, text, hint, description, resource id, bounds, size, where a tap lands, "
             + "the box that takes the tap, and accessibility problems; from the trees its class, state, the path above it, how many nodes "
-            + "are under it, and the view's visibility, alpha and transforms when a view has it. By ref or text.", schema(["ref": str, "text": str])),
+            + "are under it, and the view's visibility, alpha and transforms when a view has it. With apksim 0.77.0 and later also what `ui node` "
+            + "says: a Compose node's composable and call site, its modifiers with their values, the composable's parameters, semantics and "
+            + "the calls around it with their counts; a view's layout XML, layout params, padding, text attributes and drawables. By ref or "
+            + "text, or by id from tree kind compose (c220, v17) for that alone.", schema(["ref": str, "text": str, "id": str])),
         treeTool,
+        recompositionsTool,
         ("devtools", "Developer hooks on a simulator. Each but status and har_list restarts the app with the same options and data. "
             + "action: status (default), adb_on (answers the adb connect command), adb_off, debugger_on (a JDWP port for Android "
             + "Studio's Remote JVM Debug), debugger_off, har_record (record all traffic to a HAR in Greenroom's state folder), "
@@ -130,6 +134,7 @@ extension AgentTools {
         case "clipboard": return text(try clipboard(args))
         case "inspect": return text(try inspect(args))
         case "tree": return text(try tree(args))
+        case "recompositions": return text(try recompositions(args))
         case "devtools": return text(try devtools(args))
         case "recorder": return text(try recorder(args))
         case "replay":
@@ -390,6 +395,10 @@ extension AgentTools {
 
     private func inspect(_ args: [String: Any]) throws -> String {
         let s = try sim(args)
+        if let id = (args["id"] as? String)?.trimmingCharacters(in: .whitespaces), !id.isEmpty {
+            if args["ref"] != nil || args["text"] != nil { throw Failure(message: "give id, or ref or text") }
+            return "\(self.id(s)) " + (try uiLines(s, id: id)).joined(separator: "\n")
+        }
         let n: ScreenNode
         if let ref = args["ref"] as? String {
             n = try resolve(s, ref: ref)
@@ -422,6 +431,8 @@ extension AgentTools {
         let dpW = Double(n.frame.width) / density, dpH = Double(n.frame.height) / density
         if n.click || n.field, min(dpW, dpH) < 48 { problems.append(String(format: "touch target %.0fx%.0f dp, under 48 dp", dpW, dpH)) }
         lines += treeLines(for: n, in: s)
+        // The same node in `ui tree`, where the engine has it: modifiers, parameters, calls, layout XML.
+        if let uid = uiId(for: n, in: s), let more = try? uiLines(s, id: uid) { lines += more }
         lines.append(problems.isEmpty ? "accessibility: no problem found" : "accessibility: " + problems.joined(separator: "; "))
         return lines.joined(separator: "\n")
     }

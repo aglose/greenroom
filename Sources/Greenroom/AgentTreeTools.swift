@@ -13,16 +13,21 @@ extension AgentTools {
             + "Only the window on top, or with all every window (a menu, a dialog). kind views: the real View hierarchy of every window, "
             + "with what differs from a plain view (invisible, gone, alpha=, translate=, scale=, rotation=, z=, click, focused, [compose] "
             + "for a Compose host and [AndroidView] for a view inside one); it has no text and no refs. kind windows: just the windows "
-            + "(class, size, place, activity and its state). ref or text answers that node's subtree with the path above it; up climbs "
+            + "(class, size, place, activity and its state). kind compose (apksim 0.77.0 and later): views and, inside each Compose host, "
+            + "its layout nodes as one tree, each with its stable id (`c220 BasicText Home.kt:79 \"Count 2\" tag=count click {padding "
+            + "background clickable} ×12/0`: composable, call site, text, test tag, the modifiers that matter, and compositions/skips with "
+            + "counting on; a view `v17 TextView #title \"Hi\" layout=header`); id answers that node's subtree; recompositions turns names "
+            + "and counts on; inspect with id has its modifiers' values and its parameters. ref or text answers that node's subtree with the path above it; up climbs "
             + "that many levels first (the row a text is in); depth shows that many levels below it (0: the node alone). "
             + "At most \(treeLineLimit) lines: the answer says how many more and what narrows it.",
-        schema(["kind": ["type": "string", "enum": ["accessibility", "views", "windows"]],
+        schema(["kind": ["type": "string", "enum": ["accessibility", "views", "windows", "compose"]],
+                "id": ["type": "string", "description": "kind compose: a node's id from an earlier tree (c220, v17): answer its subtree"],
                 "ref": ["type": "string", "description": "a ref from screen: answer its subtree"],
                 "text": ["type": "string", "description": "answer the subtree of the first node whose text, description or hint is this (a whole one first, else one containing it, in any case)"],
                 "up": ["type": "integer", "description": "with ref or text: start this many levels above the node"],
                 "depth": ["type": "integer", "description": "levels shown below the start (0 shows only it)"],
-                "all": ["type": "boolean", "description": "accessibility: every window, not only the one on top"],
-                "bounds": ["type": "boolean", "description": "accessibility: add each node's [l,t,r,b]"]]))
+                "all": ["type": "boolean", "description": "accessibility: every window, not only the one on top; compose: the views of windows not shown too"],
+                "bounds": ["type": "boolean", "description": "accessibility and compose: add each node's [l,t,r,b]"]]))
 
     static let treeLineLimit = 200
 
@@ -31,7 +36,12 @@ extension AgentTools {
     func tree(_ args: [String: Any]) throws -> String {
         let s = try sim(args)
         let kind = args["kind"] as? String ?? "accessibility"
-        guard ["accessibility", "views", "windows"].contains(kind) else { throw Failure(message: "kind is accessibility, views or windows") }
+        guard ["accessibility", "views", "windows", "compose"].contains(kind) else { throw Failure(message: "kind is accessibility, views, windows or compose") }
+        if kind == "compose" {
+            if args["ref"] != nil { throw Failure(message: "kind compose takes id (c220, v17) or text, not ref") }
+            return try composeTree(s, args)
+        }
+        if args["id"] != nil { throw Failure(message: "id goes with kind compose") }
         let ref = (args["ref"] as? String)?.trimmingCharacters(in: .whitespaces) ?? "", text = (args["text"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
         if !ref.isEmpty, !text.isEmpty { throw Failure(message: "give ref or text, not both") }
         let depth = args["depth"] as? Int, up = max(args["up"] as? Int ?? 0, 0)

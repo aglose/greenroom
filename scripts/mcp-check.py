@@ -1096,7 +1096,52 @@ def tree_steps(a, apk, expect):
     expect("tree: a menu's window is the one on top, and all adds the window under it, the menu first",
            "Clear saved places" in top and "Where to next?" not in top and "2 windows" in both and "Where to next?" in both and 0 < both.find("Clear saved places") < both.find("Where to next?"), both[:3000])
     expect("... windows lists both, the menu's last", wins.count("window ") == 2 and "window 1 PopupLayout" in wins, wins)
+    a.call("back", sim=sim)
+    compose_steps(a, sim, expect)
     a.call("close", sim=sim)
+
+
+def compose_steps(a, sim, expect):
+    """The Compose tree (`ui`, apksim 0.77.0 and later): views and layout nodes as one tree with their ids, names and
+    call sites once on, recomposition counts read hottest first, one node's modifiers and calls. With an older engine,
+    each says plainly that it has no `ui` commands."""
+    t, err = a.call("tree", sim=sim, kind="compose")
+    if err and "no ui commands" in t:
+        expect("tree kind compose says plainly that this engine has no ui commands", "0.77.0" in t, t)
+        t, err = a.call("recompositions", sim=sim)
+        expect("... and so does recompositions", err and "no ui commands" in t, t)
+        return
+    expect("tree kind compose answers views and Compose layout nodes, with their ids", not err and "ui tree rev " in t
+           and re.search(r"^ *v\d+ AndroidComposeView .*\[compose host\]", t, re.M) is not None and re.search(r"^ +c\d+ ", t, re.M) is not None, t[:800])
+    t, err = a.call("tree", sim=sim, kind="compose", ref="e1")
+    expect("... takes an id, not a ref", err and "takes id" in t, t)
+    t, err = a.call("recompositions", sim=sim, action="on")
+    expect("recompositions on counts, and names composables", not err and "recompositions on" in t and "names on" in t and "recreate" in t, t)
+    # The test app's inspect screen recomposes its counter every frame with tick=1: composed after counting began.
+    a.call("open_url", sim=sim, url="apksim://inspect?tick=1")
+    a.call("wait_for", sim=sim, text="Inspect header", timeout_ms=30000)
+    time.sleep(2)
+    t, err = a.call("tree", sim=sim, kind="compose", text="Inspect header", up=3, depth=4)
+    expect("... its nodes are named with their call sites, and an AndroidView's views say their layout XML", not err
+           and re.search(r"c\d+ \w+ InspectActivity\.kt:\d+", t) is not None and "layout=inspect_header" in t, t[:1200])
+    t, err = a.call("recompositions", sim=sim)
+    first = re.search(r"^(\w+) \S+\.kt:\d+: (\d+) compositions, (\d+) skips \(nodes (c\d+)", t, re.M)
+    expect("recompositions answers the composables that ran, the most first, with their nodes", not err and first is not None and int(first.group(2)) > 0, t[:800])
+    if first:
+        node = first.group(4)
+        t, err = a.call("inspect", sim=sim, id=node)
+        expect("inspect with an id answers ui node: its composable, modifiers and calls with their counts", not err and f"ui: {node} Compose layout node" in t
+               and "modifiers: " in t and "calls: " in t and "compositions" in t, t[:800])
+        t, err = a.call("tree", sim=sim, kind="compose", id=node, depth=0)
+        expect("... and tree takes the id too, with the path above it", not err and f"subtree of {node}" in t and "\nin: " in t and "×" in t, t[:600])
+    a.call("recompositions", sim=sim, action="reset")
+    t, err = a.call("recompositions", sim=sim)
+    again = re.search(r": (\d+) compositions", t)
+    expect("... reset zeroes the counts, which go up again from there", not err and (again is None or first is None or int(again.group(1)) < int(first.group(2))), t[:400])
+    t, err = a.call("recompositions", sim=sim, action="off")
+    expect("... off stops counting", not err and "recompositions off" in t, t)
+    t, err = a.call("recompositions", sim=sim, action="sideways")
+    expect("... and an unknown action is refused", err and "action is counts" in t, t)
 
 
 def more_tools(a, away, trees, state_dir, apk, expect):
@@ -1105,7 +1150,7 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     sessions, jobs, pull requests and agent activity; and which of them answer while the agent is paused."""
     listed = {t["name"] for t in a.rpc("tools/list")["result"]["tools"]}
     want = {"network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "devtools", "recorder", "replay",
-            "tests", "snapshots", "app", "workspace", "sessions", "session_action", "jobs", "pull_requests", "matrix", "agent_activity", "launch_settings", "checkpoint", "highlight", "tree"}
+            "tests", "snapshots", "app", "workspace", "sessions", "session_action", "jobs", "pull_requests", "matrix", "agent_activity", "launch_settings", "checkpoint", "highlight", "tree", "recompositions"}
     expect("tools/list has the tools for the rest of Greenroom", want <= listed, sorted(want - listed))
     t, err = a.call("launch")
     sim = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else None

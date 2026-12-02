@@ -367,6 +367,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             guard let self, let sim = self.selected else { return }
             self.grid.view(for: sim)?.allBounds = rects
         }
+        inspector.onHot = { [weak self] rects in
+            guard let self, let sim = self.selected else { return }
+            self.grid.view(for: sim)?.hotBounds = rects
+        }
         inspector.onClose = { [weak self] in self?.setInspecting(false) }
         inspector.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
         window.contentViewController = split
@@ -2474,8 +2478,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         let width = panes.first { $0.0 == rightPane }.map { fitted($0.3, in: host) } ?? 0
         if let pane = rightPane { paneWidths[pane]?.constant = width }
         Design.animate(Design.move, {
-            for (p, _, leading, _) in panes { leading.animator().constant = p == self.rightPane ? -(width + reserved) : 20 }
-            self.gridTrailing.animator().constant = width > 0 ? -(width + reserved + Design.margin) : -reserved
+            // A constraint's animator applies its value at the display's next tick: with the screen locked (a check
+            // drawing its pictures off screen) there is none, and the pane stayed off the window's edge.
+            let still = Design.stillForChecks
+            for (p, _, leading, _) in panes { (still ? leading : leading.animator()).constant = p == self.rightPane ? -(width + reserved) : 20 }
+            (still ? self.gridTrailing : self.gridTrailing.animator()).constant = width > 0 ? -(width + reserved + Design.margin) : -reserved
             host.layoutSubtreeIfNeeded()
         }, done: {
             for (p, view, _, w) in self.slot where p != self.rightPane {

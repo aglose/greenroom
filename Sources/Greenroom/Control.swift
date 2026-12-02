@@ -130,18 +130,23 @@ final class ControlChannel {
     private func readLoop() {
         var pending: [UInt8] = []
         var chunk = [UInt8](repeating: 0, count: 65536)
+        // How far `pending` is known to hold no line's end. A long answer (`ui tree` is 140 KB to 600 KB) comes in
+        // many reads, and searching it from the start at each one was quadratic: half the inspector's processor time.
+        var searched = 0
         while true {
             let n = chunk.withUnsafeMutableBytes { Darwin.read(socket.fd, $0.baseAddress!, 65536) }
             if n <= 0 { break }
             pending.append(contentsOf: chunk[0..<n])
-            while let nl = pending.firstIndex(of: 10) {
+            while let nl = pending[searched...].firstIndex(of: 10) {
                 let line = String(decoding: pending[0..<nl], as: UTF8.self)
                 pending.removeSubrange(0...nl)
+                searched = 0
                 lock.lock()
                 let handler = waiting.isEmpty ? nil : waiting.removeFirst()
                 lock.unlock()
                 if let handler { DispatchQueue.main.async { handler(line) } }
             }
+            searched = pending.count
         }
         onEnd?()
         lock.lock()

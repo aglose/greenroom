@@ -16,7 +16,8 @@ final class HighlightOverlay {
     }
 
     private unowned let host: NSView
-    private let root = CALayer()
+    /// The layer it all is in (OffscreenCapture draws it over a screenshot).
+    let root = CALayer()
     /// Clipped to the screen's own shape: the dimming and the sheen stay on the glass.
     private let screen = CALayer()
     private let dim = CAShapeLayer()

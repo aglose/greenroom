@@ -95,6 +95,8 @@ final class SimulatorView: NSView {
     /// (InspectorMarks). Device pixels.
     var hovered: CGRect? { didSet { if hovered != oldValue { syncInspectorMarks() } } }
     var allBounds: [CGRect] = [] { didSet { if allBounds != oldValue { syncInspectorMarks() } } }
+    /// The inspector's nodes recomposing now (Compose layer, counts on).
+    var hotBounds: [CGRect] = [] { didSet { if hotBounds != oldValue { syncInspectorMarks() } } }
     private var inspectorMarks: InspectorMarks?
     /// While inspecting, the pointer picks nodes and touches are not sent to the app.
     var inspecting = false { didSet { updateTracking() } }
@@ -646,11 +648,47 @@ final class SimulatorView: NSView {
         syncInspectorMarks()
     }
 
+    // MARK: Drawn off screen
+
+    /// What a check's picture drawn off screen needs (OffscreenCapture: the screen is locked, and the window server
+    /// gives no picture of the window): where the device's picture is, and its corners' radius, in this view.
+    var offscreenPicture: (rect: CGRect, radius: CGFloat) {
+        let r = pictureRect
+        return (r, simulator?.shape.screenRadius(short: min(r.width, r.height)) ?? 0)
+    }
+
+    /// Hides the device's picture, which a video layer draws and Core Animation cannot draw off screen, and with
+    /// `body` the rest of the device too, so that only what is over the picture is drawn; `restore` puts each back as
+    /// it was.
+    func offscreenHide(body: Bool) {
+        let parts: [CALayer] = body ? [rimLayer, bezelLayer, ringLayer, hingeLayer, display, placeholderLayer] : [display, placeholderLayer]
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for l in parts where offscreenHidden[ObjectIdentifier(l)] == nil {
+            offscreenHidden[ObjectIdentifier(l)] = (l, l.isHidden)
+            l.isHidden = true
+        }
+        CATransaction.commit()
+    }
+
+    func offscreenRestore() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (_, was) in offscreenHidden { was.layer.isHidden = was.hidden }
+        offscreenHidden = [:]
+        CATransaction.commit()
+    }
+    private var offscreenHidden: [ObjectIdentifier: (layer: CALayer, hidden: Bool)] = [:]
+
+    /// The layers drawn over the picture: the inspector's outline, its hover and recomposing boxes, a comparison's
+    /// boxes and areas, an agent's marks. Drawing the whole view again over a screenshot would draw it white.
+    var offscreenMarks: [CALayer] { [outlineLayer, areaLayer, boxLayer] + [inspectorMarks?.root, highlightOverlay?.root].compactMap { $0 } }
+
     private func syncInspectorMarks() {
-        guard inspectorMarks != nil || hovered != nil || !allBounds.isEmpty else { return }
+        guard inspectorMarks != nil || hovered != nil || !allBounds.isEmpty || !hotBounds.isEmpty else { return }
         let marks = inspectorMarks ?? InspectorMarks(host: self)
         inspectorMarks = marks
-        marks.update(hover: hovered, all: allBounds, picture: pictureRect, device: simulator?.deviceSize ?? .zero)
+        marks.update(hover: hovered, all: allBounds, hot: hotBounds, picture: pictureRect, device: simulator?.deviceSize ?? .zero)
     }
 
     /// Draws what an agent points out where the picture is now. Called when the marks change (several times a
@@ -942,7 +980,7 @@ final class SimulatorView: NSView {
         let t = NSTrackingArea(rect: .zero, options: options, owner: self)
         addTrackingArea(t)
         tracking = t
-        if !inspecting { outlined = nil; hovered = nil; allBounds = [] }
+        if !inspecting { outlined = nil; hovered = nil; allBounds = []; hotBounds = [] }
     }
 
     /// The pointer came onto the view (true) or left it (false).

@@ -128,7 +128,12 @@ When something looks wrong, look before you guess:
 - **`tree`** is the UI as a tree where `screen` is a list: the accessibility tree (refs as in `screen`, so you can tap
   what you read), `kind: "views"` for the real View hierarchy (visibility, alpha, transforms), `kind: "windows"` for the
   windows (a menu or dialog is a window of its own; `all: true` includes the ones under it). `ref` or `text` answers one
-  subtree, `up` climbs to its row or container, `depth` cuts it.
+  subtree, `up` climbs to its row or container, `depth` cuts it. `kind: "compose"` is views and Compose's layout nodes
+  as one tree, each with an id (`c220 BasicText Home.kt:79 {padding clickable} ×12/0`); `inspect` with that `id` gives
+  its modifiers' values, the composable's parameters and the calls around it.
+- **`recompositions`** finds what recomposes too often: `action: "on"` (names and counts; `recreate` for a screen
+  composed before), use the app, then `recompositions` answers the composables that ran most, with their call sites
+  and node ids; `reset` between tries.
 - **`set`** also covers the Device pane: `clock`, `thermal`, `fold`, `keyboard`, `push`, `lowmemory` and more.
 - **`devtools`** turns on adb or a debugger port, or records the app's traffic to a HAR and replays it. Each restarts
   the app with its data; the answer starts with the simulator's new id.

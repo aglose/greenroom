@@ -74,7 +74,7 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `unreachable` | plain | the stage's "Can't reach" notice | CI | 1 s |
 | `device-shape` | plain | which body a screen is drawn in | CI | 1 s |
 | `tree` | plain | the engine's accessibility tree, view hierarchy and windows parsed from made-up answers, and the lines the `tree` tool makes of them | CI | 1 s |
-| `inspector` | plain | the inspector's rows from made-up answers: keys that stay with a node as a list scrolls and windows come and go, the difference that turns the outline into the next reading, filters, picking at a point, the two trees joined | CI | 1 s |
+| `inspector` | plain (`GREENROOM_UI_SAMPLE` optional: a saved `ui tree` to time) | the inspector's rows from made-up answers: keys that stay with a node as a list scrolls and windows come and go, the difference that turns the outline into the next reading, filters, picking at a point, the two trees joined; the Compose layer's `ui tree`, `ui node` and `ui at` (keys from the engine's ids, a host's calls kept across `since`, counts tied to their composable, a row recomposing lit, a minified app's notes, the agents' lines), and what a reading costs | CI | 1 s |
 | `highlight` | plain (or `DIR`, for pictures) | what an agent points out: a mark follows its node, a path goes on with the person, where the outline and note go | CI | 1 s |
 | `git` | plain | git's turns beside a scan, a timeout with the pool full | CI | 12 s |
 | `claude-scale` | plain | joining thousands of Claude Code sessions costs in step | CI | 1 s |
@@ -119,13 +119,13 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `stage` | apk | a phone, a foldable and a watch side by side. Looks | hand | 16 s |
 | `visual` | apk | the window at each step of a short session. Looks | hand | 49 s |
 | `compare` | apk, `X,Y` optional | compare mode, the same and after a tap. Looks | hand | 25 s |
-| `inspect` | apk, `MENU` optional | the inspector: a click on the picture picks a node and shows its row and properties, hover, every node's bounds, the Views layer, a filter; with `MENU` (the View test app's `Menu`, `testapps/viewsapp`) a menu as a second window. Looks | hand | 30 s |
+| `inspect` | apk, `MENU` optional | the inspector: a click on the picture picks a node and shows its row and properties, hover, every node's bounds, the Views layer, a filter; with `MENU` (the View test app's `Menu`, `testapps/viewsapp`) a menu as a second window; without it and with an engine that has `ui` (apksim 0.77.0 and later), the Compose layer, then names and counts on the test app's `apksim://inspect?tick=1`, counting. Looks | hand | 45 s |
 | `record` | apk | a recording saved from the log panel. Looks | hand | 20 s |
 | `motion` | apk, `GREENROOM_SLOW_MOTION=6` | the window in the middle of each transition. Looks | hand | 36 s |
 | `mock` | apk, network | a request failed, then mocked, from the network pane. Looks | hand | 30 s |
 | `network` | apk, network | the network pane and timeline. Looks | hand | 26 s |
 | `perf` | agent, `APK` | footprint and processor time against budgets (`.claude/skills/perf`) | hand | 2 min |
-| `inspector-perf` | agent, `APK`, `TEXT` optional | the open inspector against the app's frame rate and Greenroom's main thread, on a still and a moving screen (`TEXT` is tapped to start it moving: `Shader` in the test app, `Scroll` in `testapps/viewsapp`, the larger tree) | hand | 70 s |
+| `inspector-perf` | agent, `APK`, `TEXT` optional | the open inspector against the app's frame rate and Greenroom's main thread, on a still and a moving screen, each layer, and the Compose layer with names and counts on where the engine has `ui` (`TEXT` is tapped to start it moving: `Shader` in the test app, `Scroll` in `testapps/viewsapp`; an `apksim://` link is opened: `apksim://inspect?spin=1&tick=1`, 1,048 nodes recomposing every frame) | hand | 2 min |
 | `surface` | agent | the window's graphics memory against a budget, and Tab's round of the window (`.claude/skills/perf`) | hand | 64 s |
 | `tests` | apk, then `TEST.apk` | the Tests pane on an androidTest APK | hand | not run |
 | `snapshots` | apk, then `SPEC.json` | screenshot tests: record, compare, accept | hand | not run |

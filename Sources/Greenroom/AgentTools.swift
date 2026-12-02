@@ -237,7 +237,7 @@ final class AgentTools {
 
     /// The tools that act on a simulator and so are recorded (launch is noted when it has made one).
     static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
-                                       "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "tree", "sequence", "highlight"]
+                                       "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "tree", "recompositions", "sequence", "highlight"]
 
     /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
     static func drives(_ name: String, _ args: [String: Any]) -> Bool { driving.contains(name) && !(name == "screenshot" && args["screen"] != nil) }

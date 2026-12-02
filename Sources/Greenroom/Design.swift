@@ -40,7 +40,21 @@ enum Design {
     static func moveTiming() -> CAMediaTimingFunction { CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1) }
 
     /// Runs `changes` animated on the `move` curve, or at once when the person asked for reduced motion.
+    /// Changes apply at once, as with Reduce Motion: a check run while the screen is locked sets it. An animation then
+    /// never ends (it goes with the display, which is not drawing), and a pane that slides in stays where it began.
+    static var stillForChecks = false
+
     static func animate(_ duration: TimeInterval = 0.34, _ changes: () -> Void, done: (() -> Void)? = nil) {
+        if stillForChecks {
+            // A group of no duration: `animator()` inside `changes` would otherwise animate over the default one.
+            NSAnimationContext.beginGrouping()
+            NSAnimationContext.current.duration = 0
+            NSAnimationContext.current.allowsImplicitAnimation = false
+            changes()
+            NSAnimationContext.endGrouping()
+            done?()
+            return
+        }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             changes(); done?(); return
         }
