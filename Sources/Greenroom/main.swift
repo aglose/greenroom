@@ -39,6 +39,8 @@ if let i = arguments.firstIndex(of: "--map-impact-check"), i + 1 < arguments.cou
 if arguments.contains("--answers-check") { AnswersCheck.run() }
 // `Greenroom --tree-check`: the engine's accessibility tree, view hierarchy and windows, and the lines the tree tool makes of them (TreeCheck).
 if arguments.contains("--tree-check") { TreeCheck.run() }
+// `Greenroom --logs-check`: what the logs tool answers of made-up log lines: tag, level, match and its group, cut lines (LogsCheck).
+if arguments.contains("--logs-check") { LogsCheck.run() }
 // `Greenroom --inspector-check`: the inspector's rows, keys, filters and differences from made-up answers (InspectorCheck).
 if arguments.contains("--inspector-check") { InspectorCheck.run() }
 // `Greenroom --unreachable-check`: the stage's "Can't reach" notice from made-up network rows (UnreachableCheck).

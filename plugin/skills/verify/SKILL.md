@@ -99,7 +99,7 @@ and merges: no tool does either.
   a code that expires. It stops at the first that fails and says what did not run.
 - **`broadcast`** sends the running app a broadcast intent (a debug receiver's action and typed extras) without
   restarting it.
-- **`logs`** gives the app's log lines since the last call: look there after a crash.
+- **`logs`** gives the app's log lines since the last call: look there after a crash (`level: "E"`). `tag`, `level`, `filter` and `match` narrow them; `match` with `group` answers only what it found.
 - With several simulators running, each tool takes `sim` (`s1`, `s2`...).
 - **`label`** tells the person which simulator is which and which one waits for them: `name` is a short name of your
   own, `status` one line on where you left it (`ready for review on the Pages screen`). Set the status when you were

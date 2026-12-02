@@ -2460,6 +2460,10 @@ try:
         expect(f"a broadcast with {json.dumps(bad)[:60]} is refused, its values not repeated", err and word in t and "SECRET" not in t, t)
     t, err, _ = call("sequence", steps=[{"tool": "broadcast", "action": flag, "extras": ["es:name=stepped"]}, {"tool": "check", "visible": ["FAB clicks: 5"]}])
     expect("broadcast is a step of a sequence", not err and f"1 broadcast: s1 sent {flag} (result=7)" in t, t)
+    t, err, _ = call("logs", match="flag (")
+    expect("logs refuses a pattern that is not one", err and "not a regular expression" in t, t)
+    t, err, _ = call("logs", match=r"flag (stepped)\b", group=1, last=True)
+    expect("... and leaves the lines for the next call, where match with group answers only the text found", not err and t == "stepped", t)
     for what, steps, word in [
             ("a broadcast's extra of no type", [{"tool": "tap", "text": "Add"}, {"tool": "broadcast", "action": flag, "extras": ["name=x"]}], "TYPE:KEY=VALUE"),
             ("a tool that is no step", [{"tool": "tap", "text": "Add"}, {"tool": "launch", "apk": apk}], "Step 2 of 2: tool is one of"),
