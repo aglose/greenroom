@@ -56,6 +56,7 @@ struct SessionPanelView: View {
                             verdict(s).id("verdict")
                             if let w = s.walkthrough { walkthrough(w) }
                             ForEach(s.scripts) { proposed($0) }
+                            ForEach(s.reads) { asked($0) }
                             if model.merge.number != nil || !model.merge.blocked.isEmpty { pull } else if model.merge.none { noPull }
                             spec(s).id("spec")
                             tell(s).id("tell")
@@ -211,6 +212,24 @@ struct SessionPanelView: View {
             Button("Review Script…") { ScriptReviewWindow.show(p) }
                 .buttonStyle(PanelButton(kind: .primary))
                 .help("Read all of it, and choose which of your variables it gets")
+        }
+    }
+
+    /// A running script asks to read a field its proposal named and the person left unticked: answered here in a click.
+    private func asked(_ r: ScriptReadRequests.Request) -> some View {
+        Card {
+            heading("A script asks to read")
+            Text("\(r.read.field) from \(r.read.address)").font(.system(size: 12.5, weight: .semibold, design: .monospaced)).foregroundStyle(SettingsTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(ScriptReadRequests.question(r)).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button("Allow for \(r.script)") { ScriptReadRequests.answer(r.id, allow: true) }
+                    .buttonStyle(PanelButton(kind: .primary))
+                    .help("It reads this one field from now on; the run that asked goes on")
+                Button("Don't Allow") { ScriptReadRequests.answer(r.id, allow: false) }
+                    .buttonStyle(PanelButton())
+                    .help("The run that asked is told no, and so is every run of it as approved until Greenroom quits")
+            }
         }
     }
 

@@ -204,7 +204,7 @@ final class ScriptChannel {
     }
 
     /// What `traffic ADDRESS FIELD` is answered with: `value64` and the value in base64, `wait` and why there is
-    /// none yet, or an error.
+    /// none yet, `ask` while the person is asked to allow it, or an error.
     static func answer(_ line: String, from traffic: ScriptTraffic?) -> String {
         let p = line.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
         guard p.count == 3, !p[1].isEmpty, !p[2].isEmpty else { return "error: traffic takes an address and a field: gr traffic https://login.example.com/device/code device_code" }
@@ -212,6 +212,7 @@ final class ScriptChannel {
         switch traffic.answer(address: p[1], field: p[2]) {
         case .value(let v): return "value64 " + Data(v.utf8).base64EncodedString()
         case .waiting(let why): return "wait " + why
+        case .asking(let why): return "ask " + why
         case .refused(let why): return "error: " + why
         }
     }
@@ -327,7 +328,8 @@ extension AgentTools {
             + "run_script run it, exactly as they saw it. It gets only the variables you name and they tick, as environment variables: never put a password in it. "
             + "gr on its PATH drives the simulator: gr wait TEXT [SECONDS], gone TEXT, tap-text TEXT, type TEXT, key ENTER, tap X Y, swipe X1 Y1 X2 Y2, back, home, "
             + "open URL, nodes, activity. Of the app's traffic it sees only what reads names and the owner ticks: gr traffic ADDRESS FIELD [SECONDS] prints that "
-            + "field (one line) of the newest JSON answer from that address to a request made after the script started (a device-code sign-in's id), masked in its output. "
+            + "field (one line) of the newest JSON answer from that address to a request made after the script started (a device-code sign-in's id), masked in its output; "
+            + "a read named here that the owner left unticked is asked of them when the script makes it, and gr traffic waits for their answer. "
             + "It may use the network itself (curl, to approve a device code): the owner is shown those lines. "
             + "Proposing the same name again replaces what waits; an approved one keeps running as it was until the new one is approved.",
         schema(["name": ["type": "string", "description": "a file name: sign-in-myapp.sh"],

@@ -260,13 +260,15 @@ struct ScriptsSection: View {
     @State private var approvals: [String: Scripts.Approval] = [:]
     @State private var grants: [String: Scripts.Grant] = [:]
     @State private var proposals: [ScriptProposal] = []
+    @State private var asks: [ScriptReadRequests.Request] = []
 
     private func refresh() {
         scripts = Scripts.list(in: Scripts.folder)
         approvals = Dictionary(uniqueKeysWithValues: scripts.map { ($0.name, Scripts.approval($0)) })
         grants = Dictionary(uniqueKeysWithValues: scripts.compactMap { s in (try? Scripts.grant(s.name)).flatMap { $0 }.map { (s.name, $0) } }).filter(\.value.proposed)
         proposals = ScriptProposals.shared.pending
-        onChangedState?(approvals.values.contains(.changed) || !proposals.isEmpty)
+        asks = ScriptReadRequests.shared.pending()
+        onChangedState?(approvals.values.contains(.changed) || !proposals.isEmpty || !asks.isEmpty)
     }
 
     /// What a script an agent proposed is held to, in a line.
@@ -329,6 +331,35 @@ struct ScriptsSection: View {
                             }
                             Spacer()
                             Button("Review…") { ScriptReviewWindow.show(p) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(SettingsTheme.warning)
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(SettingsTheme.warning.opacity(0.18)))
+                        }
+                    }
+                }
+            }
+
+            if !asks.isEmpty {
+                SettingsCard {
+                    Text("Running scripts asking to read")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(SettingsTheme.ink)
+                    ForEach(asks) { r in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("\(r.script): \(r.read.field)").font(.system(size: 12.5, weight: .semibold, design: .monospaced)).foregroundStyle(SettingsTheme.ink)
+                                Text(ScriptReadRequests.question(r)).font(.system(size: 11.5)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Button("Don't Allow") { ScriptReadRequests.answer(r.id, allow: false) }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(SettingsTheme.mute)
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.07)))
+                            Button("Allow") { ScriptReadRequests.answer(r.id, allow: true) }
                                 .buttonStyle(.plain)
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(SettingsTheme.warning)

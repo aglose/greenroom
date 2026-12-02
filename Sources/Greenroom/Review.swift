@@ -90,6 +90,8 @@ struct SessionPanelState: Equatable {
     var walkthrough: Walkthrough?
     /// The scripts its agent proposed, waiting for the person.
     var scripts: [ScriptProposal] = []
+    /// What its scripts, running, ask the person to let them read of the app's traffic.
+    var reads: [ScriptReadRequests.Request] = []
 }
 
 /// The pull request's line in the panel.
@@ -486,6 +488,7 @@ final class ReviewController {
         st.changes = Self.changesSummary(for: sessions.evidence.entry(of: path))
         st.walkthrough = Self.walkthroughSummary(for: sessions.simulator(for: s)?.highlights)
         st.scripts = ScriptProposals.shared.pending(worktree: path)
+        st.reads = ScriptReadRequests.shared.pending(worktree: path)
         return st
     }
 
