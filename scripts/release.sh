@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The mechanical steps of a Greenroom release, so the release skill spends tokens on judgment, not on gh plumbing.
 #   scripts/release.sh survey                 last tag, open PRs with their check state, what is on main since the tag
-#   scripts/release.sh merge N [N...]         wait for each PR's checks, squash-merge it (oldest first), print the result
+#   scripts/release.sh merge N [N...]         wait for each PR's checks, refuse one without screenshots, squash-merge (oldest first)
 #   scripts/release.sh version patch|minor|X.Y.Z   print the next version
 #   scripts/release.sh notes VERSION          draft release notes (one bullet per merged PR) on stdout
 #   scripts/release.sh ci [SHA]               whether `build` has passed on a commit's files (origin/main by default), and how that is known
@@ -36,12 +36,15 @@ survey() {
 
 merge() {
   [[ $# -gt 0 ]] || die "merge needs PR numbers"
+  local screenshots; screenshots=$(dirname "$0")/pr-screenshots.py
   for n in "$@"; do
     echo "== #$n"
     gh pr view "$n" --repo "$REPO" --json isDraft,state -q '"\(.state) draft=\(.isDraft)"'
     # --watch returns non-zero when a check fails, which stops the run: the PR stays open for a human decision
     gh pr checks "$n" --repo "$REPO" --watch --interval 20 >/dev/null \
       || { gh pr checks "$n" --repo "$REPO" || true; die "#$n: checks did not pass; left open"; }
+    # Asked here too: a pull request last pushed before the workflow was on main has no such check to wait for.
+    python3 "$screenshots" check "$n" || die "#$n: no screenshots; left open"
     gh pr merge "$n" --repo "$REPO" --squash --author-email "$EMAIL"
     echo "merged #$n"
   done

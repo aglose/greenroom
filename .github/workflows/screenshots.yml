@@ -1,0 +1,24 @@
+# Whether a pull request shows its change verified: pictures under a "Screenshots" heading of its description
+# (AGENTS.md, .claude/skills/pr-screenshots). A workflow of its own and not a job of ci.yml, because it also runs when
+# the description is edited, which must not start a build. It has no path filter and no `if`: a required check that is
+# never started stays pending, and one that is skipped counts as passed.
+name: screenshots
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The check itself
+        run: python3 scripts/pr-screenshots.py self-test
+      - name: The description has screenshots
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: python3 scripts/pr-screenshots.py check "$PR"

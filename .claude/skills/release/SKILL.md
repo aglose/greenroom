@@ -10,7 +10,8 @@ a **stop condition**. All the gh and git plumbing is in `scripts/release.sh` (re
 instead of composing your own commands, and keep its output as the only thing you read.
 
 Rules:
-- `main` changes only through PRs whose `build` check passes. Never `--auto`, never a plain merge commit.
+- `main` changes only through PRs whose `build` check passes and that have their screenshots (`.claude/skills/pr-screenshots`).
+  Never `--auto`, never a plain merge commit.
 - Nothing personal in anything pushed or in release notes (no emails but the noreply one, hostnames, secrets), and no
   AI-attribution line in release notes.
 - Do git work for docs in a worktree (`git worktree add ../greenroom-release-docs -b docs-VERSION origin/main`);
@@ -28,10 +29,12 @@ Prints the last tag, open PRs with check state, what is on main since the tag, a
 scripts/release.sh merge N M ...        # oldest number first; waits for checks, squash-merges with the owner's noreply email
 ```
 Before merging a PR skim its diff (`gh pr diff N --stat`, then only what looks risky); fix confirmed bugs on its
-branch, ignore nits. A PR with a conflict is rebased on `origin/main` in a worktree and force-pushed with lease.
-**Stop** (leave the PR open, merge the rest, say why) if: checks fail for a reason you cannot fix, a conflict needs a
-product decision, a PR adds personal info, or one touches `.github/workflows/release.yml`, signing, secrets or
-`engine.lock` unexpectedly.
+branch, ignore nits. Look at its screenshots: they must show what the diff changes. Take missing or stale ones on its
+branch, as `pr-screenshots` says; `merge` refuses a PR without any. A PR with a conflict is rebased on `origin/main`
+in a worktree and force-pushed with lease.
+**Stop** (leave the PR open, merge the rest, say why) if: checks fail for a reason you cannot fix, a change cannot
+be verified by looking at it, a conflict needs a product decision, a PR adds personal info, or one touches
+`.github/workflows/release.yml`, signing, secrets or `engine.lock` unexpectedly.
 
 ## 3. Version and notes
 ```bash
@@ -46,7 +49,8 @@ TODO with a short headline paragraph and group the bullets under Added / Changed
 Only if what landed made docs stale: README.md (features, options, build table), `docs/` (RELEASING.md, PLAN
 files), `PRIVACY.md` if network behaviour changed. Match the existing style; do not invent measurements. Use the diffstat
 from step 1 to decide, read only the files a change touches. Commit in the docs worktree, open a PR "Docs for VERSION:
-...", merge it with `scripts/release.sh merge N`. Skip the step (and the PR) when nothing is stale.
+...", attach a picture of the changed passage (`pr-screenshots`), merge it with
+`scripts/release.sh merge N`. Skip the step (and the PR) when nothing is stale.
 
 ## 5. Tag and build
 ```bash

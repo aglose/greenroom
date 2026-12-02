@@ -76,6 +76,10 @@ it needs, how long it takes.
 - A title is a sentence that says what is now true: "Closing the last sidebar row's simulator no longer crashes".
 - `main` changes only through a pull request whose `build` check passed, squash-merged. One that changes only
   Markdown or `docs/` needs no Mac runner and skips the build.
+- **Every change is verified by looking at it, and no pull request merges without the screenshots.** Pictures of this
+  branch's build showing what changed, attached under "## Screenshots" in the description: the `screenshots` check fails
+  without them. No kind of change is exempt; one with no window shows what it prints. `.claude/skills/pr-screenshots`
+  says how. Open each picture and look at it first, and put nothing of the owner's in one: they are public.
 - Nothing personal in anything pushed: no address but the noreply one, no hostname, no path under a home folder.
 - Leave `.github/workflows/release.yml`, signing and `engine.lock` alone unless that is the task.
 - Releases: `.claude/skills/release` and docs/RELEASING.md.
