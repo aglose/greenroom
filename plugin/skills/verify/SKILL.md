@@ -118,7 +118,11 @@ When something looks wrong, look before you guess:
   `grep` (with `context` lines around it) only that part of the bodies. **`network_rule`** mocks, fails, patches or
   slows a request to reproduce a server problem.
 - **`perf`** answers frame rate, frame times, memory and CPU; **`accessibility`** audits the screen; **`inspect`**
-  gives one node's resource id, bounds and tap box.
+  gives one node's resource id, bounds, tap box, class, state and the path above it.
+- **`tree`** is the UI as a tree where `screen` is a list: the accessibility tree (refs as in `screen`, so you can tap
+  what you read), `kind: "views"` for the real View hierarchy (visibility, alpha, transforms), `kind: "windows"` for the
+  windows (a menu or dialog is a window of its own; `all: true` includes the ones under it). `ref` or `text` answers one
+  subtree, `up` climbs to its row or container, `depth` cuts it.
 - **`set`** also covers the Device pane: `clock`, `thermal`, `fold`, `keyboard`, `push`, `lowmemory` and more.
 - **`devtools`** turns on adb or a debugger port, or records the app's traffic to a HAR and replays it. Each restarts
   the app with its data; the answer starts with the simulator's new id.

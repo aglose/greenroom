@@ -345,13 +345,39 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
 | `accessibility` | the Diagnostics pane's audit: each finding with its bounds and the node it is on |
 | `background` | scheduled jobs, services and alarms; `run_job` runs a job now |
 | `clipboard` | the device's clipboard, or `text` to set it |
-| `inspect` | one node (`ref` or `text`): kind, text (never a password field's), hint, content description, resource id, bounds, where a tap lands, the box that takes it, and accessibility problems (no label, under 48 dp) |
+| `inspect` | one node (`ref` or `text`): kind, text (never a password field's), hint, content description, resource id, bounds, where a tap lands, the box that takes it, and accessibility problems (no label, under 48 dp). From the engine's trees it adds `class:`, `state:` (every flag, focusable and visibility too), `in:` (the classes above it, a window's root first), `children:` and, when a View has the node's bounds and its id or class, `view:` with the view's visibility, alpha, translate, scale, rotation and z. A Compose node has no view of its own and says it is drawn by its Compose host |
+| `tree` | the UI as a tree, two spaces a level, where `screen` is a flat list. `kind`: `accessibility` (default), `views` or `windows` (below). `ref` or `text` answers one node's subtree and, on a line of its own, the path above it (`in: FrameLayout > ComposeView > View`); `up` starts that many levels higher (the row a text is in); `depth` shows that many levels below the start (`0`: the node alone) and counts what it cut on the line (`(+5 below)`). `all` adds the windows under the one on top; `bounds` adds each node's `[l,t,r,b]`. At most 200 lines: past them the answer says how many more nodes there are and how to narrow it. It asks the engine when called and keeps nothing |
 | `set` | also takes the Device pane's controls: `statusbar`, `navbar`, `keyboard`, `layoutbounds`, `clock` (ISO 8601 or `real`), `thermal`, `bluetooth`, `fold`, `tilt`, `shake`, `light`, `proximity`, `camera`, `biometrics`, `audio` (`mute` or `unmute`, at once; one started with `--audio off` refuses it), `lowmemory`, `push` (a notification's text), `notification` (opens the last) |
 | `devtools` | the developer hooks: `status`, `adb_on` (answers `adb connect localhost:PORT`), `adb_off`, `debugger_on` (a JDWP port for Remote JVM Debug), `debugger_off`, `har_record`, `har_save`, `har_stop`, `har_list`, `har_replay` (`name` from `har_list`). Each but the reading ones restarts the app with the same options and data, and the answer starts with the restarted simulator's id. HARs are kept in the engine's `hars` folder; an agent replays only those, never a file it names |
 | `recorder` | the flight recorder: `status`, `on`, `off`, `save` (answers the recording's name), `list` |
 | `replay` | replays a saved recording headless on its own build or `apk`, and answers `same`, `diverged` (point, pixels), `crashed` or `cannot replay`. It waits up to `timeout_s` (200 s); calling again with the same recording joins it |
 | `tests` | runs instrumentation tests headless: `test_apk`, `app_apk` (default: the worktree's build, else the only running simulator's APK), `filter`; answers passed, failed and ignored with each failure's first stack lines. Without `test_apk` it answers the last run; `stop` ends it |
 | `snapshots` | the screenshot tests the owner set up in Snapshots: `status`, `run`, `record`, `accept` (`ids` as `screen/combo`). The spec is the owner's choice; `record` and `accept` write golden pictures in the repository |
+
+### The UI as a tree
+
+`screen` is a list of what can be read or tapped, `tree` is the structure behind it. Three kinds, each the engine's own
+answer (`nodes tree`, `viewtree`, `windows`) in compact lines:
+
+- **`accessibility`** (default): every node Views and Compose have (Compose through its semantics, as `View`), of the
+  window on top, or of every window with `all`. A node's line is its class, `#id` (the resource's name), its text, its
+  `desc=` and `hint=` when it has them, then what it can do: `click`, `longclick`, `field` (`pw-field`, `password`),
+  `checkable` or `checked`, `scroll`, `disabled`, `hidden` (not visible to the user: scrolled away, covered), `cut`
+  (its text is cut off). Focusable is left out of a line, as nearly every control is; `inspect` has it. A node that
+  `screen` also lists starts with its ref, the same one (`e12 View desc="Save Item 1" click`), so what an agent reads it
+  can tap or inspect. A box with no text that takes the taps of a row's or tab's text says `[tap box of e5]` (`screen`
+  folds it into that text). `s1 accessibility tree | MainActivity | 137 nodes in 1 window`, then lines.
+- **`views`**: the real View hierarchy of every window, one `window N` line each (class, size, place, `focused`, its
+  activity and the activity's state), then its views in the engine's own form: `FrameLayout #content @0,0 822x1782`,
+  followed only by what differs from a plain visible view (`invisible`, `gone`, `alpha=`, `translate=`, `scale=`,
+  `rotation=`, `z=`, `click`, `longclick`, `focused`, `[compose]` for a Compose host, whose insides are in the
+  accessibility tree, `[AndroidView]` for a view hosted inside Compose). Views have no text and no refs. With `ref` or
+  `text` it answers the view that node is (a View-based screen: same bounds, and its id or class), or the smallest view
+  that holds it (`has no view of its own: this view holds it`: a Compose node's host), with its subtree.
+- **`windows`**: the windows alone: `window 1 PopupLayout 360x320 at 454,160 MainActivity{resumed}`. A menu or dialog is a
+  window of its own, and the accessibility tree without `all` answers only the one on top.
+
+`tree` reads only: it is answered while agents are paused, and it makes no change on the device.
 
 ### Greenroom itself
 

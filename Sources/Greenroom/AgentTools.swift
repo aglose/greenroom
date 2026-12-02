@@ -226,7 +226,7 @@ final class AgentTools {
 
     /// The tools that act on a simulator and so are recorded (launch is noted when it has made one).
     static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
-                                       "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "sequence", "highlight"]
+                                       "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "tree", "sequence", "highlight"]
 
     /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
     static func drives(_ name: String, _ args: [String: Any]) -> Bool { driving.contains(name) && !(name == "screenshot" && args["screen"] != nil) }
@@ -243,7 +243,7 @@ final class AgentTools {
     static let slow: Set<String> = ["build", "changes", "replay", "tests", "snapshots", "review"]
 
     static let readOnly: Set<String> = ["simulators", "screen", "screenshot", "logs", "check", "wait_for", "compare", "session", "scripts", "history",
-                                        "network", "perf", "accessibility", "inspect", "sessions", "agent_activity", "feedback"]
+                                        "network", "perf", "accessibility", "inspect", "tree", "sessions", "agent_activity", "feedback"]
 
     static let tools: [(name: String, description: String, schema: [String: Any])] = core + reviewTools + debugTools + appTools
 
