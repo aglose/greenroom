@@ -393,8 +393,16 @@ final class AgentTools {
         proposeTool,
         sequenceTool,
         highlightTool,
-        ("logs", "The app's log lines since the last call (android.util.Log and the engine's own).",
-         schema(["filter": ["type": "string", "description": "keep lines containing this"], "lines": int])),
+        ("logs", "The app's log lines since the last call (android.util.Log's `W/Tag: message` and the engine's own), "
+            + "each cut at \(LogFilter.cut) characters. Narrow them with tag, level, filter or match; with group, only what match found is answered.",
+         schema(["filter": ["type": "string", "description": "keep lines containing this, in any case"],
+                 "match": ["type": "string", "description": "keep lines this regular expression (ICU, as NSRegularExpression) finds in; (?i) for any case"],
+                 "group": ["type": "integer", "description": "answer only what match found, not the line: 0 the whole match, 1 and on a capture group; each match on a line of its own"],
+                 "tag": ["type": "string", "description": "keep the lines of this android.util.Log tag (exactly)"],
+                 "level": ["type": "string", "description": "keep lines of this level and above: V, D, I, W, E, F, A or its word (verbose ... assert); W keeps warnings and errors"],
+                 "last": ["type": "boolean", "description": "answer only the last line kept (with its stack trace), or the last match"],
+                 "full": ["type": "boolean", "description": "answer whole lines, not cut"],
+                 "lines": ["type": "integer", "description": "at most this many, the latest (default 60, at most 500)"]])),
     ]
 
     static func list() -> [[String: Any]] {
@@ -1358,20 +1366,19 @@ final class AgentTools {
     }
 
     private func logs(_ args: [String: Any]) throws -> String {
+        // Read before the log, so that a pattern that is not one leaves the lines for the next call.
+        let filter: LogFilter
+        do { filter = try LogFilter(args) } catch let f as LogFilter.Failure { throw Failure(message: f.message) }
         let s = try sim(args)
         guard let handle = try? FileHandle(forReadingFrom: s.log) else { return "no log" }
         defer { try? handle.close() }
         try? handle.seek(toOffset: s.logOffset)
         let data = handle.readDataToEndOfFile()
         s.logOffset += UInt64(data.count)
-        var lines = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
+        let text = String(decoding: data, as: UTF8.self).split(separator: "\n")
             .filter { !$0.contains("[apksim] control ") }   // the engine's echo of each command sent to it
-        if let f = args["filter"] as? String, !f.isEmpty { lines = lines.filter { $0.localizedCaseInsensitiveContains(f) } }
-        let limit = min(max(args["lines"] as? Int ?? 60, 1), 500)
-        let dropped = max(lines.count - limit, 0)
-        let shown = lines.suffix(limit).map { $0.count > 400 ? String($0.prefix(400)) + "…" : $0 }
-        if shown.isEmpty { return "no new log lines" }
-        return (dropped > 0 ? ["(\(dropped) earlier lines left out)"] : []).joined() + (dropped > 0 ? "\n" : "") + shown.joined(separator: "\n")
+            .joined(separator: "\n")
+        return filter.answer(text)
     }
 
     func tail(_ sim: Simulator, _ count: Int) -> String {

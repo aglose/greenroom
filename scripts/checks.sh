@@ -76,6 +76,7 @@ unreachable|ci|plain|60|
 device-shape|ci|plain|60|
 highlight|ci|plain|60|
 tree|ci|plain|60|
+logs|ci|plain|60|
 inspector|ci|plain|60|
 highlight-looks|hand|view|120|flag=highlight
 git|ci|plain|120|

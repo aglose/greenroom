@@ -229,7 +229,13 @@ The answers are built to be cheap to read:
   model between steps (a sign-in code that expires). Below.
 - **`screenshot`** is for what nodes do not show (pictures, canvases, layout). `annotate` draws each tappable
   node's reference on the picture. It is downscaled to 1000 px by default.
-- **`logs`** gives the app's log lines since the last call.
+- **`logs`** gives the app's log lines since the last call, the latest 60 (`lines`, up to 500), each cut at 300
+  characters (`full` for whole lines; a line kept by `filter` or `match` is cut around what was found). `tag` keeps one
+  android.util.Log tag, `level` that level and above (`V` `D` `I` `W` `E` `F` `A` or the word, `W` keeps warnings and
+  errors; a stack trace's lines go with theirs), `filter` lines that contain a text in any case, `match` lines a
+  regular expression finds in (stopped after 2 s, as it holds the simulator's other calls while it runs). With `group` it answers only what `match` found (0 the whole match, 1 and on a
+  capture group, each match on a line of its own, like `grep -o`), and `last` only the last of it:
+  `match: "remote_.*?/([0-9a-f]{32})", group: 1, last: true` answers the one id.
 
 | Tool | |
 | --- | --- |
