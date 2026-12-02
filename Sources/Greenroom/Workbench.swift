@@ -32,7 +32,6 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     /// The inspector pane is open: the pointer picks nodes on the chosen simulator.
     private(set) var inspecting = false
     private let inspector = Inspector()
-    private var inspectTimer: Timer?
     /// The unified bottom dock (Log, Timeline, Compare) and flight recorder state.
     private let logPanel = LogPanel(frame: .zero)
     private lazy var bottomDock = BottomDock(logPanel: logPanel, timeline: timeline)
@@ -173,7 +172,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     var showingDiagnostics: Bool { rightPane == .diagnostics }
     var showingRecordings: Bool { rightPane == .recordings }
     var showingAgent: Bool { rightPane == .agent }
-    private static let inspectorWidth: CGFloat = 340
+    /// Wide enough for a tree eight levels deep with its class, id and text, and the properties' names and values.
+    private static let inspectorWidth: CGFloat = 380
     private static let agentWidth: CGFloat = 360
     private static let deviceWidth: CGFloat = 384
     // Tests pane (right slot, shared with Device and Network).
@@ -355,9 +355,17 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 520
         split.addSplitViewItem(contentItem)
-        inspector.onPick = { [weak self] node in
+        inspector.onPick = { [weak self] rect in
             guard let self, let sim = self.selected else { return }
-            self.grid.view(for: sim)?.outlined = node?.frame
+            self.grid.view(for: sim)?.outlined = rect
+        }
+        inspector.onHover = { [weak self] rect in
+            guard let self, let sim = self.selected else { return }
+            self.grid.view(for: sim)?.hovered = rect
+        }
+        inspector.onAllBounds = { [weak self] rects in
+            guard let self, let sim = self.selected else { return }
+            self.grid.view(for: sim)?.allBounds = rects
         }
         inspector.onClose = { [weak self] in self?.setInspecting(false) }
         inspector.onSay = { [weak self] text, problem in self?.toast.show(text, problem: problem) }
@@ -608,13 +616,15 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             // Pinning a comment picks a node too, on the session's own device, with the Inspector closed.
             let pinning = review.isPinning(v.simulator)
             v.inspecting = (inspecting && v.simulator === selected) || pinning
+            // While inspecting, the pointer over the picture outlines what it is on, and a click picks it.
             v.onPoint = { [weak self, weak v] x, y in
                 guard let self else { return }
-                if let sim = v?.simulator, self.review.isPinning(sim) { self.review.point(sim, x: x, y: y) } else { self.inspector.pick(atDeviceX: x, y: y) }
+                if let sim = v?.simulator, self.review.isPinning(sim) { self.review.point(sim, x: x, y: y) } else { self.inspector.hover(atDeviceX: x, y: y) }
             }
+            v.onPointLeft = { [weak self] in self?.inspector.endHover() }
             v.onPick = { [weak self, weak v] x, y in
                 guard let self, let sim = v?.simulator else { return }
-                self.review.pick(sim, x: x, y: y)
+                if self.review.isPinning(sim) { self.review.pick(sim, x: x, y: y) } else { self.inspector.pick(atDeviceX: x, y: y) }
             }
             v.onToggleMute = { [weak self, weak v] in
                 guard let self, let sim = v?.simulator else { return }
@@ -636,6 +646,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 }
             }
         }
+        if inspecting { inspector.follow(selected) }
         refreshTileBadges()
     }
 
@@ -2423,10 +2434,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         case .inspector:
             if on, slots[.inspector] == nil { mount(inspector.view, as: .inspector, at: .inspector, width: Self.inspectorWidth) }
             inspecting = on
-            inspectTimer?.invalidate()
-            inspectTimer = on ? Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in self?.refreshInspector() } : nil
-            refreshGrid()
-            if on { refreshInspector() }
+            refreshGrid()   // follows the chosen simulator while open
+            if !on { inspector.follow(nil) }
         case .network: if on { networkPane.follow(selected) } else { networkPaneIfBuilt?.follow(nil) }
         case .tests: if on { testsPane.setActive(true) } else { testsPaneIfBuilt?.setActive(false) }
         case .diagnostics: if on { diagnosticsPane.follow(selected) } else { diagnosticsPaneIfBuilt?.follow(nil) }
@@ -3379,26 +3388,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         reload()
     }
 
-    private var inspectorBusy = false
-
-    private func refreshInspector() {
-        guard inspecting, !inspectorBusy else { return }
-        guard let sim = live else { inspector.show([], of: nil); return }
-        inspectorBusy = true
-        compareQueue.async {
-            let nodes = ScreenNode.parse(sim.sendSync("nodes", timeout: 10))
-            DispatchQueue.main.async {
-                self.inspectorBusy = false
-                if self.inspecting, self.selected === sim { self.inspector.show(nodes, of: sim) }
-            }
-        }
-    }
-
     /// The outlined node's box on the chosen simulator (for scripted checks).
     var inspectorOutline: CGRect? { selected.flatMap { grid.view(for: $0)?.outlined } }
 
-    /// What the inspector lists (for scripted checks).
-    var inspectorNodes: [ScreenNode] { inspector.nodes }
+    /// The inspector pane, for scripted checks.
+    var inspectorPane: Inspector { inspector }
 
     // MARK: Comparing
 

@@ -128,6 +128,13 @@ times the time), not only a faster figure: the figure passes on a small Mac's sm
   stage's drop target, which overrides `draw(_:)`. It draws nothing unless a file is dragged over it, and a
   picture nothing was drawn into is not memory in use: a view like it in a bare window is 0.1 MB.
 - No leak was found in a copy that had run for an hour.
+- The inspector open (`--inspector-perf-check`, 2026-12-01): on a still screen 1 engine command in 10 s and 0.3% of a
+  core; on a View screen of 469 nodes scrolling at 120 fps, the app 118.9 to 119.1 fps on the Accessibility layer
+  (120.0 closed: each `nodes tree all` walk is a frame or so of the app's main thread, asked about once a second
+  from its cost) and 120.0 on Views; Greenroom 4% to 6% of a core, its main thread at most 0.8 ms at a time.
+  The flat list it replaced held the main thread up to 139 ms (a whole table reloaded every 1.5 s) and took 16%.
+- `SimulatorView.updateChips()` gave its chips their images in every layout, which asked for another: the view laid
+  itself out without end, 30% to 90% of a core with a still screen. Measured by the check above.
 - The made-up files of the checks were too small to show what reading real ones costs. Their transcripts are one
   line of a few hundred bytes; Claude Code's are 1.6 MB at the median and 171 MB at the largest, with lines of
   several MB. A first read of 1,400 made-up ones of that shape (1.2 GB) held 350 MB at once: the app's peak was

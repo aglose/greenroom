@@ -198,8 +198,12 @@ version of it and adds the workbench.
   of your own gets the same bar by printing `greenroom: progress DONE/TOTAL UNIT` (`greenroom: progress
   1048576/52428800 bytes`, `3/12 steps`, `7/? files` for an unknown total, `7/~19 steps` for one that may grow,
   `40%`, and `-` to take it back); those lines stay out of the log.
-- **Inspector** (⌥⌘I): the nodes on the chosen simulator's screen in a pane; point at the picture to pick one and
-  see its text, kind, size and the box that takes its tap. While it is open, clicks pick instead of tapping.
+- **Inspector** (⌥⌘I): the chosen simulator's UI as a tree that follows the screen, as Android Studio's Layout
+  Inspector shows it: every window's accessibility nodes (Views and Compose's semantics), or its Views with their
+  visibility, alpha and transforms. Search by text, class or id, or show only what is tappable or has an
+  accessibility problem. The pointer over the picture outlines what it is on; a click picks it, opens the tree to its
+  row and shows its properties (bounds and size in px and dp, text, state, problems, the same node in the other
+  tree). "Show all bounds" boxes every node. While it is open, clicks pick instead of tapping.
 - **Log** (⇧⌘L): the chosen simulator's log as it is written, with a filter.
 - **Can't reach**: when the app keeps failing to connect to an address (two failed connects or lookups within a
   minute, and nothing to that host working since), the stage names it and the likely reason, in this Mac's terms:
