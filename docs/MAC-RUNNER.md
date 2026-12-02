@@ -60,9 +60,9 @@ image is built), for the length of a job, and the Mac is kept awake for that lon
 
 In a macOS VM, VideoToolbox offers a paravirtualized H.264 encoder that opens the engine's low-latency session and
 then fails every frame (-12908; seen with macOS 15 and 26 guests on a macOS 26.1 host). Engine 0.74.0 then streams
-JPEG, and `--smoke-stream` fails: the first job through the Mac failed so. An engine with apksim#717 falls back to the
-ordinary encoder; with 0.74.0 and only that change, every step of `build` passed in the VM. Start the loop only once
-`engine.lock` names an engine that has it.
+JPEG, and `--smoke-stream` fails: the first job through the Mac failed so. From 0.76.0 (apksim#717) the engine falls
+back to the ordinary encoder, and every step of `build` passes in the VM. An `engine.lock` older than 0.76.0 cannot
+be built on the Mac.
 
 ### Xcode
 
