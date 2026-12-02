@@ -152,6 +152,8 @@ struct SettingsView: View {
     @State private var groupByRepository = CheckedDefault.bool(SessionsController.groupByRepositoryKey)
     @State private var watchCI = CIWatch.enabled
     @State private var postVerdict = PullVerdict.auto
+    @State private var evidenceFormat = EvidenceImageFormat.current
+    @State private var specFetchScript = SpecFile.fetchScript
     @State private var sessionsWarm = max(1, min(6, UserDefaults.standard.object(forKey: "sessionsWarm") as? Int ?? 3))
 
     // Sidebar badges
@@ -443,6 +445,44 @@ struct SettingsView: View {
                     isOn: $postVerdict
                 )
                 .onChange(of: postVerdict) { _, on in PullVerdict.auto = on }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Criterion evidence image format")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(SettingsTheme.ink)
+                            Text("Format for still frames captured when an agent checks a spec criterion. WebP uses cwebp when installed, else PNG.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(SettingsTheme.mute)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Picker("", selection: $evidenceFormat) {
+                            ForEach(EvidenceImageFormat.allCases, id: \.self) { fmt in
+                                Text(fmt.label).tag(fmt)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 180)
+                        .onChange(of: evidenceFormat) { _, fmt in EvidenceImageFormat.current = fmt }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Local Spec Fetch Script (optional)")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(SettingsTheme.ink)
+                    Text("Executable script run with GREENROOM_SPEC_REF / GREENROOM_SPEC_URL to fetch Jira tickets, PRDs, or ERDs using your own CLI and credentials. Greenroom never contacts external trackers.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(SettingsTheme.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                    TextField("~/bin/fetch-spec.sh", text: $specFetchScript)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .onChange(of: specFetchScript) { _, val in SpecFile.fetchScript = val }
+                }
             }
 
             SettingsCard {

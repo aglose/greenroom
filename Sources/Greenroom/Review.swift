@@ -13,6 +13,10 @@ struct SessionPanelState: Equatable {
         /// The moment in the recording, when there is one that can be played now.
         var recording: String?
         var second: Double?
+        /// A still frame captured when `check` ticked this criterion.
+        var picture: String?
+        /// True when a pre-fix bug reproduction was recorded (`Reproduced ✗ → Fixed ✓`).
+        var reproduced = false
     }
     struct Comment: Equatable, Identifiable {
         var id: String
@@ -28,6 +32,22 @@ struct SessionPanelState: Equatable {
         var tool: String
         var summary: String
         var failed: Bool
+    }
+    struct Changes: Equatable {
+        /// "2 screens changed", "No screens changed", "Walking app (5 of 12 screens)…".
+        var line: String
+        /// Tooltip / subtitle: "2 added, 1 changed against main at 53ffe80".
+        var detail: String
+        var hasDiff: Bool
+        var crashes: Int
+    }
+    struct Walkthrough: Equatable {
+        var active: Bool
+        var step: Int
+        var total: Int
+        var note: String
+        var status: String
+        var canReplay: Bool
     }
     enum Verdict: Equatable { case none, asked, ready, approved, changes }
 
@@ -47,10 +67,16 @@ struct SessionPanelState: Equatable {
     var specTitle: String?
     var specText = ""
     var specLink: String?
-    /// Where the spec is from: "From specs/HS-12.md · committed", or "Declared by the agent".
+    /// Relative path in the worktree when the spec came from a repo file (clickable to open in editor).
+    var specFile: String?
+    /// Where the spec is from: "From specs/HS-12.md · committed", "From Jira PROJ-1234", or "Declared by the agent".
     var specSource = ""
     /// The file is not as the repository has it: what the person reads here is not yet what a pull request shows.
     var specSourceWarns = false
+    /// Candidate spec files discovered in the worktree when no spec is attached yet.
+    var discoveredSpecs: [String] = []
+    /// Reproduction steps from a bug-fix spec (`## Reproduction`).
+    var reproduction: [String] = []
     /// Criteria taken out after they had been checked, a line each.
     var dropped: [String] = []
     var criteria: [Criterion] = []
@@ -58,6 +84,10 @@ struct SessionPanelState: Equatable {
     var calls: [Call] = []
     var steps: [LoopStep] = []
     var hasSimulator = false
+    /// What the walk / Changes comparison found for this session's build, when known.
+    var changes: Changes?
+    /// An active or recently completed guided walkthrough (`highlight` steps) on the session's simulator.
+    var walkthrough: Walkthrough?
     /// The scripts its agent proposed, waiting for the person.
     var scripts: [ScriptProposal] = []
 }
@@ -91,6 +121,8 @@ final class SessionPanelModel: ObservableObject {
     /// The person pressed Request Changes with nothing written: the comment box is brought to them, and its
     /// button asks for the changes.
     @Published var askingChanges = false
+    /// Set by clicking a step in the loop strip to scroll the Session panel to that card ("verdict", "spec", "tell").
+    @Published var scrollRequest: (id: String, nonce: Int)?
 
     var onApprove: (() -> Void)?
     var onRequestChanges: (() -> Void)?
@@ -101,7 +133,16 @@ final class SessionPanelModel: ObservableObject {
     var onPost: (() -> Void)?
     var onOpenPosted: (() -> Void)?
     var onAskForPull: (() -> Void)?
+    var onOpenChanges: (() -> Void)?
+    var onWalkthroughNext: (() -> Void)?
+    var onWalkthroughDismiss: (() -> Void)?
+    var onWalkthroughReplay: (() -> Void)?
     var onPlay: ((SessionPanelState.Criterion) -> Void)?
+    var onOpenPicture: ((SessionPanelState.Criterion) -> Void)?
+    var onChallengeCriterion: ((SessionPanelState.Criterion) -> Void)?
+    var onOpenSpecFile: (() -> Void)?
+    var onAttachSpecFile: ((String) -> Void)?
+    var onAttachExternalSpec: (() -> Void)?
     var onOpen: ((String) -> Void)?
     var onOpenPull: (() -> Void)?
     var onAllAgents: (() -> Void)?
@@ -118,6 +159,7 @@ final class LoopStripModel: ObservableObject {
     @Published var take = ""
     var onOpen: (() -> Void)?
     var onTake: (() -> Void)?
+    var onStep: ((String) -> Void)?
 }
 
 /// The review side of the window: the session panel in the right slot, the loop strip over the stage, a comment
@@ -149,6 +191,12 @@ final class ReviewController {
     private(set) var pinTarget: (worktree: String, sim: Simulator, nodes: [ScreenNode], screen: String)?
     private let queue = DispatchQueue(label: "greenroom-review")
     private var players: [NSWindow] = []
+    private var highlightObserver: NSObjectProtocol?
+    private var scrollNonce = 0
+
+    deinit {
+        if let obs = highlightObserver { NotificationCenter.default.removeObserver(obs) }
+    }
 
     init(workbench: Workbench) {
         self.workbench = workbench
@@ -164,7 +212,28 @@ final class ReviewController {
             NSWorkspace.shared.open(url)
         }
         model.onAskForPull = { [weak self] in self?.askForPull() }
+        model.onOpenChanges = { [weak self] in
+            guard let s = self?.session else { return }
+            self?.workbench.showChanges(of: s)
+        }
+        model.onWalkthroughNext = { [weak self] in
+            guard let s = self?.session else { return }
+            self?.sessions.simulator(for: s)?.highlights?.next()
+        }
+        model.onWalkthroughDismiss = { [weak self] in
+            guard let s = self?.session else { return }
+            self?.sessions.simulator(for: s)?.highlights?.dismiss()
+        }
+        model.onWalkthroughReplay = { [weak self] in
+            guard let s = self?.session else { return }
+            self?.sessions.simulator(for: s)?.highlights?.replay()
+        }
         model.onPlay = { [weak self] c in self?.play(c) }
+        model.onOpenPicture = { [weak self] c in self?.openPicture(c) }
+        model.onChallengeCriterion = { [weak self] c in self?.challengeCriterion(c) }
+        model.onOpenSpecFile = { [weak self] in self?.openSpecFile() }
+        model.onAttachSpecFile = { [weak self] rel in self?.attachSpecFile(rel) }
+        model.onAttachExternalSpec = { [weak self] in self?.promptExternalSpec() }
         model.onOpen = { raw in if let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) } }
         model.onOpenPull = { [weak self] in
             guard let s = self?.session, let url = self?.info(s)?.url ?? s.githubPR?.url else { return }
@@ -172,6 +241,12 @@ final class ReviewController {
         }
         strip.onOpen = { [weak self] in self?.workbench.showSession() }
         strip.onTake = { [weak self] in self?.toggleTakeOver() }
+        strip.onStep = { [weak self] name in self?.openLoopStep(name) }
+        highlightObserver = NotificationCenter.default.addObserver(forName: Highlights.changed, object: nil, queue: .main) { [weak self] note in
+            guard let self, let s = self.session, let sim = self.sessions.simulator(for: s),
+                  note.object == nil || (note.object as AnyObject?) === sim else { return }
+            self.reload()
+        }
         if Engine.agentCheck { watchForCheck() }
     }
 
@@ -226,6 +301,45 @@ final class ReviewController {
         if stripView.isHidden == on {
             stripView.isHidden = !on
             onStrip?(on)
+        }
+    }
+
+    /// Click on one of the six stages in the loop strip (Spec, Code, Build, Run, Verify, Review): jumps straight
+    /// to that stage's detail (the Session panel card, pull request, build job/CI run, simulator, or Changes).
+    func openLoopStep(_ name: String) {
+        guard let s = session else { return }
+        func focusPanel(_ target: String) {
+            workbench.showSession()
+            scrollNonce += 1
+            model.scrollRequest = (target, scrollNonce)
+        }
+        switch name {
+        case "Spec":
+            focusPanel("spec")
+        case "Code":
+            if let url = info(s)?.url ?? s.githubPR?.url { NSWorkspace.shared.open(url) } else { focusPanel("verdict") }
+        case "Build":
+            if sessions.buildQueue.job(for: s) != nil {
+                workbench.showJobs(nil)
+            } else if let e = sessions.ciWatch.entry(for: s.worktree.path), e.sha == s.head,
+                      let raw = (e.failed ?? e.runs.first(where: \.active) ?? e.runs.first)?.url,
+                      let url = URL(string: raw), ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                NSWorkspace.shared.open(url)
+            } else {
+                workbench.showJobs(nil)
+            }
+        case "Run":
+            if let sim = sessions.simulator(for: s) { workbench.select(sim) } else { focusPanel("verdict") }
+        case "Verify":
+            if let entry = sessions.evidence.entry(of: s.worktree.path), entry.changed != nil {
+                workbench.showChanges(of: s)
+            } else {
+                focusPanel("spec")
+            }
+        case "Review":
+            focusPanel("verdict")
+        default:
+            workbench.showSession()
         }
     }
 
@@ -310,9 +424,13 @@ final class ReviewController {
             st.specTitle = spec.title
             st.specText = spec.text
             st.specLink = spec.link
+            st.specFile = spec.file
+            st.reproduction = spec.reproduction ?? []
             if let file = spec.file {
                 st.specSource = "From \(file)" + (spec.fileState.map { " · " + $0.words } ?? "")
                 st.specSourceWarns = spec.fileState != nil && spec.fileState != .committed
+            } else if let ext = spec.externalLabel {
+                st.specSource = "From \(ext)"
             } else {
                 st.specSource = "Declared by the agent"
             }
@@ -321,17 +439,30 @@ final class ReviewController {
             st.criteria = spec.criteria.enumerated().map { i, c in
                 var detail = ""
                 switch c.state {
-                case .none: detail = "Not checked yet"
-                case .passed: detail = "Passed" + (c.at.map { " " + Self.ago($0) } ?? "") + (c.said.map { " · the agent's word" + ($0.isEmpty ? "" : ": " + $0) } ?? "")
-                case .failed: detail = "Failed" + (c.at.map { " " + Self.ago($0) } ?? "") + (c.note.map { " · " + $0 } ?? "")
+                case .none:
+                    detail = c.repro != nil ? "Reproduced ✗ · awaiting fix" : "Not checked yet"
+                case .passed:
+                    let base = c.repro != nil ? "Reproduced ✗ → Fixed ✓" : "Passed"
+                    let via = c.proof.map { " · via \($0)" } ?? ""
+                    let word = c.said.map { " · the agent's word" + ($0.isEmpty ? "" : ": " + $0) } ?? ""
+                    detail = base + (c.at.map { " " + Self.ago($0) } ?? "") + via + word
+                case .failed:
+                    let via = c.proof.map { " · via \($0)" } ?? ""
+                    detail = "Failed" + (c.at.map { " " + Self.ago($0) } ?? "") + via + (c.note.map { " · " + $0 } ?? "")
                 }
                 if c.state != .none, let on = c.on(build) { detail += " · " + on }
-                if c.state != .none, work.checkedByAnother(c) { detail += " · by a second agent" }
+                if c.state != .none, work.checkedByAnother(c) {
+                    detail += c.subagent == true ? " · by a verifier subagent" : " · by a second agent"
+                }
                 // A recording still being written cannot be played yet.
                 let playable = c.recording.map { $0 != live && FileManager.default.fileExists(atPath: $0) } ?? false
+                let hasPic = c.picture.map { FileManager.default.fileExists(atPath: $0) } ?? false
                 return SessionPanelState.Criterion(id: i, text: c.text, state: c.state, detail: detail,
-                                                   recording: playable ? c.recording : nil, second: playable ? c.second : nil)
+                                                   recording: playable ? c.recording : nil, second: playable ? c.second : nil,
+                                                   picture: hasPic ? c.picture : nil, reproduced: c.repro != nil)
             }
+        } else {
+            st.discoveredSpecs = SpecFile.discover(in: s.worktree)
         }
         st.comments = work.comments.suffix(30).map { c in
             let how: String
@@ -352,8 +483,52 @@ final class ReviewController {
             SessionPanelState.Call(id: i, time: f.string(from: e.time), tool: e.tool, summary: e.summary, failed: e.failed)
         }
         st.steps = sessions.loop(for: s)
+        st.changes = Self.changesSummary(for: sessions.evidence.entry(of: path))
+        st.walkthrough = Self.walkthroughSummary(for: sessions.simulator(for: s)?.highlights)
         st.scripts = ScriptProposals.shared.pending(worktree: path)
         return st
+    }
+
+    static func changesSummary(for entry: Evidence.Entry?) -> SessionPanelState.Changes? {
+        guard let entry else { return nil }
+        switch entry.status {
+        case .done(let screens, let crashes, let unfinished):
+            if let changed = entry.changed {
+                var line = changed == 0 ? "No screens changed" : "\(changed) screen\(changed == 1 ? "" : "s") changed"
+                if crashes > 0 { line += " · \(crashes) crash\(crashes == 1 ? "" : "es")" }
+                return SessionPanelState.Changes(line: line, detail: entry.changedWords ?? "\(screens) screens walked", hasDiff: changed > 0, crashes: crashes)
+            }
+            if crashes > 0 {
+                return SessionPanelState.Changes(line: "\(crashes) crash\(crashes == 1 ? "" : "es") in walk", detail: "\(screens) screens walked", hasDiff: true, crashes: crashes)
+            }
+            let line = "\(screens) screen\(screens == 1 ? "" : "s") walked" + (unfinished ? " (unfinished)" : "")
+            return SessionPanelState.Changes(line: line, detail: entry.changedWords ?? "", hasDiff: false, crashes: 0)
+        case .walking(_, let known):
+            let line = known > 0 ? "Walking app (\(entry.explored) of \(known) screens)…" : "Walking app…"
+            return SessionPanelState.Changes(line: line, detail: "", hasDiff: false, crashes: 0)
+        case .queued:
+            return SessionPanelState.Changes(line: "Screen walk queued", detail: "", hasDiff: false, crashes: 0)
+        case .needsSignIn:
+            return SessionPanelState.Changes(line: "Screen walk needs sign-in", detail: "", hasDiff: false, crashes: 0)
+        case .failed, .stopped:
+            return nil
+        }
+    }
+
+    static func walkthroughSummary(for h: Highlights?) -> SessionPanelState.Walkthrough? {
+        guard let h else { return nil }
+        if h.stepsOn {
+            let note = h.steps[h.index].first?.note ?? ""
+            return SessionPanelState.Walkthrough(active: true, step: h.index + 1, total: h.steps.count, note: note, status: "Step \(h.index + 1) of \(h.steps.count)", canReplay: false)
+        }
+        guard h.canReplay, h.replayCount > 0 else { return nil }
+        let status: String
+        switch h.last?.end {
+        case .finished?: status = "Walkthrough completed (\(h.replayCount) steps)"
+        case .dismissed?: status = "Walkthrough dismissed (\(h.replayCount) steps)"
+        default: status = "Walkthrough ready (\(h.replayCount) steps)"
+        }
+        return SessionPanelState.Walkthrough(active: false, step: 0, total: h.replayCount, note: "", status: status, canReplay: true)
     }
 
     // MARK: The person's answer
@@ -517,6 +692,130 @@ final class ReviewController {
         window.makeKeyAndOrderFront(nil)
     }
 
+    /// Shows the still frame captured when a check ticked this criterion.
+    func openPicture(_ c: SessionPanelState.Criterion) {
+        guard let path = c.picture else { return }
+        let window = PictureViewer.window(file: URL(fileURLWithPath: path), title: c.text)
+        players = players.filter(\.isVisible) + [window]
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    /// Pre-fills the comment box with a reference to criterion `#N` so the person can challenge or request changes on it.
+    func challengeCriterion(_ c: SessionPanelState.Criterion) {
+        let prefix = "Regarding criterion #\(c.id + 1) (\"\(c.text)\"): "
+        if model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            model.draft = prefix
+        } else if !model.draft.contains("#\(c.id + 1)") {
+            model.draft = prefix + model.draft
+        }
+        model.askingChanges = true
+    }
+
+    /// Opens the session's repo spec file in the person's default text editor (read-only from Greenroom).
+    func openSpecFile() {
+        guard let s = session, let rel = WorkStore.shared.work(s.worktree.path).spec?.file else { return }
+        let url = s.worktree.appendingPathComponent(rel)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            workbench.say("Spec file \(rel) is no longer in this worktree", problem: true)
+            return
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    /// Attaches a discovered worktree Markdown file as the session's spec.
+    func attachSpecFile(_ relative: String) {
+        guard let s = session else { return }
+        let wt = s.worktree, path = wt.path
+        Task { @MainActor [weak self] in
+            let read = SpecFile.read(relative, in: wt)
+            switch read {
+            case .failure(let f):
+                self?.workbench.say(f.message, problem: true)
+            case .success(let r):
+                let parsed = SpecFile.parse(r.text, name: (r.relative as NSString).lastPathComponent)
+                let state = await SpecFile.state(of: r.relative, in: wt)
+                WorkStore.shared.setSpec(path, title: parsed.title, text: parsed.text, criteria: parsed.criteria,
+                                         link: parsed.link,
+                                         file: SpecFile.Source(relative: r.relative, digest: SpecFile.digest(r.text), state: state),
+                                         reproduction: parsed.reproduction)
+                self?.workbench.say("Attached spec \(r.relative) (\(parsed.criteria.count) criteria)")
+            }
+        }
+    }
+
+    /// Lets the person paste a PRD/ERD/Jira ticket, enter a ticket key/URL for their local Spec Fetch Script, or pick a Markdown file.
+    func promptExternalSpec() {
+        guard let s = session else { return }
+        let alert = NSAlert()
+        alert.messageText = "Attach Spec (PRD, ERD, or Jira Ticket)"
+        let hasScript = !SpecFile.fetchScript.isEmpty
+        alert.informativeText = hasScript
+            ? "Paste Markdown/text from a PRD, ERD, or Jira ticket, OR enter a single ticket key/URL (e.g. PROJ-123) to run your local Spec Fetch Script."
+            : "Paste Markdown or plain text from a PRD, ERD, or Jira ticket (Greenroom parses headings, Acceptance Criteria, Reproduction, and Ticket links)."
+        alert.addButton(withTitle: "Attach")
+        alert.addButton(withTitle: "Choose File…")
+        alert.addButton(withTitle: "Cancel")
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 180))
+        scroll.hasVerticalScroller = true
+        scroll.borderType = .bezelBorder
+        let tv = NSTextView(frame: scroll.bounds)
+        tv.isEditable = true
+        tv.isRichText = false
+        tv.font = .systemFont(ofSize: 12)
+        scroll.documentView = tv
+        alert.accessoryView = scroll
+        alert.window.initialFirstResponder = tv
+        let resp = alert.runModal()
+        if resp == .alertSecondButtonReturn {
+            let panel = NSOpenPanel()
+            panel.directoryURL = s.worktree
+            panel.allowedContentTypes = [.plainText]
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = false
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            let wt = s.worktree.resolvingSymlinksInPath().standardizedFileURL
+            let chosen = url.resolvingSymlinksInPath().standardizedFileURL
+            let prefix = wt.path.hasSuffix("/") ? wt.path : wt.path + "/"
+            if chosen.path.hasPrefix(prefix) {
+                attachSpecFile(String(chosen.path.dropFirst(prefix.count)))
+            } else if let text = try? String(contentsOf: chosen, encoding: .utf8) {
+                let parsed = SpecFile.parse(text, name: chosen.lastPathComponent)
+                WorkStore.shared.setSpec(s.worktree.path, title: parsed.title, text: parsed.text, criteria: parsed.criteria,
+                                         link: parsed.link, source: "doc", sourceId: chosen.lastPathComponent, reproduction: parsed.reproduction)
+                workbench.say("Attached spec \(chosen.lastPathComponent) (\(parsed.criteria.count) criteria)")
+            }
+            return
+        }
+        guard resp == .alertFirstButtonReturn else { return }
+        let raw = tv.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return }
+        // A single-line ticket key or URL with a configured local Spec Fetch Script runs that script off the main thread.
+        if !raw.contains("\n"), hasScript {
+            let wt = s.worktree, branch = s.branch
+            workbench.say("Fetching spec \(raw)…")
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let result = SpecFile.fetchExternal(ref: raw, worktree: wt, branch: branch)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    switch result {
+                    case .failure(let f): self.workbench.say(f.message, problem: true)
+                    case .success(let ext):
+                        WorkStore.shared.setSpec(wt.path, title: ext.parsed.title, text: ext.parsed.text, criteria: ext.parsed.criteria,
+                                                 link: ext.parsed.link, source: ext.source ?? "external", sourceId: ext.sourceId,
+                                                 reproduction: ext.parsed.reproduction)
+                        self.workbench.say("Attached spec \(ext.parsed.title) (\(ext.parsed.criteria.count) criteria)")
+                    }
+                }
+            }
+            return
+        }
+        let parsed = SpecFile.parse(raw, name: "Pasted Spec")
+        let inferred = SpecFile.inferSource(ref: parsed.link ?? raw, link: parsed.link)
+        WorkStore.shared.setSpec(s.worktree.path, title: parsed.title, text: parsed.text, criteria: parsed.criteria,
+                                 link: parsed.link, source: inferred == "external" ? "pasted" : inferred, reproduction: parsed.reproduction)
+        workbench.say("Attached spec \(parsed.title) (\(parsed.criteria.count) criteria)")
+    }
+
     // MARK: Merge
 
     private func info(_ s: Session) -> Merger.Info? {
@@ -596,7 +895,9 @@ final class ReviewController {
     /// The comment for a session as it stands, and what it is of.
     private func verdict(of s: Session, info: Merger.Info) -> (body: String, signature: String) {
         let work = WorkStore.shared.work(s.worktree.path)
-        let body = PullVerdict.markdown(work, head: s.head, build: sessions.currentBuild(of: s)?.key, repository: PullVerdict.repository(of: info.url))
+        let entry = sessions.evidence.entry(of: s.worktree.path)
+        let body = PullVerdict.markdown(work, head: s.head, build: sessions.currentBuild(of: s)?.key,
+                                        repository: PullVerdict.repository(of: info.url), changes: entry)
         return (body, PullVerdict.signature(work, head: s.head))
     }
 

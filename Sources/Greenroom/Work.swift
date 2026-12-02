@@ -1,4 +1,97 @@
+import AppKit
 import Foundation
+
+/// Format used for per-criterion still frames captured when `check` ticks a spec criterion (docs/SDLC-PLAN.md, S3).
+/// Kept locally under the build's evidence folder (`evidence/<build key>/checks/`).
+enum EvidenceImageFormat: String, Codable, CaseIterable {
+    case jpeg, png, webp
+
+    static let key = "evidenceImageFormat"
+
+    static var current: EvidenceImageFormat {
+        get { CheckedDefault.string(key).flatMap(Self.init(rawValue:)) ?? .jpeg }
+        set { CheckedDefault.set(newValue.rawValue, key) }
+    }
+
+    var label: String {
+        switch self {
+        case .jpeg: return "JPEG"
+        case .png: return "PNG"
+        case .webp: return "WebP"
+        }
+    }
+
+    var fileExtension: String {
+        switch self {
+        case .jpeg: return "jpg"
+        case .png: return "png"
+        case .webp: return "webp"
+        }
+    }
+
+    /// `cwebp` on standard Mac install paths, when present.
+    static func cwebpPath() -> String? {
+        for p in ["/opt/homebrew/bin/cwebp", "/usr/local/bin/cwebp", "/usr/bin/cwebp"] {
+            if FileManager.default.isExecutableFile(atPath: p) { return p }
+        }
+        return nil
+    }
+
+    /// Downscales `cg` to at most `maxSize` px on its longest side and encodes it in `format`.
+    /// Runs off the main thread. For `.webp`, uses `cwebp` when available and falls back cleanly to `.png` otherwise.
+    static func encode(_ cg: CGImage, format: EvidenceImageFormat = .current, maxSize: Int = 720) -> (data: Data, ext: String)? {
+        let longest = max(cg.width, cg.height)
+        guard longest > 0 else { return nil }
+        let scale = longest > maxSize ? CGFloat(maxSize) / CGFloat(longest) : 1
+        let w = max(1, Int((CGFloat(cg.width) * scale).rounded()))
+        let h = max(1, Int((CGFloat(cg.height) * scale).rounded()))
+        let image: CGImage
+        if scale < 1 {
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.interpolationQuality = .high
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            guard let scaled = ctx.makeImage() else { return nil }
+            image = scaled
+        } else {
+            image = cg
+        }
+        let rep = NSBitmapImageRep(cgImage: image)
+        switch format {
+        case .jpeg:
+            guard let d = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.82]) else { return nil }
+            return (d, "jpg")
+        case .png:
+            guard let d = rep.representation(using: .png, properties: [:]) else { return nil }
+            return (d, "png")
+        case .webp:
+            guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
+            if let bin = cwebpPath(), let webp = encodeWebP(png: png, cwebp: bin) { return (webp, "webp") }
+            return (png, "png")
+        }
+    }
+
+    private static func encodeWebP(png: Data, cwebp: String) -> Data? {
+        let tmp = FileManager.default.temporaryDirectory
+        let id = UUID().uuidString
+        let inURL = tmp.appendingPathComponent("gr-ev-\(id).png")
+        let outURL = tmp.appendingPathComponent("gr-ev-\(id).webp")
+        defer {
+            try? FileManager.default.removeItem(at: inURL)
+            try? FileManager.default.removeItem(at: outURL)
+        }
+        guard (try? png.write(to: inURL, options: .atomic)) != nil else { return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: cwebp)
+        p.arguments = ["-q", "82", "-quiet", inURL.path, "-o", outURL.path]
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        do { try p.run(); p.waitUntilExit() } catch { return nil }
+        guard p.terminationStatus == 0, let out = try? Data(contentsOf: outURL), out.count > 12 else { return nil }
+        return out
+    }
+}
 
 /// What Greenroom knows of the work in one session (docs/AGENT-FIRST-SPEC.md, "The window"): the checks its agent
 /// ran, when its turn last ended, what it asked for that only the person can give, and when the person last dealt
@@ -22,6 +115,15 @@ struct Work: Codable, Equatable {
     struct Spec: Codable, Equatable {
         struct Criterion: Codable, Equatable {
             enum State: String, Codable { case none, passed, failed }
+            /// A pre-fix reproduction recorded via `check(phase: "repro")` or `replay(phase: "repro")` (docs/SDLC-PLAN.md, S6).
+            struct Repro: Codable, Equatable {
+                var at: Date
+                var build: String?
+                var why: String?
+                var recording: String?
+                var second: Double?
+                var picture: String?
+            }
             var text: String
             var state: State = .none
             /// What the check said when it failed.
@@ -32,6 +134,12 @@ struct Work: Codable, Equatable {
             /// The recording the moment can be seen in, and the second in it.
             var recording: String?
             var second: Double?
+            /// A still frame captured when `check` ticked this criterion (`evidence/<build>/checks/...`).
+            var picture: String?
+            /// Machine-observed proof channel when not screen text ("network", "accessibility", "tests", "snapshots", "replay", "changes").
+            var proof: String?
+            /// Recorded pre-fix bug reproduction (`Reproduced ✗ → Fixed ✓`).
+            var repro: Repro?
             /// Set when the verdict is the agent's own judgement and nothing Greenroom saw: what it said of it ("" when
             /// it said nothing more). Nil: texts seen on screen.
             var said: String?
@@ -40,6 +148,8 @@ struct Work: Codable, Equatable {
             /// That agent was a second one: it ran beside an agent that built the app or declared the spec, and was
             /// not one of them. Whether it still counts is asked of `Work.checkedByAnother`.
             var other: Bool?
+            /// True when the independent verifier was a subagent inside the same harness rather than a separate session (S9).
+            var subagent: Bool?
             /// Set when it was checked on a simulator that is not the session's: what that one runs (its APK's file
             /// name, never a path). `build` is then nil: an APK from anywhere is not claimed to be the session's build.
             var beside: String?
@@ -68,13 +178,39 @@ struct Work: Codable, Equatable {
         var link: String?
         var at: Date
         /// The file of the worktree it was read from (`spec` with `file`), a digest of what was read, and how the
-        /// file stood in git then. Nil: the agent declared it in its own words.
+        /// file stood in git then. Nil: the agent declared it in its own words or it came from a 3rd-party source.
         var file: String?
         var fileDigest: String?
         var fileState: SpecFile.State?
+        /// 3rd-party spec provenance ("jira", "prd", "erd", "linear", "notion", "confluence", "github-issue", "pasted", "doc")
+        /// and optional identifier (e.g. "PROJ-1234") (docs/SDLC-PLAN.md, S5).
+        var source: String?
+        var sourceId: String?
+        /// Steps under `## Reproduction` when a bug-fix spec includes them (docs/SDLC-PLAN.md, S6).
+        var reproduction: [String]?
         /// What was taken out after it had been checked: the person is shown it, so a criterion that failed cannot
         /// leave a spec unseen. Optional so a file written before it existed still reads.
         var dropped: [Dropped]?
+
+        /// Human-readable label for a 3rd-party spec source ("Jira PROJ-1234", "PRD", "ERD", "Pasted spec").
+        var externalLabel: String? {
+            guard let source, !source.isEmpty else { return nil }
+            let name: String
+            switch source.lowercased() {
+            case "jira": name = "Jira"
+            case "prd": name = "PRD"
+            case "erd": name = "ERD"
+            case "linear": name = "Linear"
+            case "notion": name = "Notion"
+            case "confluence": name = "Confluence"
+            case "github-issue", "github": name = "GitHub Issue"
+            case "pasted": name = "Pasted spec"
+            case "doc": name = "Document"
+            default: name = source.capitalized
+            }
+            if let sourceId, !sourceId.isEmpty { return "\(name) \(sourceId)" }
+            return name
+        }
 
         /// The criteria a `check` named: numbers (1 is the first, several as "2,3") or a criterion's text. Answers
         /// their indices, and the words that matched none.
@@ -251,7 +387,8 @@ final class WorkStore {
     /// `said`: the verdict is the agent's own word, and what it said. `by`: the agent, and `other` whether it is a
     /// second one (AgentReviewTools.noteCheck).
     func noteCheck(_ worktree: String, passed: Bool, summary: String, build: String?, criteria: [Int] = [], why: String? = nil,
-                   moment: (recording: String, second: Double)? = nil, said: String? = nil, by: String? = nil, other: Bool = false,
+                   moment: (recording: String, second: Double)? = nil, picture: String? = nil, proof: String? = nil,
+                   said: String? = nil, by: String? = nil, other: Bool = false, subagent: Bool = false,
                    beside: String? = nil) {
         change(worktree) { w in
             let now = Self.now()
@@ -264,12 +401,40 @@ final class WorkStore {
                 w.spec?.criteria[i].build = build
                 w.spec?.criteria[i].recording = moment?.recording
                 w.spec?.criteria[i].second = moment?.second
+                if let picture { w.spec?.criteria[i].picture = picture }
+                w.spec?.criteria[i].proof = proof
                 w.spec?.criteria[i].said = said
                 w.spec?.criteria[i].by = by
                 w.spec?.criteria[i].other = other ? true : nil
+                w.spec?.criteria[i].subagent = (other && subagent) ? true : nil
                 w.spec?.criteria[i].beside = beside
             }
         }
+    }
+
+    /// Records a pre-fix bug reproduction (`phase: "repro"`) on criteria so a later pass shows `Reproduced ✗ → Fixed ✓`.
+    func noteRepro(_ worktree: String, build: String?, criteria: [Int], why: String?, moment: (recording: String, second: Double)? = nil, picture: String? = nil) {
+        change(worktree) { w in
+            let now = Self.now()
+            let r = Work.Spec.Criterion.Repro(at: now, build: build, why: why, recording: moment?.recording, second: moment?.second, picture: picture)
+            for i in criteria where w.spec?.criteria.indices.contains(i) == true {
+                w.spec?.criteria[i].repro = r
+            }
+        }
+    }
+
+    /// Folder for still frames captured when `check` ticks a criterion: under the build's evidence folder when known
+    /// (pruned with the build), else under `work/checks/<slot>/`.
+    func checkEvidenceFolder(for worktree: String, build: String?) -> URL? {
+        if let build, !build.isEmpty {
+            let dir = SessionStore.shared.root.appendingPathComponent("evidence/\(build)/checks", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            return dir
+        }
+        guard let folder else { return nil }
+        let dir = folder.appendingPathComponent("checks/\(SessionStore.slot(for: URL(fileURLWithPath: worktree)))", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return dir
     }
 
     /// How many criteria taken out of a spec are remembered.
@@ -278,7 +443,8 @@ final class WorkStore {
     /// `spec`: what the session is for. Declared again it replaces the one before; a criterion whose words did not
     /// change keeps its tick. One that had been checked and is no longer there is remembered as taken out, until
     /// its words are back (and it then stands as it stood). `file`: the file of the worktree it was read from.
-    func setSpec(_ worktree: String, title: String, text: String, criteria: [String], link: String?, file: SpecFile.Source? = nil) {
+    func setSpec(_ worktree: String, title: String, text: String, criteria: [String], link: String?,
+                 file: SpecFile.Source? = nil, source: String? = nil, sourceId: String? = nil, reproduction: [String]? = nil) {
         change(worktree) { w in
             let old = w.spec?.criteria ?? []
             let now = Self.now()
@@ -293,7 +459,9 @@ final class WorkStore {
             for c in old where c.state != .none && !criteria.contains(c.text) { dropped.append(Work.Spec.Dropped(text: c.text, state: c.state, at: now, beside: c.beside)) }
             if dropped.count > Self.keptDropped { dropped.removeFirst(dropped.count - Self.keptDropped) }
             w.spec = Work.Spec(title: title, text: text, criteria: next, link: link, at: now, file: file?.relative, fileDigest: file?.digest,
-                               fileState: file?.state, dropped: dropped.isEmpty ? nil : dropped)
+                               fileState: file?.state, source: source, sourceId: sourceId,
+                               reproduction: reproduction?.isEmpty == false ? reproduction : nil,
+                               dropped: dropped.isEmpty ? nil : dropped)
         }
     }
 

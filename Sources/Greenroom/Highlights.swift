@@ -82,6 +82,8 @@ final class Highlights {
     private(set) var steps: [[Highlight]] = []
     /// Steps the person walks, one shown at a time; false for the marks of one screen, all shown together.
     private(set) var isPath = false
+    /// The last guided path shown on this simulator, kept so the person can replay it from the Session panel.
+    private var savedPath: (steps: [[Highlight]], dims: Bool)?
     private(set) var index = 0
     /// Counts up whenever other marks are to be drawn (shown, a step on, ended): the drawing is made anew then, and
     /// only moved otherwise.
@@ -103,6 +105,9 @@ final class Highlights {
     /// Whether the note of the step shown has a way on: a path's step, done by hand.
     var stepsOn: Bool { isPath && isShowing }
     var isLast: Bool { index + 1 >= steps.count }
+    /// Whether a previously shown guided walkthrough can be replayed from the Session panel.
+    var canReplay: Bool { !isShowing && savedPath != nil }
+    var replayCount: Int { savedPath?.steps.count ?? 0 }
 
     // What it reads the screen through: a simulator's, or a check's made-up one.
     var framesShown: () -> Int = { 0 }
@@ -162,6 +167,7 @@ final class Highlights {
         guard !steps.isEmpty, steps.allSatisfy({ !$0.isEmpty }) else { return }
         self.steps = steps
         isPath = path
+        if path { savedPath = (steps, dims) }
         self.dims = dims
         index = 0
         generation += 1
@@ -190,6 +196,19 @@ final class Highlights {
     func next() {
         guard stepsOn else { return }
         advance(quiet: 0)
+    }
+
+    /// Replays the last guided walkthrough shown on this simulator, starting from step 1.
+    func replay(nodes: [ScreenNode]? = nil) {
+        guard let saved = savedPath, alive() else { return }
+        if let nodes {
+            show(saved.steps, path: true, seconds: nil, dims: saved.dims, nodes: nodes)
+        } else {
+            askNodes { [weak self] current in
+                guard let self, let saved = self.savedPath, self.alive() else { return }
+                self.show(saved.steps, path: true, seconds: nil, dims: saved.dims, nodes: current)
+            }
+        }
     }
 
     private func end(_ how: End) {

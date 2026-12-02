@@ -37,6 +37,9 @@ final class AgentTools {
     struct Connection {
         var cwd: URL?
         var parent: Int32?
+        /// Optional subagent/verifier identifier (`X-Greenroom-Agent-Id` / `GREENROOM_AGENT_ID` / `GREENROOM_AGENT_ROLE`)
+        /// so a QA/verifier subagent inside a single harness can be distinguished from the author (docs/SDLC-PLAN.md, S9).
+        var agentId: String? = nil
         var session: Session?
         /// With no session: why the folder's repository was not added by this call (AgentAdoption), for the answer.
         var why: String?
@@ -45,10 +48,17 @@ final class AgentTools {
         /// The worktrees (paths) this connection's calls have named: a call that drives one's simulator is that session's.
         var worktrees: Set<String> = []
 
+        /// True when this connection carries a distinct subagent identifier inside a parent harness process.
+        var isSubagent: Bool { agentId != nil && parent != nil }
+
         /// The agent behind the connection, as far as Greenroom can tell one from another: its process, named by
-        /// its id and when it started (an id alone is given to another process in time). Subagents of one harness
-        /// share it; a second session, or another harness, has its own. Nil: an older shim said none.
-        var agent: String? { parent.map { pid in AgentTools.started(pid).map { "\(pid)@\($0)" } ?? String(pid) } }
+        /// its id and when it started (an id alone is given to another process in time), plus `#agentId` when a
+        /// subagent/verifier identity was provided. Nil: an older shim said none.
+        var agent: String? {
+            let base = parent.map { pid in AgentTools.started(pid).map { "\(pid)@\($0)" } ?? String(pid) }
+            if let base, let agentId { return "\(base)#\(agentId)" }
+            return base ?? agentId
+        }
     }
 
     /// The second a process started in, as the system has it. Nil: there is no such process.
@@ -62,7 +72,8 @@ final class AgentTools {
 
     /// Whether an agent's process still runs: that process, not a later one with its id.
     static func alive(_ agent: String) -> Bool {
-        let parts = agent.split(separator: "@")
+        let proc = String(agent.split(separator: "#", maxSplits: 1).first ?? "")
+        let parts = proc.split(separator: "@")
         guard let pid = parts.first.flatMap({ Int32($0) }), pid > 0 else { return false }
         guard parts.count == 2, let start = Int(parts[1]) else { return kill(pid, 0) == 0 || errno == EPERM }
         return started(pid) == start
@@ -331,6 +342,7 @@ final class AgentTools {
             + "give criterion with passed and note instead of visible and absent: it is shown as your word, and needs no simulator (sim says which one you looked at).",
          schema(["visible": strings, "absent": strings, "exact": exact,
                  "criterion": ["type": "string", "description": "the criterion's number in the spec (1 is the first; several as \"2,3\") or its text"],
+                 "phase": ["type": "string", "enum": ["repro", "verify"], "description": "repro records that a bug criterion failed before the fix (Red -> Green proof); verify (default) records the post-fix check"],
                  "passed": ["type": "boolean", "description": "with criterion and no visible or absent: your own judgement"],
                  "note": ["type": "string", "description": "with passed: what you saw, in a few words"], "worktree": worktree])),
         ("wait_for", "Wait until a text is on screen (or, with gone, no longer is). Answers with what changed.",
@@ -364,7 +376,10 @@ final class AgentTools {
             + "When both builds have a stored map the answer comes from history and its first line says so: no walk is started. Otherwise it walks both builds. "
             + "Screen ids in [brackets] go to screenshot's screen. An unbuilt base is answered as text saying what would build it; nothing is started.",
          schema(["base": ["type": "string", "description": "default: the workspace's base branch. Or session:BRANCH, pr:NUMBER, a branch/tag/commit, the path of an .apk, or snapshot:COMMIT (the stored map of that commit; no build needed)"],
-                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the walk goes on, and calling changes again joins it"], "worktree": worktree], sim: false)),
+                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the walk goes on, and calling changes again joins it"],
+                 "criterion": ["type": "string", "description": "tick this spec criterion from the screen diff (passes when 0 crashes; with expect_unchanged, also 0 differing screens)"],
+                 "expect_unchanged": ["type": "boolean", "description": "with criterion: require zero differing screens against base"],
+                 "worktree": worktree], sim: false)),
         ("history", "The screen maps stored for this session's repository and profile, newest first: commit, date, screens, and what changed "
             + "against the one before. With screen (a title or id) that screen's lineage over time: each commit that changed it and why. "
             + "Reads only; nothing is walked. screenshot's screen and commit show a stored picture.",
@@ -495,7 +510,19 @@ final class AgentTools {
         case "session": return text(try sessionTool(connection))
         case "build": return text(try buildTool(args, connection))
         case "link_apk": return text(try linkAPKTool(args, connection))
-        case "changes": return text(try changesTool(args, connection))
+        case "changes":
+            let out = try changesTool(args, connection)
+            guard args["criterion"] != nil else { return text(out) }
+            let lower = out.lowercased()
+            let hasCrash = lower.contains("crash:") || lower.contains("new crash") || lower.contains("crashes:") && !lower.contains("0 crashes")
+            let expectUnchanged = (args["expect_unchanged"] as? Bool) ?? false
+            let hasDiff = out.split(separator: "\n").contains { $0.hasPrefix("+ ") || $0.hasPrefix("~ ") || $0.hasPrefix("- ") || $0.hasPrefix("> ") }
+            let passed = !hasCrash && (!expectUnchanged || !hasDiff)
+            let why: String? = hasCrash ? "walk reported a crash" : (expectUnchanged && hasDiff ? "unexpected screen differences found" : nil)
+            if let extra = noteToolProof(proof: "changes", passed: passed, summary: "\(passed ? "PASS" : "FAIL") | changes", why: why, args: args, connection: connection) {
+                return text(out + "\n" + extra)
+            }
+            return text(out)
         case "history": return text(try historyTool(args, connection))
         case "launch": return text(try launch(args, connection))
         case "launch_settings": return text(try launchSettingsTool(args, connection))

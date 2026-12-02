@@ -6,6 +6,17 @@ import AppKit
 /// Everything here is counted on this Mac from what happened in Greenroom, and stays on it. Three numbers are
 /// Greenroom's own (the time, the reviews, the rounds of changes); one only the person can know, and they count it
 /// themselves (`missed`).
+/// Why a defect or rework slipped past green checks (docs/SDLC-PLAN.md, S10).
+enum EscapeReason: String, Codable, CaseIterable, Identifiable {
+    case missingSpec = "Missing spec criterion"
+    case visualLayout = "Visual / layout miss"
+    case edgeCase = "Edge-case state"
+    case agentWord = "Agent's-word check wrong"
+    case regression = "Untouched screen regression"
+
+    var id: String { rawValue }
+}
+
 struct SummaryEntry: Codable, Equatable, Identifiable {
     /// The repository's folder and the branch.
     var id: String
@@ -30,6 +41,8 @@ struct SummaryEntry: Codable, Equatable, Identifiable {
     var merged: Date?
     /// Defects the person found that the checks had passed: their own count, set in the Summary window.
     var missed = 0
+    /// Escape reason tags for rework-after-green or missed defects (docs/SDLC-PLAN.md, S10).
+    var escapes: [EscapeReason] = []
     /// The spec's criteria as they last stood: how many, passed, failed, and passed on the agent's word alone.
     var criteria = 0, passed = 0, failed = 0, words = 0
 
@@ -42,7 +55,7 @@ struct SummaryEntry: Codable, Equatable, Identifiable {
     }
 
     private enum Keys: String, CodingKey {
-        case id, repository, branch, title, link, first, last, attention, asked, rework, reworkAfterGreen, approved, merged, missed, criteria, passed, failed, words
+        case id, repository, branch, title, link, first, last, attention, asked, rework, reworkAfterGreen, approved, merged, missed, escapes, criteria, passed, failed, words
     }
 
     init(id: String, repository: String, branch: String, at: Date) {
@@ -62,6 +75,7 @@ struct SummaryEntry: Codable, Equatable, Identifiable {
         attention = (try? c.decode(TimeInterval.self, forKey: .attention)) ?? 0
         func n(_ k: Keys) -> Int { (try? c.decode(Int.self, forKey: k)) ?? 0 }
         asked = n(.asked); rework = n(.rework); reworkAfterGreen = n(.reworkAfterGreen); missed = n(.missed)
+        escapes = (try? c.decodeIfPresent([EscapeReason].self, forKey: .escapes)) ?? []
         criteria = n(.criteria); passed = n(.passed); failed = n(.failed); words = n(.words)
         approved = try? c.decodeIfPresent(Date.self, forKey: .approved)
         merged = try? c.decodeIfPresent(Date.self, forKey: .merged)
@@ -213,6 +227,21 @@ final class SummaryStore {
         changed()
     }
 
+    /// Toggles an escape reason tag on a session entry (docs/SDLC-PLAN.md, S10).
+    func toggleEscape(_ id: String, _ reason: EscapeReason) {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
+        if entries[i].escapes.contains(reason) { entries[i].escapes.removeAll { $0 == reason } }
+        else { entries[i].escapes.append(reason) }
+        changed()
+    }
+
+    /// Escape counts across all stored sessions, highest first.
+    func escapeCounts() -> [(reason: EscapeReason, count: Int)] {
+        var counts: [EscapeReason: Int] = [:]
+        for e in entries { for r in e.escapes { counts[r, default: 0] += 1 } }
+        return counts.map { ($0.key, $0.value) }.sorted { $0.count != $1.count ? $0.count > $1.count : $0.reason.rawValue < $1.reason.rawValue }
+    }
+
     func remove(_ id: String) {
         guard entries.contains(where: { $0.id == id }) else { return }
         entries.removeAll { $0.id == id }
@@ -291,6 +320,37 @@ final class SummaryStore {
             + "Rework rounds: \(rows.reduce(0) { $0 + $1.rework }). Missed by the checks: \(rows.reduce(0) { $0 + $1.missed }).")
         if issuesAt != nil {
             out.append("Issues filed about Greenroom: \(issues.count), \(issues.filter { !$0.open }.count) solved.")
+        }
+        return out.joined(separator: "\n") + "\n"
+    }
+
+    /// Retro export focused on check escapes and skill/spec improvements (zero local paths).
+    func retroMarkdown() -> String {
+        let rows = entries.sorted { $0.last > $1.last }
+        let rework = rows.reduce(0) { $0 + $1.rework }
+        let afterGreen = rows.reduce(0) { $0 + $1.reworkAfterGreen }
+        let missed = rows.reduce(0) { $0 + $1.missed }
+        let totalWords = rows.reduce(0) { $0 + $1.words }
+        let totalPassed = rows.reduce(0) { $0 + $1.passed }
+        var out = ["# Greenroom SDLC Retro", ""]
+        out.append("- Sessions: \(rows.count) (\(rows.filter { $0.merged != nil }.count) merged)")
+        out.append("- Rework rounds: \(rework) (\(afterGreen) after every criterion had passed)")
+        out.append("- Missed by checks: \(missed)")
+        if totalPassed > 0 { out.append("- Criteria passed on agent's word alone: \(totalWords) of \(totalPassed)") }
+        let counts = escapeCounts()
+        if !counts.isEmpty {
+            out.append("")
+            out.append("## Top Escape Categories")
+            for (reason, c) in counts { out.append("- **\(reason.rawValue)**: \(c)") }
+        }
+        let escaped = rows.filter { $0.missed > 0 || $0.reworkAfterGreen > 0 || !$0.escapes.isEmpty }
+        if !escaped.isEmpty {
+            out.append("")
+            out.append("## Sessions With Escapes")
+            for e in escaped {
+                let tags = e.escapes.isEmpty ? "untagged" : e.escapes.map(\.rawValue).joined(separator: ", ")
+                out.append("- **\(e.title)** (\(e.repository), `\(e.branch)`): \(e.reworkAfterGreen) rework-after-green, \(e.missed) missed — \(tags)")
+            }
         }
         return out.joined(separator: "\n") + "\n"
     }

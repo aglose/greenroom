@@ -21,7 +21,10 @@ extension AgentTools {
                  "path": ["type": "string", "description": "with id: a value in the JSON bodies, such as data.items[0].name, or of each element: items[*].name, items[10:20]"],
                  "grep": ["type": "string", "description": "with id: only the body lines (within path, if given) containing this"],
                  "context": ["type": "integer", "description": "with grep: lines before and after each (default 0, at most \(NetworkBody.mostContext))"],
-                 "context_chars": ["type": "integer", "description": "with grep: characters kept on each side of it in a line over 400 (default 120, at most \(NetworkBody.mostChars))"]])),
+                 "context_chars": ["type": "integer", "description": "with grep: characters kept on each side of it in a line over 400 (default 120, at most \(NetworkBody.mostChars))"],
+                 "criterion": ["type": "string", "description": "tick this spec criterion from the network check (machine-observed proof)"],
+                 "expect_status": ["type": "integer", "description": "with criterion: assert a matching request returned this HTTP status (0 asserts zero failed requests)"],
+                 "worktree": worktree])),
         ("network_rule", "Mock, patch, fail or slow the app's requests (the Network pane's rules). action list (default), add, remove "
             + "or clear. add: method (GET, POST...), pattern (the address, * matches anything: https://api.example.com/v1/items*), "
             + "status (an HTTP status answered from Greenroom; 0 lets the server answer, only delayed), body (the answer, or with "
@@ -34,7 +37,10 @@ extension AgentTools {
             + "memory footprint, CPU use over about a second, and the time a cold start took when the engine knows it.",
          schema(["sample_ms": ["type": "integer", "description": "how long CPU use is measured over, 200-5000 ms (default 1000)"]])),
         ("accessibility", "Audits the screen for accessibility: controls with no label, touch targets under 48 dp, and the like. Each "
-            + "finding gives its bounds and the nearest node's ref.", schema()),
+            + "finding gives its bounds and the nearest node's ref. With criterion, ticks the spec criterion when findings <= max_issues (default 0).",
+         schema(["criterion": ["type": "string", "description": "tick this spec criterion from the accessibility audit (machine-observed proof)"],
+                 "max_issues": ["type": "integer", "description": "with criterion: pass when findings <= max_issues (default 0)"],
+                 "worktree": worktree])),
         ("background", "The app's scheduled background work: jobs, services and alarms. run_job runs a scheduled job now (its number, "
             + "from the list).", schema(["run_job": int])),
         ("clipboard", "The device's clipboard: answers it, or with text puts text on it.", schema(["text": str])),
@@ -58,37 +64,90 @@ extension AgentTools {
             + "same recording joins a replay still running.",
          schema(["recording": ["type": "string", "description": "a recording's name, from recorder list"],
                  "apk": ["type": "string", "description": "path of another build's .apk to replay on (default: the recording's own)"],
-                 "timeout_s": ["type": "integer", "description": "10-200 s (default 200)"]], required: ["recording"], sim: false)),
+                 "timeout_s": ["type": "integer", "description": "10-200 s (default 200)"],
+                 "criterion": ["type": "string", "description": "tick this spec criterion from the replay result (machine-observed proof)"],
+                 "phase": ["type": "string", "enum": ["repro", "verify"], "description": "repro records a pre-fix failure on base (Red -> Green)"],
+                 "worktree": worktree], required: ["recording"], sim: false)),
         ("tests", "Runs the app's instrumentation tests headless (androidTest APK) and answers passed, failed and ignored, with each "
             + "failure's first stack lines. Without test_apk it answers the last run (still running or not). stop ends a run.",
          schema(["test_apk": ["type": "string", "description": "path of the androidTest .apk"],
                  "app_apk": ["type": "string", "description": "path of the app's .apk (default: this worktree's newest build, else the only running simulator's)"],
                  "filter": ["type": "string", "description": "a class, Class#method or package, as -e class takes it"],
-                 "stop": bool, "timeout_s": ["type": "integer", "description": "10-200 s (default 200); the run goes on, and tests without test_apk answers it"], "worktree": worktree], sim: false)),
+                 "stop": bool, "timeout_s": ["type": "integer", "description": "10-200 s (default 200); the run goes on, and tests without test_apk answers it"],
+                 "criterion": ["type": "string", "description": "tick this spec criterion when instrumentation tests pass with 0 failures"],
+                 "worktree": worktree], sim: false)),
         ("snapshots", "The screenshot tests the owner set up in Snapshots (a spec of screens and the golden pictures). action status "
             + "(default: the last results), run (capture and compare with the goldens, and wait), record (capture new goldens), or "
             + "accept (make the named results' captures the goldens: ids as status lists them, screen/combo). Accept and record "
             + "write picture files in the repository.",
          schema(["action": ["type": "string", "enum": ["status", "run", "record", "accept"]], "ids": strings,
-                 "timeout_s": ["type": "integer", "description": "10-200 s (default 200)"]], sim: false)),
+                 "timeout_s": ["type": "integer", "description": "10-200 s (default 200)"],
+                 "criterion": ["type": "string", "description": "tick this spec criterion when all snapshot comparisons match"],
+                 "worktree": worktree], sim: false)),
     ]
 
     /// Runs a debugging tool; nil when `name` is not one.
     func debugCall(_ name: String, _ args: [String: Any], _ connection: Connection) throws -> [[String: Any]]? {
+        func withProof(_ out: String, proof: String, passed: Bool, why: String?) -> [[String: Any]] {
+            guard let extra = noteToolProof(proof: proof, passed: passed, summary: "\(passed ? "PASS" : "FAIL") | \(proof)", why: why, args: args, connection: connection) else {
+                return text(out)
+            }
+            return text(out + "\n" + extra)
+        }
         switch name {
-        case "network": return text(try network(args))
+        case "network":
+            let out = try network(args)
+            guard args["criterion"] != nil else { return text(out) }
+            let expectStatus = args["expect_status"] as? Int
+            let passed: Bool
+            let why: String?
+            if expectStatus == 0 {
+                let hasFail = out.split(separator: "\n").contains { l in l.hasPrefix("#") && (l.contains(" 4") || l.contains(" 5") || l.contains(" ERR ")) }
+                passed = !hasFail
+                why = passed ? nil : "failed network request observed"
+            } else if let code = expectStatus {
+                passed = out.contains(" \(code) ")
+                why = passed ? nil : "no matching request returned HTTP \(code)"
+            } else {
+                let rows = out.split(separator: "\n").filter { $0.hasPrefix("#") }
+                let has2xx = rows.contains { $0.contains(" 20") || $0.contains(" 201 ") || $0.contains(" 204 ") }
+                let hasFail = rows.contains { $0.contains(" 4") || $0.contains(" 5") || $0.contains(" ERR ") }
+                passed = has2xx && !hasFail
+                why = passed ? nil : (rows.isEmpty ? "no matching network requests" : "network request failed or non-2xx")
+            }
+            return withProof(out, proof: "network", passed: passed, why: why)
         case "network_rule": return text(try networkRule(args))
         case "perf": return text(try perf(args))
-        case "accessibility": return text(try accessibility(args))
+        case "accessibility":
+            let out = try accessibility(args)
+            guard args["criterion"] != nil else { return text(out) }
+            let maxIssues = args["max_issues"] as? Int ?? 0
+            let lines = out.split(separator: "\n").filter { !$0.isEmpty }
+            let findings = out.lowercased().contains("no accessibility") ? 0 : max(0, lines.count - 1)
+            let passed = findings <= maxIssues
+            return withProof(out, proof: "accessibility", passed: passed, why: passed ? nil : "\(findings) accessibility finding(s) (limit \(maxIssues))")
         case "background": return text(try background(args))
         case "clipboard": return text(try clipboard(args))
         case "inspect": return text(try inspect(args))
         case "tree": return text(try tree(args))
         case "devtools": return text(try devtools(args))
         case "recorder": return text(try recorder(args))
-        case "replay": return text(try replay(args))
-        case "tests": return text(try tests(args, connection))
-        case "snapshots": return text(try snapshots(args, connection))
+        case "replay":
+            let out = try replay(args)
+            guard args["criterion"] != nil else { return text(out) }
+            let passed = out.lowercased().contains("same") && !out.lowercased().contains("diverged") && !out.lowercased().contains("crashed") && !out.lowercased().contains("cannot replay")
+            return withProof(out, proof: "replay", passed: passed, why: passed ? nil : String(out.prefix(160)))
+        case "tests":
+            let out = try tests(args, connection)
+            guard args["criterion"] != nil else { return text(out) }
+            let passed = out.contains("0 failed") && !out.contains("\nFAIL ") && !out.hasPrefix("FAIL ")
+            return withProof(out, proof: "tests", passed: passed, why: passed ? nil : "instrumentation tests had failures")
+        case "snapshots":
+            let out = try snapshots(args, connection)
+            guard args["criterion"] != nil else { return text(out) }
+            let lower = out.lowercased()
+            let passed = !lower.contains("diff") && !lower.contains("fail") && !lower.contains("missing") && !lower.contains("error")
+            return withProof(out, proof: "snapshots", passed: passed, why: passed ? nil : "snapshot comparison had diffs or failures")
         default: return nil
         }
     }

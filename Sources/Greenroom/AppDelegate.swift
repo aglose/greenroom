@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var workbench: Workbench!
     /// Device > Run Script's items (made before the workbench, so it asks for it when the menu opens).
     private lazy var scriptsMenu = ScriptsMenu { [weak self] in self?.workbench }
+    private lazy var checkpointsMenu = CheckpointsMenu { [weak self] in self?.workbench }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         // First of all: a check with no state folder of its own is refused where the folder is chosen (Engine.init),
@@ -773,6 +774,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         scripts.submenu = NSMenu(title: "Run Script")
         scripts.submenu?.delegate = scriptsMenu
         device.addItem(scripts)
+        let checkpoints = NSMenuItem(title: "Checkpoints", action: nil, keyEquivalent: "")
+        checkpoints.submenu = NSMenu(title: "Checkpoints")
+        checkpoints.submenu?.delegate = checkpointsMenu
+        device.addItem(checkpoints)
         device.addItem(.separator())
         device.addItem(to(workbench: #selector(Workbench.screenshot(_:)), "Save Screenshot", "s"))
         device.addItem(to(workbench: #selector(Workbench.restart(_:)), "Restart App", "R", [.command, .shift]))
@@ -790,7 +795,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         win.addItem(to(workbench: #selector(Workbench.toggleInspector(_:)), "Inspector", "i", [.command, .option]))
         win.addItem(to(workbench: #selector(Workbench.toggleLog(_:)), "Log", "L", [.command, .shift]))
         win.addItem(to(workbench: #selector(Workbench.showJobs(_:)), "Jobs", "j", [.command, .option]))
-        win.addItem(item("Summary", #selector(showSummary(_:)), ""))
+        let summary = item("Summary", #selector(showSummary(_:)), "Y")
+        summary.keyEquivalentModifierMask = [.command, .shift]
+        win.addItem(summary)
         win.addItem(.separator())
         win.addItem(to(workbench: #selector(Workbench.nextNeedingYou(_:)), "Next Session That Needs You", "'"))
         win.addItem(to(workbench: #selector(Workbench.showSession(_:)), "Review This Session", "'", [.command, .shift]))
