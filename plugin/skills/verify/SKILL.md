@@ -122,7 +122,7 @@ When the app needs a sign-in or set-up, do it once: **`checkpoint`** `save` keep
 When something looks wrong, look before you guess:
 
 - **`network`** lists the app's requests (`failed: true` for failures); `network` with `id` shows one exchange's
-  headers and bodies, and `path` (`data.items[0].name`, or `items[*].name` and `items[10:20]` for one line an element) or
+  headers and bodies, and `path` (`data.items[0].name`, or `items[*].name` and `items[10:20]` for one line an element, `items[?status=='DONE'].{id,start}` for some fields of the ones that match, `first` for the first N) or
   `grep` (with `context` lines around it) only that part of the bodies. **`network_rule`** mocks, fails, patches or
   slows a request to reproduce a server problem.
 - **`perf`** answers frame rate, frame times, memory and CPU; **`accessibility`** audits the screen; **`inspect`**

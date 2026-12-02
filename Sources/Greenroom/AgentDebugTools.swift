@@ -12,13 +12,16 @@ extension AgentTools {
             + "filter keeps requests whose address, method or status contains it; failed keeps failures. With id: that "
             + "exchange's headers and bodies (credentials such as Authorization and Cookie are shown as ••••, bodies cut at 8 KB). "
             + "path answers one value of the JSON bodies, or with [*] or a slice one line an element (cut, it names the path that goes on); "
+            + "[?status=='X'] keeps the elements that match (==, !=, <, >, <=, >= with a string, number, true, false or null; && joins), "
+            + "a path ending .{id,status} keeps those fields of each, and first the first N lines; "
             + "grep the lines of the bodies that contain a text; both look before the cut, and "
             + "with either headers are left out unless headers is true. context answers the lines around each too. Of a body over "
             + "256 KB the engine keeps the beginning: path and grep read that, and the answer says what the cut left out.",
          schema(["filter": str, "failed": bool, "limit": ["type": "integer", "description": "newest N (default 40, at most 300)"],
                  "id": ["type": "integer", "description": "one request's #id: its headers and bodies"],
                  "headers": ["type": "boolean", "description": "with id: false leaves the headers out"],
-                 "path": ["type": "string", "description": "with id: a value in the JSON bodies, such as data.items[0].name, or of each element: items[*].name, items[10:20]"],
+                 "path": ["type": "string", "description": "with id: a value in the JSON bodies, such as data.items[0].name, or of each element: items[*].name, items[10:20], items[?status=='DONE' && n>3].{id,start}"],
+                 "first": ["type": "integer", "description": "with a path through a list: only the first N lines (elements, or with grep matches)"],
                  "grep": ["type": "string", "description": "with id: only the body lines (within path, if given) containing this"],
                  "context": ["type": "integer", "description": "with grep: lines before and after each (default 0, at most \(NetworkBody.mostContext))"],
                  "context_chars": ["type": "integer", "description": "with grep: characters kept on each side of it in a line over 400 (default 120, at most \(NetworkBody.mostChars))"],
@@ -175,8 +178,11 @@ extension AgentTools {
         let s = try sim(args)
         let part = NetworkBody.Part(path: args["path"] as? String ?? "", grep: args["grep"] as? String ?? "",
                                     context: min(max(args["context"] as? Int ?? 0, 0), NetworkBody.mostContext),
-                                    chars: (args["context_chars"] as? Int).map { min(max($0, 0), NetworkBody.mostChars) })
+                                    chars: (args["context_chars"] as? Int).map { min(max($0, 0), NetworkBody.mostChars) },
+                                    first: args["first"] as? Int)
         if part.grep.isEmpty, part.context > 0 || (part.chars ?? 0) > 0 { throw Failure(message: "context and context_chars go with grep") }
+        if let first = part.first, first < 1 { throw Failure(message: "first is how many lines to answer: 1 or more") }
+        if part.path.isEmpty, part.first != nil { throw Failure(message: "first goes with a path through a list: items[*], items[10:20] or items[?status=='DONE']") }
         if let id = args["id"] as? Int { return try networkDetail(s, id, args, part) }
         if !part.isEmpty { throw Failure(message: "path and grep go with id: the list takes filter") }
         var all = s.activity.requests
