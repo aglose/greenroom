@@ -202,7 +202,7 @@ enum InspectorPerfCheck {
                                  ("moving, Compose", "moving, inspector open on Compose"), ("moving, Compose, names and counts", "moving, Compose with names and counts on")] {
                 if let open = results[key] { hold(label, open, against: low, moving: true) }
             }
-            if !compose() { print("[greenroom] inspector-perf: the engine (\(Engine.shared.version)) has no ui commands: no Compose layer to measure") }
+            if results["moving, inspector open on Compose"] == nil { print("[greenroom] inspector-perf: the engine (\(Engine.shared.version)) has no ui commands: no Compose layer to measure") }
         }
         func run(_ k: Int) {
             guard k < steps.count else { return finish() }
