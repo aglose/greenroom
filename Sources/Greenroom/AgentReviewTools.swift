@@ -30,17 +30,27 @@ extension AgentTools {
         ("feedback", "What the person told you that you have not been given: their answer to your review and their comments, a pinned "
             + "one with its node and a picture. all answers every comment of this session again.",
          schema(["all": bool, "worktree": worktree], sim: false)),
+        ("evidence", "Before and after pictures of each criterion, for the pull request: the still frame of its check with phase repro "
+            + "(before) and of its last check (after), written as PNG files criterion-N-before.png and criterion-N-after.png into folder, "
+            + "with a Markdown table that shows them (also written there, as before-after.md). Upload the pictures and paste the table, "
+            + "its links changed to where they went. Says which criteria have no before or after, and which were checked on an older "
+            + "build, beside the session, or failed. crop cuts both pictures to the part of the screen the checks matched, outlined.",
+         schema(["folder": ["type": "string", "description": "where to write them: a path in the worktree (default greenroom-evidence), or an absolute one"],
+                 "crop": ["type": "boolean", "description": "cut each picture to the nodes the checks matched (default the whole screen)"],
+                 "criterion": ["type": "string", "description": "only these criteria: a number (1 is the first), several as \"2,3\", or the text (default all)"],
+                 "worktree": worktree], sim: false)),
     ]
 
-    /// Tools that neither act on a simulator nor change the app: a paused agent may still say what it is doing
-    /// and hear the person.
-    static let talk: Set<String> = ["spec", "review", "feedback"]
+    /// Tools that neither act on a simulator nor change the app: a paused agent may still say what it is doing,
+    /// hear the person and gather what it checked for the pull request.
+    static let talk: Set<String> = ["spec", "review", "feedback", "evidence"]
 
     func reviewCall(_ name: String, _ args: [String: Any], _ connection: Connection) throws -> [[String: Any]]? {
         switch name {
         case "spec": return text(try specTool(args, connection))
         case "review": return try reviewTool(args, connection)
         case "feedback": return try feedbackTool(args, connection)
+        case "evidence": return text(try evidenceTool(args, connection))
         default: return nil
         }
     }
@@ -191,6 +201,7 @@ extension AgentTools {
         let texts = !((args["visible"] as? [String]) ?? []).isEmpty || !((args["absent"] as? [String]) ?? []).isEmpty
         let proof: String? = word || ((args["properties"] as? [Any]) ?? []).isEmpty ? nil : texts ? "texts and properties" : "properties"
         let seen = checkSeen ?? Date()   // read here: it is this thread's
+        let region = word ? nil : checkRegion   // the same
         // Capture a still frame off the main thread when a real screen check names a criterion, so the Session panel
         // shows instant visual proof even if screen recording is off or mid-segment (docs/SDLC-PLAN.md, S3).
         var capturedPicture: String?
@@ -250,7 +261,7 @@ extension AgentTools {
                     WorkStore.shared.noteRepro(path, build: beside == nil ? current : nil, criteria: found,
                                                why: (why?.isEmpty ?? true) ? nil : why,
                                                moment: strange == nil ? sim.flatMap { self.recording.moment(of: $0, at: seen) } : nil,
-                                               picture: strange == nil ? capturedPicture : nil)
+                                               picture: strange == nil ? capturedPicture : nil, region: region)
                     lines = found.compactMap { i -> String? in
                         guard let spec = WorkStore.shared.work(path).spec, spec.criteria.indices.contains(i) else { return nil }
                         return "reproduced bug for criterion \(i + 1) (Red): \(spec.criteria[i].text) — fix and run check again to verify (Green)"
@@ -261,7 +272,7 @@ extension AgentTools {
             } else {
                 WorkStore.shared.noteCheck(path, passed: passed, summary: line, build: beside == nil ? current : nil, criteria: found,
                                            why: (why?.isEmpty ?? true) ? nil : why, moment: strange == nil ? sim.flatMap { self.recording.moment(of: $0, at: seen) } : nil,
-                                           picture: strange == nil ? capturedPicture : nil,
+                                           picture: strange == nil ? capturedPicture : nil, region: region,
                                            proof: proof, said: said, by: connection.agent, other: other, subagent: connection.isSubagent, beside: beside)
             }
             if let changed { lines.append(changed) }
@@ -341,6 +352,47 @@ extension AgentTools {
             }
             return lines.joined(separator: "\n")
         }
+    }
+
+    // MARK: evidence
+
+    /// The before and after of the criteria, as files the agent uploads and a table it pastes (EvidenceExport, issue 196).
+    private func evidenceTool(_ args: [String: Any], _ connection: Connection) throws -> String {
+        let (s, _) = try tied(connection)
+        let path = s.worktree.path
+        let (spec, build) = mainSync { (WorkStore.shared.work(path).spec, self.workbench?.sessions.currentBuild(of: s)?.key) }
+        guard let spec else { throw Failure(message: "this session has no spec yet: call spec, check each criterion (with phase repro for the bug first), then ask for the evidence") }
+        guard !spec.criteria.isEmpty else { throw Failure(message: "the spec has no criteria: their checks are what the pictures are of") }
+        var indices = Array(spec.criteria.indices)
+        if let named = (args["criterion"] as? String) ?? (args["criterion"] as? Int).map(String.init), !named.trimmingCharacters(in: .whitespaces).isEmpty {
+            let r = spec.indices(named)
+            guard r.unknown.isEmpty else { throw Failure(message: "no criterion \(r.unknown.map(ScreenNode.quote).joined(separator: ", ")): the spec has \(spec.criteria.count) (call spec)") }
+            indices = r.found
+        }
+        let given = (args["folder"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let root = s.worktree.standardizedFileURL.path
+        let expanded = (given as NSString).expandingTildeInPath
+        let folder = (expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded)
+            : s.worktree.appendingPathComponent(given.isEmpty ? "greenroom-evidence" : given, isDirectory: true)).standardizedFileURL
+        let inside = folder.path.hasPrefix(root + "/")
+        // A relative folder is one of the worktree: "../" out of it is said with an absolute path, on purpose.
+        guard expanded.hasPrefix("/") || inside else { throw Failure(message: "folder \(ScreenNode.quote(given)) is outside the worktree: give an absolute path for a folder elsewhere") }
+        let result: EvidenceExport.Result
+        do {
+            // The default folder ignores itself: untracked, its pictures would make the session's build look stale (the
+            // newest change of its sources) and be swept into a commit of everything.
+            if given.isEmpty {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try "*\n".write(to: folder.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+            }
+            result = try EvidenceExport.export(spec, build: build, criteria: indices, to: folder, crop: args["crop"] as? Bool == true)
+        } catch { throw Failure(message: "the folder \(folder.path) could not be written: \(error.localizedDescription)") }
+        let shown = inside ? String(folder.path.dropFirst(root.count + 1)) : folder.path
+        var lines = [result.files.isEmpty ? "no pictures to write: wrote only \(shown)/\(EvidenceExport.tableName)"
+                                          : "wrote \(result.files.count) picture\(result.files.count == 1 ? "" : "s") and \(EvidenceExport.tableName) to \(shown) (links in the table are relative to it):"]
+        lines.append(result.table)
+        lines += result.notes
+        return lines.joined(separator: "\n")
     }
 
     // MARK: review

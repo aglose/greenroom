@@ -123,6 +123,8 @@ struct Work: Codable, Equatable {
                 var recording: String?
                 var second: Double?
                 var picture: String?
+                /// Where the checked texts were on that picture (`Criterion.region`).
+                var region: [Double]?
             }
             var text: String
             var state: State = .none
@@ -136,6 +138,10 @@ struct Work: Codable, Equatable {
             var second: Double?
             /// A still frame captured when `check` ticked this criterion (`evidence/<build>/checks/...`).
             var picture: String?
+            /// Where on the screen the nodes the check matched were, as x, y, width and height in fractions of the
+            /// screen (so it holds for the downscaled `picture`): what the before/after export crops to (issue 196).
+            /// Nil: the check matched no node, or ran before it was kept.
+            var region: [Double]?
             /// Machine-observed proof channel when not screen text ("network", "accessibility", "tests", "snapshots", "replay", "changes").
             var proof: String?
             /// Recorded pre-fix bug reproduction (`Reproduced ✗ → Fixed ✓`).
@@ -153,6 +159,11 @@ struct Work: Codable, Equatable {
             /// Set when it was checked on a simulator that is not the session's: what that one runs (its APK's file
             /// name, never a path). `build` is then nil: an APK from anywhere is not claimed to be the session's build.
             var beside: String?
+
+            /// Whether its verdict was read off the screen by `check` (texts, or the properties of nodes: #205), so its
+            /// `picture` is of that verdict. The agent's word and another tool's proof keep no picture of their own.
+            var seenOnScreen: Bool { Self.seenOnScreen(said: said, proof: proof) }
+            static func seenOnScreen(said: String?, proof: String?) -> Bool { said == nil && (proof == nil || proof!.hasSuffix("properties")) }
 
             /// What it was checked on, when that is not BUILD, the session's build now. Nil: that build (or, with
             /// none known and nothing beside it, whatever ran).
@@ -387,7 +398,7 @@ final class WorkStore {
     /// `said`: the verdict is the agent's own word, and what it said. `by`: the agent, and `other` whether it is a
     /// second one (AgentReviewTools.noteCheck).
     func noteCheck(_ worktree: String, passed: Bool, summary: String, build: String?, criteria: [Int] = [], why: String? = nil,
-                   moment: (recording: String, second: Double)? = nil, picture: String? = nil, proof: String? = nil,
+                   moment: (recording: String, second: Double)? = nil, picture: String? = nil, region: [Double]? = nil, proof: String? = nil,
                    said: String? = nil, by: String? = nil, other: Bool = false, subagent: Bool = false,
                    beside: String? = nil) {
         change(worktree) { w in
@@ -401,7 +412,10 @@ final class WorkStore {
                 w.spec?.criteria[i].build = build
                 w.spec?.criteria[i].recording = moment?.recording
                 w.spec?.criteria[i].second = moment?.second
-                if let picture { w.spec?.criteria[i].picture = picture }
+                // A check that looked at the screen and kept no picture (one beside the session, or a capture that
+                // failed) leaves none: an earlier one would be taken for this verdict's (issue 196). The agent's word
+                // and another tool's proof leave the last one for the panel, and are never exported with it.
+                if picture != nil || Work.Spec.Criterion.seenOnScreen(said: said, proof: proof) { w.spec?.criteria[i].picture = picture; w.spec?.criteria[i].region = picture == nil ? nil : region }
                 w.spec?.criteria[i].proof = proof
                 w.spec?.criteria[i].said = said
                 w.spec?.criteria[i].by = by
@@ -413,10 +427,12 @@ final class WorkStore {
     }
 
     /// Records a pre-fix bug reproduction (`phase: "repro"`) on criteria so a later pass shows `Reproduced ✗ → Fixed ✓`.
-    func noteRepro(_ worktree: String, build: String?, criteria: [Int], why: String?, moment: (recording: String, second: Double)? = nil, picture: String? = nil) {
+    func noteRepro(_ worktree: String, build: String?, criteria: [Int], why: String?, moment: (recording: String, second: Double)? = nil, picture: String? = nil,
+                   region: [Double]? = nil) {
         change(worktree) { w in
             let now = Self.now()
-            let r = Work.Spec.Criterion.Repro(at: now, build: build, why: why, recording: moment?.recording, second: moment?.second, picture: picture)
+            let r = Work.Spec.Criterion.Repro(at: now, build: build, why: why, recording: moment?.recording, second: moment?.second, picture: picture,
+                                              region: picture == nil ? nil : region)
             for i in criteria where w.spec?.criteria.indices.contains(i) == true {
                 w.spec?.criteria[i].repro = r
             }

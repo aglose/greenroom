@@ -359,7 +359,7 @@ def worktree_argument(repo, trees, root, key_of, built_apk, state_dir, apk, othe
     shim = Shim(repo)
     props = {t["name"]: t["inputSchema"]["properties"] for t in shim.rpc("tools/list")["result"]["tools"]}
     missing = {"launch", "launch_settings", "session", "build", "link_apk", "changes", "history", "screenshot", "check", "spec", "review", "feedback",
-               "tests", "matrix", "agent_activity", "sequence"} - {n for n, p in props.items() if "worktree" in p}
+               "evidence", "tests", "matrix", "agent_activity", "sequence"} - {n for n, p in props.items() if "worktree" in p}
     expect("the session tools take worktree", not missing, missing)
     t, err = shim.call("session")
     expect("a call that names none is the starting checkout's", not err and t.startswith("main "), t)
@@ -849,6 +849,22 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     expect("... and passing it later ticks it", t.startswith("PASS") and "criterion 2 passed" in t, t)
     t, err = a.call("check", sim=sim, visible=["FAB clicks"], criterion="9")
     expect("a criterion the spec does not have is said, and the check still answers", t.startswith("PASS") and 'no criterion "9": the spec has 3' in t, t)
+    # Before and after, for the pull request (issue 196): the repro's still and the passing check's, as PNG files.
+    t, err = a.call("check", sim=sim, absent=["FAB clicks"], criterion="1", phase="repro")
+    expect("a repro check records the bug", t.startswith("FAIL") and "reproduced bug for criterion 1" in t, t)
+    ev = tempfile.mkdtemp(prefix="grev-", dir=os.path.dirname(state_dir))   # removed with the rest
+    def png_size(path):
+        data = open(path, "rb").read() if os.path.exists(path) else b""
+        return (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")) if data[:8] == b"\x89PNG\r\n\x1a\n" else None
+    t, err = a.call("evidence", folder=ev + "/whole", criterion="1")
+    whole = [png_size(f"{ev}/whole/criterion-1-{side}.png") for side in ("before", "after")]
+    expect("evidence writes a criterion's before and after as PNG files, and a table that shows them",
+           not err and "wrote 2 pictures" in t and "| 1. The counter shows the taps | ![Criterion 1 before](criterion-1-before.png) | ![Criterion 1 after](criterion-1-after.png) |" in t
+           and all(whole) and os.path.exists(f"{ev}/whole/before-after.md"), f"{t} {whole}")
+    t, err = a.call("evidence", folder=ev + "/crop", criterion="1", crop=True)
+    crop = [png_size(f"{ev}/crop/criterion-1-{side}.png") for side in ("before", "after")]
+    expect("... and crop cuts both to the same part round the node the checks matched",
+           not err and all(crop) and all(whole) and crop[0] == crop[1] and crop[1][1] < whole[1][1], f"{crop} of {whole}")
     t, err = a.call("check", sim=sim, passed=True)
     expect("the agent's own judgement needs a criterion", err and "criterion" in t, t)
     t, err = a.call("check", sim=sim)

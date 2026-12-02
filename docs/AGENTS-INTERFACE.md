@@ -585,8 +585,8 @@ Older shims send neither header and everything works as before.
 **Working in another worktree than the one the agent was started in** (one it made itself, such as
 `.claude/worktrees/x`): the shim's folder never changes, so the tools that act for a session take `worktree`, the
 other worktree's path (a relative one is from the agent's own folder): `session`, `build`, `changes`, `history`,
-`launch`, `launch_settings`, `link_apk`, `screenshot`, `check`, `sequence`, `spec`, `review`, `feedback`, `tests`,
-`matrix` and `agent_activity`. It counts for that call alone, because subagents share one shim and a switch by one would move the
+`launch`, `launch_settings`, `link_apk`, `screenshot`, `check`, `sequence`, `spec`, `review`, `feedback`, `evidence`,
+`tests`, `matrix` and `agent_activity`. It counts for that call alone, because subagents share one shim and a switch by one would move the
 others: what the person said, the notices, the activity feed and a device taken over are then that session's. After
 that, a call that drives the named worktree's simulator (`tap`, `check`, `screenshot`...) is that session's too,
 without naming it again. Only the root of a worktree of the repository the agent was started in is accepted; anything
@@ -695,6 +695,18 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
   anew. If the person marks the session reviewed without answering, the call says the request was dismissed.
 - **`feedback`** answers what the person said that the agent has not been given (`nothing new from the person`
   when there is nothing), and with `all` the review's answer and every comment again.
+- **`evidence`** (`folder`, `crop`, `criterion`) writes the before and after of each criterion for the pull
+  request's description: the still frame its `check` with `phase: "repro"` kept of the bug as
+  `criterion-N-before.png`, the one its last `check` kept as `criterion-N-after.png`, PNG whatever they were stored
+  as, and `before-after.md`, a table that shows them by names relative to the folder; the folder then holds no
+  other `criterion-N-*.png`. `folder` is a path in the worktree (default `greenroom-evidence`, which gets a
+  `.gitignore` of `*`, so the worktree stays clean and its build current) or an absolute one; `criterion` picks
+  some (`"1,3"`). The answer is the table, then a line for each criterion with no before (never
+  reproduced, or its repro ran beside the session), no after (not checked, or last checked by the agent's word or a
+  tool's proof, which keep no picture), a picture pruned with its build, a last check that failed, or one on an older
+  build or beside the session. `crop` cuts both pictures to the same part of the screen, round the nodes the two
+  checks matched (each `check` keeps where its texts were, as fractions of the screen), and outlines them; a picture
+  with no such place stays whole. Nothing is uploaded: the agent uploads the pictures and pastes the table.
 
 What the person writes reaches the agent by the first of these, once:
 
@@ -708,7 +720,7 @@ What the person writes reaches the agent by the first of these, once:
    (pictures follow as image blocks).
 
 An agent with no hooks and no `review` call still hears, by 3. Approve given while nobody waits is kept and
-delivered the same way. `spec`, `review` and `feedback` work while agents are paused: they act on no simulator.
+delivered the same way. `spec`, `review`, `feedback` and `evidence` work while agents are paused: they act on no simulator.
 
 **On the pull request.** What was checked can be said where the rest of the team reads it: the session panel's
 **Post What Was Checked** adds a comment to the session's pull request, as the person's GitHub account (`gh pr
