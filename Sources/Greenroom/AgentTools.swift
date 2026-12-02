@@ -130,6 +130,14 @@ final class AgentTools {
         takenLock.unlock()
     }
 
+    /// Takes back notices not yet given that an answer already said.
+    func dropNotices(_ worktree: String, where said: (String) -> Bool) {
+        takenLock.lock(); defer { takenLock.unlock() }
+        guard let list = notices[worktree] else { return }
+        let left = list.filter { !said($0) }
+        notices[worktree] = left.isEmpty ? nil : left
+    }
+
     func takeNotice(_ worktree: String) -> String? {
         takenLock.lock(); defer { takenLock.unlock() }
         return notices.removeValue(forKey: worktree)?.joined(separator: "\n")
@@ -252,6 +260,12 @@ final class AgentTools {
 
     /// Tools that wait for builds and walks: they run on their own queue so the others still answer meanwhile.
     static let slow: Set<String> = ["build", "changes", "replay", "tests", "snapshots", "review"]
+
+    /// Whether a call waits long: a slow tool, or `highlight` waiting for the person to go on a step, which must not
+    /// hold up the taps of the simulator's lane meanwhile (#191).
+    static func waits(_ name: String, _ args: [String: Any]) -> Bool {
+        slow.contains(name) || (name == "highlight" && args["wait"] as? Bool == true && highlightReads(args))
+    }
 
     static let readOnly: Set<String> = ["simulators", "screen", "screenshot", "logs", "check", "wait_for", "compare", "session", "scripts", "history",
                                         "network", "perf", "accessibility", "inspect", "tree", "sessions", "agent_activity", "feedback"]
@@ -446,7 +460,7 @@ final class AgentTools {
         // screen"): the status goes, so one the person reads is never about a screen the agent has since left.
         if AgentTools.drives(name, args), !AgentTools.readsOnly(name, args), let s = try? pick(args) { setStatus(nil, of: s) }
         // build and changes wait for minutes and run beside the other tools (AgentServer): they touch no simulator and no recording.
-        let slow = AgentTools.slow.contains(name)
+        let slow = AgentTools.waits(name, args)
         // A paused agent is not recorded, reading included: recording follows what the agent does, and it is not allowed to act.
         // A sequence records each of its steps itself (AgentSequence).
         let recorded = !slow && name != "sequence" && !(paused || AgentCheckHooks.pausedByCheck)

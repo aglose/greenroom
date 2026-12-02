@@ -71,12 +71,14 @@ enum HighlightCheck {
         var asked = 0
         var now: CFTimeInterval = 100
         var ends: [Highlights.End] = []
+        var went: [String] = []
 
         init() {
             model.framesShown = { [unowned self] in self.frames }
             model.clock = { [unowned self] in self.now }
             model.askNodes = { [unowned self] answer in self.asked += 1; answer(self.nodes) }
             model.onEnd = { [unowned self] end, _, _ in self.ends.append(end) }
+            model.onStep = { [unowned self] step, of, on in self.went.append("\(step)/\(of) \(on)") }
         }
 
         /// The app drew something: the next tick looks.
@@ -89,8 +91,8 @@ enum HighlightCheck {
         func drag(_ x: CGFloat, _ y: CGFloat, to x2: CGFloat, _ y2: CGFloat) { touch("down", x, y); touch("move", x2, y2); touch("up", x2, y2) }
     }
 
-    static func named(_ label: String, loose: Bool = false, note: String = "", gesture: Highlight.Gesture? = nil) -> Highlight {
-        Highlight(target: .node(label: label, id: "", bounds: .zero, loose: loose), note: note, gesture: gesture)
+    static func named(_ label: String, loose: Bool = false, note: String = "", gesture: Highlight.Gesture? = nil, button: String? = nil) -> Highlight {
+        Highlight(target: .node(label: label, id: "", bounds: .zero, loose: loose), note: note, gesture: gesture, button: button)
     }
 
     // MARK: The model
@@ -220,6 +222,70 @@ enum HighlightCheck {
         w.model.alive = { false }
         w.pass(0.125)
         expect(!w.model.isShowing, "it ends with its simulator")
+
+        // The agent hears of each step the person goes on from, and can wait for it (#191).
+        w = World()
+        w.model.show(path, path: true, seconds: nil, nodes: w.nodes)
+        var woke = 0
+        w.model.whenMoved { woke += 1 }
+        w.model.heard = w.model.moves
+        w.tap(860, 2230)
+        expect(w.went == ["2/3 gesture"] && woke == 1, "the step's gesture tells the agent the person went on, and wakes a call that waits: \(w.went)")
+        expect(w.model.heard != w.model.moves, "... and a call that waits after it was not told answers at once")
+        w.model.heard = w.model.moves
+        w.model.whenMoved { woke += 1 }
+        w.screen(settings())
+        w.pass(0.6)
+        w.drag(540, 1500, to: 540, 600)
+        w.screen(settings(scrolled: 900))
+        w.pass(0.125)
+        expect(w.went.last == "3/3 gesture" && woke == 2, "a swipe that brought the next step into view tells it too: \(w.went)")
+        expect(w.model.status.contains("the person did 2"), "how far the person is: \(w.model.status)")
+        w.model.whenMoved { woke += 1 }
+        w.model.next()
+        expect(w.went.count == 2 && w.ends == [.finished] && woke == 3, "the last step's button ends the path, which is told as its end, not as a step")
+        w = World()
+        w.model.show([[named("Kyoto", note: "Look at this")], [named("Lima", note: "And this")], [named("Oslo")]], path: true, seconds: nil, nodes: w.nodes)
+        w.model.next()
+        w.pass(0.125)
+        expect(w.went == ["2/3 button"] && w.model.status.contains("(the last by its button)"), "pressing Next tells the agent the person pressed it: \(w.model.status)")
+        w = World()
+        w.model.show([[named("Lisbon", gesture: .tap)], [named("Privacy", loose: true)]], path: true, seconds: nil, nodes: w.nodes)
+        w.screen(settings())
+        w.pass(0.125)
+        expect(w.went == ["2/2 there"] && w.model.status.contains("left behind"), "a step left behind another way is told as that: \(w.model.status)")
+        w = World()
+        w.model.show([[Highlight(target: .none, gesture: .swipeUp)], [Highlight(target: .none, gesture: .swipeUp)], [named("Kyoto")]], path: true, seconds: nil, nodes: [])
+        w.model.person(.wheel(CGPoint(x: 0.5, y: 0.5), 3), device: device)
+        w.screen(w.nodes)
+        w.pass(0.125)
+        expect(w.went == ["3/3 there"], "a swipe that leaves two steps behind at once is not told as both done: \(w.went)")
+        w = World()
+        w.model.show([[named("Kyoto")], [named("Lima")]], path: true, seconds: nil, nodes: w.nodes)
+        let token = w.model.whenMoved { woke += 100 }
+        w.model.forget(token)
+        w.model.next()
+        expect(woke < 100, "a call that stopped waiting is not called later")
+        let ofStep = { (t: String) in AgentTools.isStepNotice(t, sid: "s1") }
+        expect(ofStep(AgentTools.stepNotice(named("A"), step: 2, of: 3, on: .there, sid: "s1")) && !ofStep(AgentTools.stepNotice(named("A"), step: 2, of: 3, on: .gesture, sid: "s10"))
+               && !ofStep("The person walked the 3 steps you highlighted on s1 to the end."), "a step's notice is told from another simulator's and from the path's end")
+        let pressed = AgentTools.stepNotice(named("Lisbon", gesture: .tap, button: "Next"), step: 2, of: 3, on: .button, sid: "s1")
+        expect(pressed == "The person pressed \"Next\" on step 1 of 3 you highlighted on s1: step 2 shows now.", "the agent's notice says which button: \(pressed)")
+        expect(AgentTools.stepNotice(named("Lisbon", gesture: .tap), step: 2, of: 3, on: .button, sid: "s1").contains("\"Skip\""), "... Skip for a step with a gesture and no button of its own")
+        expect(AgentTools.waits("highlight", ["wait": true]) && !AgentTools.waits("highlight", ["wait": true, "text": "Oslo"]) && !AgentTools.waits("highlight", [:]),
+               "only a highlight that waits runs beside the simulator's lane, not one that shows marks")
+        expect(AgentTools.highlightReads(["wait": true, "timeout_s": 30]), "waiting is a read: allowed while agents are paused")
+
+        // A step with a gesture and a button of its own: either goes on.
+        w = World()
+        w.model.show([[named("Oslo", gesture: .tap, button: "Next")], [named("Kyoto")]], path: true, seconds: nil, nodes: w.nodes)
+        expect(w.model.marks.first?.button == "Next", "a step keeps the button the agent named")
+        w.model.next()
+        expect(w.model.index == 1 && w.went == ["2/2 button"], "its button goes on")
+        let named = HighlightNote(text: "Open this trip", badge: "1/2", way: .next, title: "Next", closes: true)
+        let plain = HighlightNote(text: "Open this trip", badge: "1/2", way: .skip, closes: true)
+        let titles = { (n: HighlightNote) in n.subviews.compactMap { ($0 as? NSButton)?.title }.prefix(1) }
+        expect(Array(titles(named)) == ["Next"] && Array(titles(plain)) == ["Skip"], "the note's button has the words the agent named: \(titles(named)) \(titles(plain))")
     }
 
     // MARK: Where things are drawn
@@ -336,6 +402,10 @@ enum HighlightCheck {
                     self.stage.long = 300
                     w.model.show([[HighlightCheck.named("Oslo", note: "Open this trip", gesture: .tap), HighlightCheck.named("Settings", note: "Then here")]],
                                  path: false, seconds: nil, nodes: trips) }, [1.3]),
+                ("9-button", { [unowned self] in
+                    self.stage.long = 780
+                    w.model.show([[HighlightCheck.named("Oslo", note: "Open this trip", gesture: .tap, button: "Next")], [HighlightCheck.named("Kyoto")]],
+                                 path: true, seconds: nil, nodes: trips) }, [1.3]),
             ]
             var t = 0.4
             for scene in scenes {

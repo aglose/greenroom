@@ -313,6 +313,9 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
 {"steps": [{"text": "Settings", "gesture": "tap", "note": "Open Settings"},
            {"gesture": "swipe_up", "note": "Scroll to the end"},
            {"text": "Version", "note": "Now says 2.4"}]}
+{"steps": [{"text": "Total", "note": "The total now has two decimals", "button": "Next"},
+           {"text": "Overview", "note": "The overview uses it too"}]}
+{"wait": true}
 ```
 
 - A mark is a node (`ref`, or `text` as `tap` finds it), an area (`x`, `y`, `w`, `h`; without `w` and `h` a point),
@@ -327,15 +330,28 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
   only where it was.
 - **`steps` is a path for the person**, up to 12 steps, one shown at a time with its number (`2/3`). A step is done
   when the person makes its gesture: a tap on its node, or a swipe its way that brings the next step's node into
-  view. A step with no gesture ("look at this") has a Next button, the last one Done, and every other a Skip. A
-  step is also done when its own node is gone and the next step's is on screen: the person got there another way.
-  Steps after the first name their node by `text`, since their screens are not there yet; a step whose node is not
-  on screen shows its note alone.
+  view. A step with no gesture ("look at this") has a Next button, the last one Done, and every other a Skip.
+  `button` names a step's button itself (at most 24 characters): it goes on to the next step as Next does (on the
+  last, it ends the path), and a step with a gesture keeps it beside the gesture instead of Skip. A step is also
+  done when its own node is gone and the next step's is on screen: the person got there another way. Steps after
+  the first name their node by `text`, since their screens are not there yet; a step whose node is not on screen
+  shows its note alone.
 - It shows for `seconds` (1 to 600, default 8). With `hold`, and for `steps` unless `seconds` is given, it stays
   until `clear`, another `highlight`, the person's × on the note, or the simulator's end.
 - Without arguments it answers what shows: `s1 step 2 of 3 is showing ("Scroll to the end"); the person did 1`,
   `s1 the person walked all 3 steps: nothing is highlighted now`, `s1 nothing is highlighted`. The agent of a
-  session is also told once, on its next answer, when the person walked its steps to the end or closed them.
+  session is also told once, on its next answer, when the person walked its steps to the end or closed them, and
+  each time they go on from a step: `The person pressed "Next" on step 1 of 3 you highlighted on s1: step 2 shows
+  now.` (or `did step 1`, by its gesture, or `The screen moved on past step 1`, when the step was left behind
+  without either). Only the latest of these is kept until the agent's next answer, and a `highlight` call that
+  reads how far the person is takes them back, as its answer says it.
+- **The agent can drive the app between steps.** For a tour the person only watches, lay out the steps with
+  `button`s and call `highlight` with `wait` (no marks or steps): the call answers when the person goes on from the
+  step shown or the path ends, at once if they did since the agent's last `highlight` call, or after `timeout_s`
+  (1 to 200, default 120) saying they did not, the steps staying. Then bring the app to the next step's screen (tap,
+  `wait_for`) and wait again; the step's mark appears when its node does. A waiting call runs beside the
+  simulator's other calls, so it holds up no other agent's taps. Running app actions for a step by itself (a
+  `then` on a step) is not offered: the agent drives as it does anywhere else.
 - It is an action: refused while agents are paused or the session's device is taken over; asking what shows is not.
   The recording of the agent's session lists the call as `highlight`, without its notes.
 - With reduced motion on (System Settings > Accessibility > Display) nothing turns or travels: the outline, the

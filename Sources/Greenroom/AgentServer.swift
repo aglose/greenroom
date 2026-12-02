@@ -326,7 +326,7 @@ final class AgentServer {
         // Hints from a local program that already holds the token: they select a row and grant nothing.
         let hint = AgentServer.hint(headers)
         let isSlow = message["method"] as? String == "tools/call"
-            && AgentTools.slow.contains(((message["params"] as? [String: Any])?["name"] as? String) ?? "")
+            && AgentTools.waits(((message["params"] as? [String: Any])?["name"] as? String) ?? "", (message["params"] as? [String: Any])?["arguments"] as? [String: Any] ?? [:])
         let asked = Date()
         let run = { [weak self] in
             guard let self else { return }
