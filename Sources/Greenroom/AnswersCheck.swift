@@ -95,8 +95,8 @@ enum AnswersCheck {
         ok(Sized(rawValue: "some") == nil && Sized(rawValue: "summary") == .summary, "a size is one of the words")
 
         // The network tool's bodies.
-        func body(_ s: String, cut: Bool = false, path: String = "", grep: String = "", context: Int = 0, chars: Int? = nil) -> [String] {
-            NetworkBody(data: Data(s.utf8), cut: cut, type: nil).lines("response body", .init(path: path, grep: grep, context: context, chars: chars))
+        func body(_ s: String, cut: Bool = false, path: String = "", grep: String = "", context: Int = 0, chars: Int? = nil, first: Int? = nil) -> [String] {
+            NetworkBody(data: Data(s.utf8), cut: cut, type: nil).lines("response body", .init(path: path, grep: grep, context: context, chars: chars, first: first))
         }
         let filler = String(repeating: "x", count: 9000)
         let json = #"{"a":"\#(filler)","module_data":{"badges":[{"name":"First","n":1},{"name":"Second","url":"https://x/y"}],"with.dot":true,"none":null},"z":5}"#
@@ -233,6 +233,38 @@ enum AnswersCheck {
         ok(answered(l) == ["[39]: \"039\"", "[40]: (data.40 has id, token, and what is past the engine's cut is not known)"] && l[0].contains("only what is before"), "... a field the last element has not is not said to be missing", l)
         ok(body(cutList, cut: true, path: "data[50:]")[0].hasSuffix("data is a list of at least 41 (0 to 40), and what is past the engine's cut is not known") && body(cutList, cut: true, path: "data[*].x")[0].hasSuffix("data.0 has at, id, token, and what is past the engine's cut is not known") && body(cutList, cut: true, path: "data[:9].x")[0].hasSuffix("data.0 has at, id, token") && body(cutList, cut: true, path: "data[40].token[*]")[0].hasSuffix("the engine's cut is in data.40.token"), "... nor an element", body(cutList, cut: true, path: "data[*].x"))
         ok(body(cutList, cut: true, path: "meta.none[*]")[0].hasSuffix("meta has n") && body(cutList, cut: true, path: "meta.n[*]")[0].hasSuffix("not a list") && answered(body(#"{"d":[{"i":{"y":1}},{"i":{"x":2},"t":"x"#, cut: true, path: "d[:2].i.y")) == ["[0]: 1", "[1]: (not there)"], "... but what is missing in a whole object is")
+        // Filters, the fields kept of each element and the first so many (#193), in a list too long to read whole.
+        func plan(_ i: Int) -> String {
+            #"{"id":\#(i),"status":"\#(i % 3 == 0 ? "PRE_START" : "LIVE")","start":"2026-12-02T\#(10 + i):00:00Z","done":\#(i % 2 == 0),"#
+                + (i == 5 ? #""note":null,"# : i == 7 ? #""note":"a]b","# : "") + #""about":"\#(filler.prefix(1100))"}"#
+        }
+        let plans = #"{"data":["# + (0..<12).map(plan).joined(separator: ",") + "]}"
+        l = body(plans, path: "data[?status=='PRE_START'].{id,status,start}")
+        ok(answered(l) == ["[0]: {\"id\":0,\"status\":\"PRE_START\",\"start\":\"2026-12-02T10:00:00Z\"}", "[3]: {\"id\":3,\"status\":\"PRE_START\",\"start\":\"2026-12-02T13:00:00Z\"}", "[6]: {\"id\":6,\"status\":\"PRE_START\",\"start\":\"2026-12-02T16:00:00Z\"}", "[9]: {\"id\":9,\"status\":\"PRE_START\",\"start\":\"2026-12-02T19:00:00Z\"}"]
+            && l[0].contains("4 values, data is a list of 12, 4 of them kept by ?status=='PRE_START', of "), "a filter keeps the elements that match, and .{} the fields asked for, in their order", l)
+        func ids(_ path: String) -> [String] { answered(body(plans, path: path)).map { String($0.prefix { $0 != ":" }) } }
+        ok(ids("data[?status=='PRE_START' && start>'2026-12-02T14'].id") == ["[6]", "[9]"] && ids("data[?id>=10].id") == ["[10]", "[11]"] && ids("data[?id<1.5].id") == ["[0]", "[1]"]
+            && ids("data[?done==false && id!=1].id") == ["[3]", "[5]", "[7]", "[9]", "[11]"] && ids(#"data[?status!="LIVE"].id"#) == ["[0]", "[3]", "[6]", "[9]"],
+           "... with ==, !=, <, >, <=, >=, && and numbers, strings and true or false", ids("data[?status=='PRE_START' && start>'2026-12-02T14'].id"))
+        ok(ids("data[?note==null].id").count == 11 && ids("data[?note!=null].id") == ["[7]"] && ids("data[?note=='a]b'].id") == ["[7]"] && ids("data[?id>'3'].id").isEmpty && ids("data[?@!=null].id").count == 12 && answered(body(#"{"a":[{"t":["red"]},{"t":["blue"]}]}"#, path: "a[?t[0]=='blue'].t")) == ["[1]: [\"blue\"]"],
+           "... a key an element has not is null, a string may have ] in it, a key an index, and a number is not compared with a string", ids("data[?note==null].id"))
+        ok(ids("data[5:?status=='PRE_START'].id") == ["[6]", "[9]"] && body(plans, path: "data[5:?status=='PRE_START'].id")[0].contains("2 of the 7 in 5:12 kept by") && answered(body(#"[[{"id":4}],[{"id":5},{"id":4}]]"#, path: "[*][?id==4].id")) == ["[0][0]: 4", "[1][1]: 4"], "... after a slice, and in a list in a list")
+        l = body(plans, path: "data[?status=='DONE']")
+        ok(l.count == 1 && l[0].hasSuffix("nothing at data[?status=='DONE']: data is a list of 12, 0 of them kept by ?status=='DONE'") && body(#"{"a":[{"b":[1]}]}"#, path: "a[*].b[?@>5]")[0].hasSuffix("a is a list of 1, and the filter kept no element of the lists in them"), "a filter that keeps none says so", l)
+        ok(body(plans, path: "data[?status=]")[0].contains("?status= is not a filter: a filter is") && body(plans, path: "data[?status=='x' && ]")[0].contains("not a filter") && body(plans, path: "data[*].{id,}")[0].contains("is not a list of fields")
+            && body(plans, path: "data.{id}")[0].contains("(fields are kept of each element of a list"), "... and one that is not written as one says how it is", body(plans, path: "data[?status=]"))
+        ok(answered(body(plans, path: "data[:2].{id,none,about.x}")) == ["[0]: {\"id\":0} (not there: none, about.x)", "[1]: {\"id\":1} (not there: none, about.x)"] && answered(body(#"{"a":[1,{"b":{"c":2}}]}"#, path: "a[*].{b.c}")) == ["[0]: (a.0 is a single value, not an object)", "[1]: {\"b.c\":2}"], "fields an element has not are said, and dotted ones are found")
+        l = body(plans, path: "data[?status=='LIVE'].id", first: 3)
+        ok(answered(l) == ["[1]: 1", "[2]: 2", "[4]: 4", "… (5 more lines: path data[5:?status=='LIVE'].id with the same first)"] && answered(body(plans, path: "data[5:?status=='LIVE'].id", first: 3)).last == "… (2 more lines: path data[10:?status=='LIVE'].id with the same first)", "first answers that many, and names the path to the next", l)
+        l = body(plans, path: "data[*]", grep: "PRE_START", first: 1)
+        ok(answered(l).count == 2 && answered(l)[0].hasPrefix("[0]: ") && answered(l)[1] == "… (3 more matching lines: path data[3:] with the same grep and first)" && body(plans, path: "data", first: 1)[0].hasSuffix("first goes with a path through a list: [*], a slice or a filter"), "... of the matches with grep, and only with a list", l)
+        let unread = all("data[?status=='LIVE']", plans)
+        ok(unread.calls == 2 && unread.rows.count == 8 && unread.rows.last?.hasPrefix("[11]: {") == true, "a filtered list past 8 KB goes on with the filter", ["\(unread.calls) \(unread.rows.count)"])
+        l = body(cutList, cut: true, path: "data[?id>37].token")
+        ok(answered(l) == ["[38]: \"t38\"", "[39]: \"t39\"", "[40]: \"t4… (cut by the engine)\" (only what is before the cut)"] && l[0].contains("3 of them kept by ?id>37, only what is before the cut"), "of a body the engine cut, the filter reads what it kept", l)
+        ok(answered(body(cutList, cut: true, path: "data[38:?token!='t0'].id")) == ["[38]: 38", "[39]: 39", "[40]: (whether it is kept is past the engine's cut)"] && answered(body(cutList, cut: true, path: "data[38:?at.start>'0'].id")).last == "[40]: (whether it is kept is past the engine's cut)", "... and does not keep or leave out what the cut decides", answered(body(cutList, cut: true, path: "data[38:?token!='t0'].id")))
+        ok(answered(body(#"{"a":["x","y","t4"#, cut: true, path: "a[?@!='t40']")) == ["[0]: \"x\"", "[1]: \"y\"", "[2]: (whether it is kept is past the engine's cut)"] && body(#"{"a":[{"b":"\#(filler)"}]}"#, path: "a[*].{b}")[1].contains("more characters of a[0]: grep with a[0], or"), "... of the element itself too, and an element too long names its path", answered(body(#"{"a":["x","y","t4"#, cut: true, path: "a[?@!='t40']")))
+        ok(answered(body(cutList, cut: true, path: "data[39:].{id,token,at.start}")) == ["[39]: {\"id\":39,\"token\":\"t39\",\"at.start\":\"039\"}", "[40]: {\"id\":40,\"token\":\"t4… (cut by the engine)\"} (past the engine's cut: at.start) (only what is before the cut)"], "... and fields past the cut are said to be", answered(body(cutList, cut: true, path: "data[39:].{id,token,at.start}")))
         let accented = Data("caf\u{e9}".utf8).dropLast()
         ok(NetworkBody(data: Data(accented), cut: true, type: nil).lines("b").last == "caf", "a body cut inside a character is still text")
         l = NetworkBody(data: Data([0xff, 0xd8, 0, 1]), cut: false, type: "image/jpeg").lines("response body", .init(grep: "a"))

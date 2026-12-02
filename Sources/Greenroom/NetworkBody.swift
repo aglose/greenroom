@@ -14,6 +14,9 @@ struct NetworkBody {
         var context = 0
         /// How many characters on each side of the text are kept of a long line; nil is 120 and every place at most once.
         var chars: Int?
+        /// With a path through a list: only the first so many lines (elements, or with grep matches), as `limit` already
+        /// means the newest requests and a slice counts before a filter.
+        var first: Int?
         var isEmpty: Bool { path.isEmpty && grep.isEmpty }
     }
 
@@ -45,9 +48,17 @@ struct NetworkBody {
                 about = "\(part.path), " + (kept.map { $0.isCut(steps) ? "only what is before the cut, of " : "whole, of " } ?? "of ") + (kept?.isCut(steps) == true ? about : whole)
             case .missing(let why, _):
                 // Only here, so that a key that has [*] in its name is found as any other.
-                guard let all = NetworkList(part.path, in: json, cut: kept), let first = all.rows.first else {
+                guard let all = NetworkList(part.path, in: json, cut: kept) else {
                     let slice = part.path.range(of: #"\[[^\[\]]*:[^\[\]]*\]"#, options: .regularExpression) == nil ? "" : " (a slice is [10:20], [10:] or [:20])"
-                    return ["\(title) (\(about)): nothing at \(part.path): \(why)\(slice)"]
+                    let filter = part.path.contains("[?") ? " (\(NetworkFilter.howTo))" : ""
+                    let fields = part.path.hasSuffix("}") ? " (fields are kept of each element of a list: items[*].{id,status})" : ""
+                    return ["\(title) (\(about)): nothing at \(part.path): \(why)\(slice)\(filter)\(fields)"]
+                }
+                if let problem = all.problem { return ["\(title) (\(about)): nothing at \(part.path): \(problem)"] }
+                // A filter kept no element.
+                guard let first = all.rows.first else {
+                    return ["\(title) (\(about)): nothing at \(part.path): \(all.about)" + (all.filteredInside ? ", and the filter kept no element of the lists in them" : "")
+                        + (all.isCut ? ", and what is past the engine's cut is not known" : "")]
                 }
                 if all.found == 0 {
                     let past = all.isCut && !first.past ? ", and what is past the engine's cut is not known" : ""
@@ -58,6 +69,7 @@ struct NetworkBody {
                     + (kept == nil ? "of " : all.isCut ? "only what is before the cut, of " : "whole, of ") + (all.isCut ? about : whole)
             }
         }
+        if list == nil, part.first != nil { return ["\(title) (\(about)): first goes with a path through a list: [*], a slice or a filter"] }
         if !part.grep.isEmpty {
             // Of a list, the values are looked in and not the indices before them.
             var (all, found) = list.map { NetworkBody.matches(part.grep, in: $0.rows.map(\.text)) } ?? NetworkBody.matches(part.grep, in: shown)
@@ -73,9 +85,9 @@ struct NetworkBody {
             while part.context > 0, (max(0, found[0] - part.context)..<found[0]).reduce(0, { $0 + whole($1, String(all[$1].prefix(400))).count + 1 }) > NetworkBody.limit / 2 { part.context /= 2 }
             if part.context < asked { about += ", context \(part.context) as more leaves no room" }
             let hits = NetworkBody.hits(found, of: all, part, whole: whole)
-            shown = list?.fitted(hits, grep: true) ?? hits.map(\.text).joined(separator: "\n")
+            shown = list?.fitted(hits, grep: true, first: part.first) ?? hits.map(\.text).joined(separator: "\n")
         } else if let list {
-            shown = list.fitted(list.rows.indices.map { Piece(row: $0, first: $0, text: list.label($0) + list.rows[$0].text + list.rows[$0].note) }, grep: false)
+            shown = list.fitted(list.rows.indices.map { Piece(row: $0, first: $0, text: list.label($0) + list.rows[$0].text + list.rows[$0].note) }, grep: false, first: part.first)
         }
         if list == nil, shown.count > NetworkBody.limit {
             let hint = part.grep.isEmpty ? NetworkBody.list(in: value, at: part.path).map { ": path \($0) answers that list an element a line" } ?? "" : ""
