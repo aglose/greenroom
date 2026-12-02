@@ -39,7 +39,9 @@ extension AgentTools {
             + "from the list).", schema(["run_job": int])),
         ("clipboard", "The device's clipboard: answers it, or with text puts text on it.", schema(["text": str])),
         ("inspect", "Everything about one node: kind, label, text, hint, description, resource id, bounds, size, where a tap lands, "
-            + "the box that takes the tap, and accessibility problems. By ref or text.", schema(["ref": str, "text": str])),
+            + "the box that takes the tap, and accessibility problems; from the trees its class, state, the path above it, how many nodes "
+            + "are under it, and the view's visibility, alpha and transforms when a view has it. By ref or text.", schema(["ref": str, "text": str])),
+        treeTool,
         ("devtools", "Developer hooks on a simulator. Each but status and har_list restarts the app with the same options and data. "
             + "action: status (default), adb_on (answers the adb connect command), adb_off, debugger_on (a JDWP port for Android "
             + "Studio's Remote JVM Debug), debugger_off, har_record (record all traffic to a HAR in Greenroom's state folder), "
@@ -81,6 +83,7 @@ extension AgentTools {
         case "background": return text(try background(args))
         case "clipboard": return text(try clipboard(args))
         case "inspect": return text(try inspect(args))
+        case "tree": return text(try tree(args))
         case "devtools": return text(try devtools(args))
         case "recorder": return text(try recorder(args))
         case "replay": return text(try replay(args))
@@ -359,6 +362,7 @@ extension AgentTools {
         let density = DispatchQueue.main.sync { DevHooks.value("--density", in: s.options).flatMap { Double($0) } } ?? Self.density(of: s)
         let dpW = Double(n.frame.width) / density, dpH = Double(n.frame.height) / density
         if n.click || n.field, min(dpW, dpH) < 48 { problems.append(String(format: "touch target %.0fx%.0f dp, under 48 dp", dpW, dpH)) }
+        lines += treeLines(for: n, in: s)
         lines.append(problems.isEmpty ? "accessibility: no problem found" : "accessibility: " + problems.joined(separator: "; "))
         return lines.joined(separator: "\n")
     }

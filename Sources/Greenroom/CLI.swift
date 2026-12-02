@@ -92,7 +92,7 @@ enum CLI {
     /// Arguments that may be given bare besides the ones a tool needs, in this order after those.
     private static let bare: [String: [String]] = [
         "launch": ["apk"], "tap": ["text"], "set": ["value"], "swipe": ["direction"], "build": ["recipe"], "changes": ["base"],
-        "check": ["visible"], "broadcast": ["extras"], "screen": ["text"], "logs": ["filter"], "session_action": ["session"], "history": ["screen"], "checkpoint": ["action", "name"],
+        "check": ["visible"], "broadcast": ["extras"], "screen": ["text"], "tree": ["kind"], "logs": ["filter"], "session_action": ["session"], "history": ["screen"], "checkpoint": ["action", "name"],
     ]
     /// Arguments that are paths: one given relative to the shell's folder is made whole, as the app runs elsewhere.
     private static let paths: Set<String> = ["apk", "test_apk", "app_apk", "path", "worktree"]

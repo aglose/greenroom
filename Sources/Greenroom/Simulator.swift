@@ -657,7 +657,7 @@ final class Simulator {
     }
 
     private static func looks(_ command: String) -> Bool {
-        ["nodes", "settle", "activity", "stats", "frames", "shot", "a11y"].contains(command.prefix { $0 != " " }) || command == "network rule list"
+        ["nodes", "viewtree", "windows", "settle", "activity", "stats", "frames", "shot", "a11y"].contains(command.prefix { $0 != " " }) || command == "network rule list"
     }
 
     /// Waits until an app that restarts its own process is back, and says whether it runs. Never on the main thread.

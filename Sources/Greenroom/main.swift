@@ -37,6 +37,8 @@ if let i = arguments.firstIndex(of: "--map-impact-check"), i + 1 < arguments.cou
 }
 // `Greenroom --answers-check`: what an action and the network tool answer, from made-up screens and bodies (AnswersCheck).
 if arguments.contains("--answers-check") { AnswersCheck.run() }
+// `Greenroom --tree-check`: the engine's accessibility tree, view hierarchy and windows, and the lines the tree tool makes of them (TreeCheck).
+if arguments.contains("--tree-check") { TreeCheck.run() }
 // `Greenroom --unreachable-check`: the stage's "Can't reach" notice from made-up network rows (UnreachableCheck).
 if arguments.contains("--unreachable-check") { UnreachableCheck.run() }
 // `Greenroom --device-shape-check`: which body a screen is drawn in, from made-up launches and sizes (DeviceShapeCheck).

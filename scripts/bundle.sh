@@ -160,6 +160,8 @@ if [[ -n "$CHECK" ]]; then
   "$C/MacOS/Greenroom" --unreachable-check | tail -1
   # The body a screen is drawn in: fixed landscape displays keep their corners, a turned phone stays a phone.
   "$C/MacOS/Greenroom" --device-shape-check | tail -1
+  # The engine's accessibility tree, view hierarchy and windows, and the lines the tree tool makes of them, from made-up answers.
+  "$C/MacOS/Greenroom" --tree-check | tail -1
   # What an agent points out on a screen: a mark follows its node, and a path of steps goes on as the person does them.
   "$C/MacOS/Greenroom" --highlight-check | tail -1
   # The sidebar's Recent rows: a pull request first, then built here or fetched and the branch; a redraw reads no file.
