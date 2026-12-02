@@ -123,6 +123,7 @@ stage|hand|apk|600|
 visual|hand|apk|600|
 compare|hand|apk|600|
 inspect|hand|apk|600|
+highlight-dialog|hand|apk|300|
 record|hand|apk|600|
 motion|hand|apk|900|slow
 mock|hand|apk|600|network
