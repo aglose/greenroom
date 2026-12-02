@@ -1,39 +1,55 @@
 import AppKit
 
-/// The inspector beside the simulators: every node on the chosen simulator's screen, and the details of the one
-/// picked in the list or pointed at on the picture.
-final class Inspector: NSViewController, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
-    private enum Filter: Int { case all, tappable, a11y }
+/// The inspector beside the simulators, as Android Studio's Layout Inspector and Flipper's layout plugin are: the
+/// chosen simulator's UI as a tree (its accessibility nodes, or its Views), the picked node's properties, and the node
+/// outlined on the picture. It follows the screen while it is open (InspectorFeed): each reading is compared with the
+/// last off the main thread, and only the rows that came, went or show something else are touched, so what is open,
+/// picked and scrolled to stays as it was.
+///
+/// Built when the pane is first shown; closed, it holds no timer and asks the engine nothing.
+final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate {
+    /// A row of the outline: NSOutlineView knows rows by object, so a node that stays keeps its object, and with it
+    /// whether it is open and picked.
+    final class Node {
+        let key: Int
+        var children: [Node] = []
+        init(_ key: Int) { self.key = key }
+    }
 
     private let glass = GlassView(radius: 18)
     private let countBadge = NSTextField(labelWithString: "0")
+    private let layers = NSSegmentedControl()
+    private var boundsButton: GlassButton!
     private let search = NSSearchField()
     private var filterButtons: [GlassButton] = []
-    private let table = NSTableView()
+    private let outline = InspectorOutlineView()
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
+    private let properties = InspectorPropertiesView()
 
-    // Bottom property card views.
-    private let card = NSView()
-    private let cardTitle = NSTextField(labelWithString: "No node selected")
-    private let targetPill = NSView()
-    private let targetPillLabel = NSTextField(labelWithString: "")
-    private let cardSubtitle = NSTextField(wrappingLabelWithString: "")
-    private let metaGrid = NSView()
-    private let kindValue = NSTextField(labelWithString: "—")
-    private let boundsValue = NSTextField(labelWithString: "—")
-    private let sizeValue = NSTextField(labelWithString: "—")
-    private let tapsValue = NSTextField(labelWithString: "—")
-    private var copyButton: GlassButton!
-
-    private(set) var nodes: [ScreenNode] = []
-    private var shown: [ScreenNode] = []
-    private var filter: Filter = .all
-    private var selectedNode: ScreenNode?
+    private var feed: InspectorFeed?
+    private var top: [Node] = []
+    private var rows: [Int: Node] = [:]
+    /// Rows the person closed, by layer: every other row with children is open, new ones too.
+    private var collapsed: [InspectorLayer: Set<Int>] = [:]
+    private var layer = InspectorLayer.accessibility
+    private var filter = InspectorFilter()
     private weak var simulator: Simulator?
+    /// The picked row, its last properties, and the row as it was when last seen (for when it goes, and for its
+    /// counterpart in the other layer after a switch).
+    private var pickedKey: Int?
+    private var pickedLast: InspectorItem?
+    private var carried: InspectorItem?
+    private var hoveredKey: Int?
+    private var showsAllBounds = false
+    /// The outline is being changed by a reading: its notifications are not the person's.
+    private var applying = false
 
-    /// Called with the node to outline on the picture (nil for none).
-    var onPick: ((ScreenNode?) -> Void)?
-    /// Called when the close button is clicked.
+    /// The picked node's box to outline on the picture (nil for none).
+    var onPick: ((CGRect?) -> Void)?
+    /// The box under the pointer (over a row or over the picture) to outline lightly.
+    var onHover: ((CGRect?) -> Void)?
+    /// Every node's box with "show all bounds" on, none with it off.
+    var onAllBounds: (([CGRect]) -> Void)?
     var onClose: (() -> Void)?
     /// Reports a short status message to the window (text, isProblem).
     var onSay: ((String, Bool) -> Void)?
@@ -42,19 +58,15 @@ final class Inspector: NSViewController, NSTableViewDataSource, NSTableViewDeleg
         let root = NSView()
         root.wantsLayer = true
         root.appearance = NSAppearance(named: .darkAqua)
-
         glass.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(glass)
 
-        // Header row: title, muted count badge, spacer, close button.
         let title = NSTextField(labelWithString: "Inspector")
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.textColor = Design.ink
-
         countBadge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
         countBadge.textColor = Design.mute
-        let countPill = pillContainer(containing: countBadge, fill: Design.well, radius: 7, hPad: 6, vPad: 2)
-
+        let countPill = pill(countBadge)
         let close = GlassButton(symbol: "xmark", label: "Close Inspector", target: self, action: #selector(closePressed))
         let headerSpacer = NSView()
         headerSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
@@ -62,16 +74,35 @@ final class Inspector: NSViewController, NSTableViewDataSource, NSTableViewDeleg
         header.alignment = .centerY
         header.spacing = 8
 
-        // Search field.
-        search.placeholderString = "Search nodes…"
+        // The layer switch: a segmented control, which costs the window no graphics memory where a switch would
+        // (.claude/skills/perf). Its segments are the layers, so a third is a case of InspectorLayer.
+        layers.segmentCount = InspectorLayer.allCases.count
+        for l in InspectorLayer.allCases {
+            layers.setLabel(l.title, forSegment: l.rawValue)
+            layers.setToolTip(l.tip, forSegment: l.rawValue)
+            layers.setWidth(0, forSegment: l.rawValue)
+        }
+        layers.selectedSegment = layer.rawValue
+        layers.controlSize = .small
+        layers.segmentStyle = .rounded
+        layers.target = self
+        layers.action = #selector(layerPicked)
+        boundsButton = GlassButton(symbol: "square.dashed", label: "Show every node's bounds on the picture", style: .well, target: self, action: #selector(toggleBounds))
+        boundsButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        let layerSpacer = NSView()
+        layerSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let layerRow = NSStackView(views: [layers, layerSpacer, boundsButton])
+        layerRow.alignment = .centerY
+        layerRow.spacing = 6
+
+        search.placeholderString = "Search text, class or id"
         search.controlSize = .small
         search.delegate = self
 
-        // Filter pills: All, Tappable, a11y.
-        let filters: [(Filter, String, String)] = [
-            (.all, "All", "Show all screen nodes"),
-            (.tappable, "Tappable", "Show tappable nodes and input fields"),
-            (.a11y, "a11y", "Show accessibility issues (unlabeled or small targets)"),
+        let filters: [(InspectorFilter.Kind, String, String)] = [
+            (.all, "All", "Show every node"),
+            (.tappable, "Tappable", "Show tappable nodes and input fields, with the way to them"),
+            (.problems, "a11y", "Show accessibility problems (a tappable node with no label, or smaller than 48 dp), with the way to them"),
         ]
         filterButtons = filters.map { kind, text, tip in
             let b = GlassButton(symbol: nil, title: text, label: tip, style: .well, target: self, action: #selector(filterPicked(_:)))
@@ -85,22 +116,24 @@ final class Inspector: NSViewController, NSTableViewDataSource, NSTableViewDeleg
         filterRow.alignment = .centerY
         filterRow.spacing = 6
 
-        // Node table.
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("node"))
         column.resizingMask = .autoresizingMask
-        table.addTableColumn(column)
-        table.headerView = nil
-        table.rowHeight = 28
-        table.intercellSpacing = NSSize(width: 0, height: 2)
-        table.style = .plain
-        table.backgroundColor = .clear
-        table.selectionHighlightStyle = .regular
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        table.dataSource = self
-        table.delegate = self
-
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+        outline.headerView = nil
+        outline.rowHeight = 22
+        outline.intercellSpacing = NSSize(width: 0, height: 1)
+        outline.indentationPerLevel = 11
+        outline.style = .plain
+        outline.backgroundColor = .clear
+        outline.selectionHighlightStyle = .regular
+        outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        outline.autoresizesOutlineColumn = false
+        outline.dataSource = self
+        outline.delegate = self
+        outline.onHoverRow = { [weak self] r in self?.hoverRow(r) }
         let scroll = NSScrollView()
-        scroll.documentView = table
+        scroll.documentView = outline
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
@@ -109,16 +142,16 @@ final class Inspector: NSViewController, NSTableViewDataSource, NSTableViewDeleg
         emptyLabel.font = .systemFont(ofSize: 12)
         emptyLabel.textColor = Design.mute
         emptyLabel.alignment = .center
-        emptyLabel.stringValue = "Choose a running simulator."
 
-        // Bottom structured property card.
-        buildPropertyCard()
+        properties.onCopy = { [weak self] in self?.copyCommand() }
 
-        for v in [header, search, filterRow, scroll, emptyLabel, card] as [NSView] {
+        for v in [header, layerRow, search, filterRow, scroll, emptyLabel, properties] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
-
+        // The tree takes what the properties leave, and they take at most two fifths of the pane.
+        let propsShare = properties.heightAnchor.constraint(equalTo: root.heightAnchor, multiplier: 0.4)
+        propsShare.priority = .defaultHigh
         NSLayoutConstraint.activate([
             glass.topAnchor.constraint(equalTo: root.topAnchor),
             glass.bottomAnchor.constraint(equalTo: root.bottomAnchor),
@@ -128,412 +161,417 @@ final class Inspector: NSViewController, NSTableViewDataSource, NSTableViewDeleg
             header.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
             header.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
             header.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
-
-            search.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            layerRow.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            layerRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            layerRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            search.topAnchor.constraint(equalTo: layerRow.bottomAnchor, constant: 8),
             search.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             search.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-
             filterRow.topAnchor.constraint(equalTo: search.bottomAnchor, constant: 8),
             filterRow.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             filterRow.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
 
             scroll.topAnchor.constraint(equalTo: filterRow.bottomAnchor, constant: 8),
-            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
-            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
-            scroll.bottomAnchor.constraint(equalTo: card.topAnchor, constant: -10),
-
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 6),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -6),
+            scroll.bottomAnchor.constraint(equalTo: properties.topAnchor, constant: -8),
+            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
             emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
             emptyLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 24),
             emptyLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
 
-            card.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            card.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
-            card.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
+            properties.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            properties.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            properties.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
+            properties.heightAnchor.constraint(greaterThanOrEqualToConstant: 150),
+            propsShare,
         ])
-
         view = root
-        refreshFilterButtons()
-        show([], of: nil)
+        refreshChrome()
+        showPicked()
     }
 
-    private func buildPropertyCard() {
-        card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(white: 0, alpha: 0.28).cgColor
-        card.layer?.cornerRadius = 12
-        card.layer?.cornerCurve = .continuous
-        card.layer?.borderWidth = 1
-        card.layer?.borderColor = Design.stroke.cgColor
-
-        cardTitle.font = .systemFont(ofSize: 12.5, weight: .semibold)
-        cardTitle.textColor = Design.ink
-        cardTitle.lineBreakMode = .byTruncatingTail
-        cardTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        targetPillLabel.font = .systemFont(ofSize: 10.5, weight: .semibold)
-        targetPillLabel.setContentHuggingPriority(.required, for: .horizontal)
-        targetPillLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        targetPill.wantsLayer = true
-        targetPill.layer?.cornerRadius = 6
-        targetPill.layer?.cornerCurve = .continuous
-        targetPillLabel.translatesAutoresizingMaskIntoConstraints = false
-        targetPill.addSubview(targetPillLabel)
-        NSLayoutConstraint.activate([
-            targetPillLabel.topAnchor.constraint(equalTo: targetPill.topAnchor, constant: 2),
-            targetPillLabel.bottomAnchor.constraint(equalTo: targetPill.bottomAnchor, constant: -2),
-            targetPillLabel.leadingAnchor.constraint(equalTo: targetPill.leadingAnchor, constant: 6),
-            targetPillLabel.trailingAnchor.constraint(equalTo: targetPill.trailingAnchor, constant: -6),
-        ])
-        targetPill.isHidden = true
-
-        let titleSpacer = NSView()
-        titleSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        let titleRow = NSStackView(views: [cardTitle, titleSpacer, targetPill])
-        titleRow.alignment = .centerY
-        titleRow.spacing = 6
-
-        cardSubtitle.font = .systemFont(ofSize: 11)
-        cardSubtitle.textColor = Design.mute
-        cardSubtitle.maximumNumberOfLines = 2
-
-        // Compact 2-column metadata grid: Kind, Bounds, Size, Taps at.
-        let grid = NSGridView(views: [
-            [metaCell("Kind", value: kindValue), metaCell("Bounds", value: boundsValue)],
-            [metaCell("Size", value: sizeValue), metaCell("Taps at", value: tapsValue)],
-        ])
-        grid.rowSpacing = 8
-        grid.columnSpacing = 12
-        for i in 0..<grid.numberOfColumns {
-            grid.column(at: i).xPlacement = .fill
-        }
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        metaGrid.addSubview(grid)
-        NSLayoutConstraint.activate([
-            grid.topAnchor.constraint(equalTo: metaGrid.topAnchor),
-            grid.bottomAnchor.constraint(equalTo: metaGrid.bottomAnchor),
-            grid.leadingAnchor.constraint(equalTo: metaGrid.leadingAnchor),
-            grid.trailingAnchor.constraint(equalTo: metaGrid.trailingAnchor),
-        ])
-
-        copyButton = GlassButton(symbol: "doc.on.doc", title: "Copy gr command", label: "Copy gr command to clipboard", style: .well, target: self, action: #selector(copyGrCommand))
-        copyButton.font = .systemFont(ofSize: 12, weight: .medium)
-        copyButton.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        copyButton.isEnabled = false
-
-        let cardStack = NSStackView(views: [titleRow, cardSubtitle, metaGrid, copyButton])
-        cardStack.orientation = .vertical
-        cardStack.alignment = .leading
-        cardStack.spacing = 8
-        cardStack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        cardStack.translatesAutoresizingMaskIntoConstraints = false
-        card.addSubview(cardStack)
-        NSLayoutConstraint.activate([
-            cardStack.topAnchor.constraint(equalTo: card.topAnchor),
-            cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-            cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            titleRow.widthAnchor.constraint(equalTo: cardStack.widthAnchor, constant: -24),
-            cardSubtitle.widthAnchor.constraint(equalTo: cardStack.widthAnchor, constant: -24),
-            metaGrid.widthAnchor.constraint(equalTo: cardStack.widthAnchor, constant: -24),
-            copyButton.widthAnchor.constraint(equalTo: cardStack.widthAnchor, constant: -24),
-        ])
-    }
-
-    private func metaCell(_ title: String, value: NSTextField) -> NSView {
-        let key = NSTextField(labelWithString: title)
-        key.font = .systemFont(ofSize: 10, weight: .medium)
-        key.textColor = Design.mute
-        value.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        value.textColor = Design.ink
-        value.lineBreakMode = .byTruncatingTail
-        value.isSelectable = true
-        let stack = NSStackView(views: [key, value])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-        return stack
-    }
-
-    private func pillContainer(containing label: NSTextField, fill: NSColor, radius: CGFloat, hPad: CGFloat, vPad: CGFloat) -> NSView {
+    private func pill(_ label: NSTextField) -> NSView {
         let box = NSView()
         box.wantsLayer = true
-        box.layer?.backgroundColor = fill.cgColor
-        box.layer?.cornerRadius = radius
+        box.layer?.backgroundColor = Design.well.cgColor
+        box.layer?.cornerRadius = 7
         box.layer?.cornerCurve = .continuous
         label.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(label)
         NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: box.topAnchor, constant: vPad),
-            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -vPad),
-            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: hPad),
-            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -hPad),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 2),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -2),
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 6),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -6),
         ])
         return box
     }
 
-    // MARK: Public API
+    // MARK: Following a simulator
 
-    /// The screen's nodes, keeping the picked one picked when it is still there.
-    func show(_ fresh: [ScreenNode], of sim: Simulator?) {
-        simulator = sim
-        guard isViewLoaded else { nodes = fresh; return }
-        let picked = selectedNode
-        nodes = fresh.filter { !$0.label.isEmpty || $0.click || $0.field }
-        applyFilter(preserving: picked)
-    }
-
-    /// Picks the smallest node holding a device position (what a pointer over the picture is on).
-    func pick(atDeviceX x: Int, y: Int) {
-        let p = CGPoint(x: x, y: y)
-        let holdingShown = shown.indices.filter { shown[$0].frame.contains(p) }
-        if let i = holdingShown.min(by: { area(shown[$0]) < area(shown[$1]) }) {
-            if table.selectedRow != i {
-                table.selectRowIndexes([i], byExtendingSelection: false)
-                table.scrollRowToVisible(i)
-            }
-            return
-        }
-        let holdingAll = nodes.indices.filter { nodes[$0].frame.contains(p) }
-        guard let i = holdingAll.min(by: { area(nodes[$0]) < area(nodes[$1]) }) else { return }
-        let node = nodes[i]
-        selectedNode = node
-        describe(node)
-        onPick?(node)
-    }
-
-    // MARK: Filtering & Accessibility Checks
-
-    private var minTargetPx: CGFloat {
-        let density: CGFloat
-        if let opts = simulator?.options, let i = opts.firstIndex(of: "--device"), i + 1 < opts.count, opts[i + 1].contains("pixel-10-pro-fold") {
-            density = 2.6
-        } else if let size = simulator?.deviceSize, min(size.width, size.height) >= 1050 && max(size.width, size.height) >= 2200 {
-            density = 2.6
-        } else {
-            density = 2.0
-        }
-        return 48 * density
-    }
-
-    private func isTappable(_ n: ScreenNode) -> Bool { n.click || n.field }
-    private func isMissingLabel(_ n: ScreenNode) -> Bool { isTappable(n) && n.label.isEmpty }
-    private func isSmallTarget(_ n: ScreenNode) -> Bool { isTappable(n) && (n.frame.width < minTargetPx || n.frame.height < minTargetPx) }
-    private func hasA11yIssue(_ n: ScreenNode) -> Bool { isMissingLabel(n) || isSmallTarget(n) }
-    private func area(_ n: ScreenNode) -> CGFloat { n.frame.width * n.frame.height }
-
-    private func applyFilter(preserving picked: ScreenNode? = nil) {
-        let query = search.stringValue.trimmingCharacters(in: .whitespaces)
-        shown = nodes.filter { n in
-            switch filter {
-            case .all: break
-            case .tappable: if !isTappable(n) { return false }
-            case .a11y: if !hasA11yIssue(n) { return false }
-            }
-            if query.isEmpty { return true }
-            let kind = nodeKind(n)
-            return n.label.localizedCaseInsensitiveContains(query)
-                || n.text.localizedCaseInsensitiveContains(query)
-                || n.desc.localizedCaseInsensitiveContains(query)
-                || n.hint.localizedCaseInsensitiveContains(query)
-                || kind.localizedCaseInsensitiveContains(query)
-        }
-
-        let countText = shown.count == nodes.count ? "\(nodes.count)" : "\(shown.count)/\(nodes.count)"
-        countBadge.stringValue = simulator == nil ? "0" : countText
-        countBadge.toolTip = simulator.map { "\($0.name): \(nodes.count) nodes" }
-        refreshFilterButtons()
-
-        emptyLabel.isHidden = !shown.isEmpty
-        if simulator == nil {
-            emptyLabel.stringValue = "Choose a running simulator."
-        } else if nodes.isEmpty {
-            emptyLabel.stringValue = "No nodes on screen."
-        } else {
-            emptyLabel.stringValue = filter == .a11y ? "No accessibility issues found." : "No matching nodes."
-        }
-
-        table.reloadData()
-        if let picked, let i = shown.firstIndex(where: { $0.label == picked.label && $0.left == picked.left && $0.top == picked.top }) {
-            table.selectRowIndexes([i], byExtendingSelection: false)
-            selectedNode = shown[i]
-            describe(shown[i])
-        } else {
-            selectedNode = nil
-            describe(nil)
+    /// Follows a simulator's screen while the pane is open; nil when it closes (nothing is asked any more).
+    func follow(_ sim: Simulator?) {
+        // Called whenever the stage is redrawn: only another simulator changes what is shown.
+        let changed = sim !== simulator
+        if changed {
+            simulator = sim
+            pickedKey = nil
+            pickedLast = nil
+            carried = nil
+            hoveredKey = nil
             onPick?(nil)
+            onHover?(nil)
         }
+        if let sim {
+            let f = feed ?? makeFeed()
+            f.density = Self.density(of: sim)
+            f.follow(sim)
+        } else {
+            feed?.follow(nil)
+            onAllBounds?([])
+        }
+        if changed, isViewLoaded { refreshChrome(); showPicked() }
     }
 
-    private func refreshFilterButtons() {
-        let issues = nodes.filter { hasA11yIssue($0) }.count
-        for b in filterButtons {
-            let kind = Filter(rawValue: b.tag) ?? .all
-            if kind == .a11y {
-                b.title = issues > 0 ? "a11y · \(issues)" : "a11y"
-                if issues > 0 {
-                    b.layer?.borderWidth = 1
-                    b.layer?.borderColor = Design.warning.withAlphaComponent(0.65).cgColor
-                } else {
-                    b.layer?.borderWidth = 0
-                    b.layer?.borderColor = nil
+    private func makeFeed() -> InspectorFeed {
+        let f = InspectorFeed()
+        f.onUpdate = { [weak self] r in self?.apply(r) }
+        feed = f
+        return f
+    }
+
+    /// Screen pixels to dp. The engine's phone is 411 dp wide at 822 pixels; its foldable 2.6.
+    static func density(of sim: Simulator) -> Double {
+        if let i = sim.options.firstIndex(of: "--device"), i + 1 < sim.options.count, sim.options[i + 1].contains("pixel-10-pro-fold") { return 2.6 }
+        let size = sim.deviceSize
+        if min(size.width, size.height) >= 1050 && max(size.width, size.height) >= 2200 { return 2.6 }
+        return 2.0
+    }
+
+    // MARK: Applying a reading
+
+    private func apply(_ r: InspectorFeed.Result) {
+        guard isViewLoaded, let feed else { return }
+        let s = feed.snapshot, d = feed.display
+        applying = true
+        if r.delta.reset || r.refiltered {
+            reloadAll(s, d, openAll: r.refiltered && !filter.isEmpty)
+        } else if !r.delta.isEmpty {
+            applyDelta(r.delta, s, d)
+        }
+        applying = false
+        if r.delta.reset, let carried, !s.isEmpty, let i = s.counterpart(of: carried) {
+            // After a switch of layer the same thing stays picked.
+            self.carried = nil
+            pick(s.items[i].key, reveal: true)
+        }
+        // The picked node: its box follows it, and its properties come with the reading. One whose text changed
+        // has a new key: it stays picked.
+        if let old = pickedKey, let now = r.picked, now != old, s[old] == nil {
+            pickedKey = now
+            feed.picked = now
+        }
+        if let key = pickedKey {
+            if let it = s[key] {
+                pickedLast = it
+                if r.picked == key, let p = r.properties { properties.show(p) } else if r.snapshot != nil || r.join != nil, let i = s.index[key] {
+                    properties.show(InspectorProperties(i, of: s, join: feed.join))
                 }
+                onPick?(it.onScreen ? it.rect : nil)
+                if outline.selectedRow < 0 || (outline.item(atRow: outline.selectedRow) as? Node)?.key != key, let n = rows[key] {
+                    let row = outline.row(forItem: n)
+                    if row >= 0 { applying = true; outline.selectRowIndexes([row], byExtendingSelection: false); applying = false }
+                }
+            } else if !s.isEmpty {
+                if let last = pickedLast { properties.show(InspectorProperties(gone: last, density: s.density), note: "No longer on the screen") }
+                onPick?(nil)
             }
-            b.isOn = kind == filter
-            if kind == .a11y, issues > 0, !b.isOn {
-                b.layer?.backgroundColor = Design.warning.withAlphaComponent(0.16).cgColor
-                b.attributedTitle = NSAttributedString(
-                    string: b.title,
-                    attributes: [.foregroundColor: Design.warning, .font: b.font ?? .systemFont(ofSize: 11.5, weight: .medium)]
-                )
-            }
+        }
+        if let k = hoveredKey { onHover?(s[k].map(\.rect)) }
+        if showsAllBounds { onAllBounds?(s.allBounds) }
+        refreshChrome()
+    }
+
+    private func reloadAll(_ s: InspectorSnapshot, _ d: InspectorDisplay, openAll: Bool) {
+        rows = [:]
+        func make(_ key: Int) -> Node {
+            let n = Node(key)
+            rows[key] = n
+            n.children = (d.children[key] ?? []).map(make)
+            return n
+        }
+        top = (d.children[0] ?? []).map(make)
+        outline.reloadData()
+        outline.expandItem(nil, expandChildren: true)
+        if !openAll {
+            // The rows the person closed stay closed; the deepest first, so each is found where it is.
+            let closed = collapsed[layer] ?? []
+            for it in s.items.reversed() where closed.contains(it.key) { if let n = rows[it.key] { outline.collapseItem(n) } }
+        }
+        if let key = pickedKey, let n = rows[key] {
+            let row = outline.row(forItem: n)
+            if row >= 0 { outline.selectRowIndexes([row], byExtendingSelection: false); outline.scrollRowToVisible(row) }
+        } else {
+            outline.deselectAll(nil)
         }
     }
 
-    private func nodeKind(_ n: ScreenNode) -> String {
-        n.field ? (n.password ? "password field" : "field") : (n.click ? "tappable" : "text")
+    private func applyDelta(_ delta: InspectorDelta, _ s: InspectorSnapshot, _ d: InspectorDisplay) {
+        let anchor = scrollAnchor()
+        for key in delta.added { rows[key] = Node(key) }
+        for key in delta.added { rows[key]?.children = (d.children[key] ?? []).compactMap { rows[$0] } }
+        for e in delta.edits {
+            let kids = (d.children[e.parent] ?? []).compactMap { rows[$0] }
+            if e.parent == 0 { top = kids } else { rows[e.parent]?.children = kids }
+        }
+        outline.beginUpdates()
+        for e in delta.edits {
+            let parent: Node? = e.parent == 0 ? nil : rows[e.parent]
+            if e.parent != 0 && parent == nil { continue }
+            if !e.removed.isEmpty { outline.removeItems(at: e.removed, inParent: parent, withAnimation: []) }
+            if !e.inserted.isEmpty { outline.insertItems(at: e.inserted, inParent: parent, withAnimation: []) }
+        }
+        outline.endUpdates()
+        for key in delta.removed { rows[key] = nil }
+        let closed = collapsed[layer] ?? []
+        for key in delta.added { if let n = rows[key], !n.children.isEmpty, !closed.contains(key) { outline.expandItem(n) } }
+        // Rows that stayed and show something else, where they are on screen; the others are made as they scroll in.
+        for key in delta.changed {
+            guard let n = rows[key], let it = s[key] else { continue }
+            let row = outline.row(forItem: n)
+            guard row >= 0, let cell = outline.view(atColumn: 0, row: row, makeIfNecessary: false) as? InspectorCell else { continue }
+            cell.show(it.row(path: d.isPath(key)))
+        }
+        restore(anchor)
     }
 
-    // MARK: Property Card
+    /// The first row in view and how far above the view's top it is, to keep it there when rows come or go above it.
+    private func scrollAnchor() -> (key: Int, offset: CGFloat)? {
+        let vis = outline.visibleRect
+        let r = outline.row(at: CGPoint(x: 0, y: vis.minY))
+        guard r >= 0, let n = outline.item(atRow: r) as? Node else { return nil }
+        return (n.key, outline.rect(ofRow: r).minY - vis.minY)
+    }
 
-    private func describe(_ n: ScreenNode?) {
-        guard let n else {
-            cardTitle.stringValue = "No node selected"
-            cardTitle.textColor = Design.mute
-            targetPill.isHidden = true
-            cardSubtitle.isHidden = false
-            cardSubtitle.stringValue = simulator == nil ? "Choose a running simulator." : "Point at the picture, or pick a node above."
-            metaGrid.isHidden = true
-            copyButton.isEnabled = false
+    private func restore(_ anchor: (key: Int, offset: CGFloat)?) {
+        guard let anchor, let n = rows[anchor.key] else { return }
+        let r = outline.row(forItem: n)
+        guard r >= 0 else { return }
+        let vis = outline.visibleRect
+        let y = max(outline.rect(ofRow: r).minY - anchor.offset, 0)
+        if abs(y - vis.minY) > 0.5 { outline.scroll(NSPoint(x: vis.minX, y: y)) }
+    }
+
+    // MARK: Picking and pointing
+
+    /// Picks the deepest node at a device position (a click on the picture) and shows its row, opening the way to it.
+    func pick(atDeviceX x: Int, y: Int) {
+        guard let s = feed?.snapshot, let i = s.deepest(atX: x, y: y) else { return }
+        pick(s.items[i].key, reveal: true)
+    }
+
+    /// Outlines lightly the deepest node at a device position (the pointer over the picture), and its row if shown.
+    func hover(atDeviceX x: Int, y: Int) {
+        guard let s = feed?.snapshot else { return }
+        setHover(s.deepest(atX: x, y: y).map { s.items[$0].key })
+    }
+
+    /// The pointer left the picture.
+    func endHover() { setHover(nil) }
+
+    private func hoverRow(_ r: Int) {
+        setHover(r >= 0 ? (outline.item(atRow: r) as? Node)?.key : nil)
+    }
+
+    private func setHover(_ key: Int?) {
+        guard key != hoveredKey else { return }
+        if let old = hoveredKey, let n = rows[old], case let r = outline.row(forItem: n), r >= 0 { (outline.rowView(atRow: r, makeIfNecessary: false) as? InspectorRowView)?.isHovered = false }
+        hoveredKey = key
+        if let key, let n = rows[key], case let r = outline.row(forItem: n), r >= 0 { (outline.rowView(atRow: r, makeIfNecessary: false) as? InspectorRowView)?.isHovered = true }
+        onHover?(key.flatMap { feed?.snapshot[$0] }.map(\.rect))
+    }
+
+    private func pick(_ key: Int?, reveal: Bool) {
+        pickedKey = key
+        feed?.picked = key
+        guard let key, let s = feed?.snapshot, let i = s.index[key] else {
+            pickedLast = nil
+            showPicked()
+            onPick?(nil)
             return
         }
-
-        let displayLabel = n.label.replacingOccurrences(of: "\n", with: " ")
-        cardTitle.stringValue = displayLabel.isEmpty ? "(no label)" : displayLabel
-        cardTitle.textColor = displayLabel.isEmpty && isTappable(n) ? Design.warning : Design.ink
-
-        if isTappable(n) {
-            targetPill.isHidden = false
-            let missing = isMissingLabel(n)
-            let small = isSmallTarget(n)
-            if missing || small {
-                targetPillLabel.stringValue = (missing && small) ? "⚠ Small / No label" : (missing ? "⚠ No label" : "⚠ Small")
-                targetPillLabel.textColor = Design.warning
-                targetPill.layer?.backgroundColor = Design.warning.withAlphaComponent(0.16).cgColor
-                targetPill.layer?.borderWidth = 1
-                targetPill.layer?.borderColor = Design.warning.withAlphaComponent(0.4).cgColor
-            } else {
-                targetPillLabel.stringValue = "✓ OK"
-                targetPillLabel.textColor = Design.accent
-                targetPill.layer?.backgroundColor = Design.accent.withAlphaComponent(0.16).cgColor
-                targetPill.layer?.borderWidth = 1
-                targetPill.layer?.borderColor = Design.accent.withAlphaComponent(0.4).cgColor
+        pickedLast = s.items[i]
+        if reveal, let n = rows[key] {
+            applying = true
+            for a in s.ancestors(of: i) {
+                collapsed[layer]?.remove(s.items[a].key)
+                if let an = rows[s.items[a].key] { outline.expandItem(an) }
             }
-        } else {
-            targetPill.isHidden = true
+            let row = outline.row(forItem: n)
+            if row >= 0 { outline.selectRowIndexes([row], byExtendingSelection: false); outline.scrollRowToVisible(row) }
+            applying = false
         }
+        showPicked()
+        onPick?(s.items[i].onScreen ? s.items[i].rect : nil)
+        if feed?.join == nil { feed?.refresh() }
+    }
 
-        var notes: [String] = []
-        if !n.desc.isEmpty, n.desc != n.label { notes.append("desc: \(n.desc)") }
-        if !n.hint.isEmpty, n.hint != n.label { notes.append("hint: \(n.hint)") }
-        if isMissingLabel(n) { notes.append("Screen reader has no label for this control.") }
-        cardSubtitle.stringValue = notes.joined(separator: " · ")
-        cardSubtitle.isHidden = notes.isEmpty
+    private func showPicked() {
+        guard let feed, let key = pickedKey, let i = feed.snapshot.index[key] else {
+            properties.show(nil, placeholder: simulator == nil ? "Choose a running simulator." : "Click the picture, or pick a row above.")
+            return
+        }
+        let note = rows[key] == nil ? "Not shown: the filter leaves it out" : ""
+        properties.show(InspectorProperties(i, of: feed.snapshot, join: feed.join), note: note)
+    }
 
-        metaGrid.isHidden = false
-        kindValue.stringValue = nodeKind(n)
-        boundsValue.stringValue = "\(n.left), \(n.top)"
-        sizeValue.stringValue = "\(Int(n.frame.width)) × \(Int(n.frame.height)) px"
-        let (cx, cy) = n.center
-        tapsValue.stringValue = "\(cx), \(cy)"
-        copyButton.isEnabled = true
+    // MARK: Chrome
+
+    private func refreshChrome() {
+        guard isViewLoaded else { return }
+        let s = feed?.snapshot ?? InspectorSnapshot(), d = feed?.display ?? InspectorDisplay()
+        let nodes = s.items.filter { $0.kind == .node }.count
+        let windows = s.roots.count
+        if simulator == nil || s.isEmpty {
+            countBadge.stringValue = "0"
+        } else {
+            countBadge.stringValue = (filter.isEmpty ? "\(nodes)" : "\(d.matchCount)/\(nodes)") + (windows > 1 ? " · \(windows) windows" : "")
+        }
+        countBadge.toolTip = simulator.map { "\($0.name): \(nodes) nodes in \(windows) window\(windows == 1 ? "" : "s")" }
+        for b in filterButtons {
+            let kind = InspectorFilter.Kind(rawValue: b.tag) ?? .all
+            let issues = s.problemCount
+            if kind == .problems {
+                b.title = issues > 0 ? "a11y · \(issues)" : "a11y"
+                b.layer?.borderWidth = issues > 0 ? 1 : 0
+                b.layer?.borderColor = issues > 0 ? Design.warning.withAlphaComponent(0.65).cgColor : nil
+            }
+            b.isOn = kind == filter.kind
+            if kind == .problems, issues > 0, !b.isOn {
+                b.layer?.backgroundColor = Design.warning.withAlphaComponent(0.16).cgColor
+                b.attributedTitle = NSAttributedString(string: b.title, attributes: [.foregroundColor: Design.warning, .font: b.font ?? .systemFont(ofSize: 11.5, weight: .medium)])
+            }
+        }
+        boundsButton.isOn = showsAllBounds
+        let empty = top.isEmpty
+        emptyLabel.isHidden = !empty
+        if simulator == nil { emptyLabel.stringValue = "Choose a running simulator." }
+        else if feed?.isReading ?? true { emptyLabel.stringValue = "Reading the screen…" }
+        else if s.isEmpty { emptyLabel.stringValue = "No nodes on the screen." }
+        else { emptyLabel.stringValue = filter.kind == .problems && filter.query.isEmpty ? "No accessibility problems found." : "No matching nodes." }
     }
 
     // MARK: Actions
 
     @objc private func closePressed() { onClose?() }
 
-    @objc private func filterPicked(_ sender: GlassButton) {
-        filter = Filter(rawValue: sender.tag) ?? .all
-        applyFilter(preserving: selectedNode)
+    @objc private func layerPicked() {
+        guard let l = InspectorLayer(rawValue: layers.selectedSegment) else { return }
+        setLayer(l)
     }
 
-    @objc private func copyGrCommand() {
-        guard let n = selectedNode else { return }
-        let cmd: String
-        if !n.label.isEmpty {
-            cmd = "gr tap-text \(ScreenNode.quote(n.label))"
-        } else {
-            let (cx, cy) = n.center
-            cmd = "gr tap \(cx) \(cy)"
-        }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(cmd, forType: .string)
-        onSay?("Copied gr command", false)
+    /// Shows another layer of the same screen; what was picked stays picked when the other layer has it too.
+    func setLayer(_ l: InspectorLayer) {
+        guard l != layer else { return }
+        carried = pickedKey.flatMap { feed?.snapshot[$0] } ?? pickedLast
+        layer = l
+        if isViewLoaded { layers.selectedSegment = l.rawValue }
+        pickedKey = nil
+        pickedLast = nil
+        hoveredKey = nil
+        feed?.picked = nil
+        onPick?(nil)
+        onHover?(nil)
+        feed?.setLayer(l)
+        showPicked()
+    }
+
+    @objc private func toggleBounds() {
+        showsAllBounds.toggle()
+        onAllBounds?(showsAllBounds ? feed?.snapshot.allBounds ?? [] : [])
+        refreshChrome()
+    }
+
+    @objc private func filterPicked(_ sender: GlassButton) {
+        filter.kind = InspectorFilter.Kind(rawValue: sender.tag) ?? .all
+        feed?.setFilter(filter)
+        refreshChrome()
     }
 
     func controlTextDidChange(_ obj: Notification) {
-        applyFilter(preserving: selectedNode)
+        filter.query = search.stringValue.trimmingCharacters(in: .whitespaces)
+        feed?.setFilter(filter)
     }
 
-    // MARK: NSTableViewDataSource / NSTableViewDelegate
-
-    func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
-
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { InspectorRowView() }
-
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let n = shown[row]
-        let issue = hasA11yIssue(n)
-        let symbol = n.field ? "character.cursor.ibeam" : n.click ? "hand.tap" : "textformat"
-        let iconImage = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .medium)) ?? NSImage()
-        let icon = NSImageView(image: iconImage)
-        icon.contentTintColor = issue ? Design.warning : (isTappable(n) ? Design.accent : Design.mute)
-        icon.setContentHuggingPriority(.required, for: .horizontal)
-        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let text = n.label.isEmpty ? "(no label)" : n.label.replacingOccurrences(of: "\n", with: " ")
-        let label = NSTextField(labelWithString: text)
-        label.font = .systemFont(ofSize: 12)
-        label.textColor = n.label.isEmpty ? (isTappable(n) ? Design.warning : Design.mute) : Design.ink
-        label.lineBreakMode = .byTruncatingTail
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let sizeText = "\(Int(n.frame.width))×\(Int(n.frame.height))"
-        let trailingText = issue ? "⚠ \(sizeText)" : sizeText
-        let badge = NSTextField(labelWithString: trailingText)
-        badge.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: issue ? .semibold : .regular)
-        badge.textColor = issue ? Design.warning : Design.mute
-        badge.setContentHuggingPriority(.required, for: .horizontal)
-        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-
-        let rowStack = NSStackView(views: [icon, label, spacer, badge])
-        rowStack.alignment = .centerY
-        rowStack.spacing = 6
-        rowStack.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
-        return rowStack
+    private func copyCommand() {
+        let cmd = properties.command
+        guard !cmd.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        onSay?("Copied: " + cmd, false)
     }
 
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        let row = table.selectedRow
-        let n = row >= 0 && row < shown.count ? shown[row] : nil
-        selectedNode = n
-        describe(n)
-        onPick?(n)
-    }
-}
+    // MARK: NSOutlineViewDataSource / NSOutlineViewDelegate
 
-private final class InspectorRowView: NSTableRowView {
-    override func drawSelection(in dirtyRect: NSRect) {
-        let r = bounds.insetBy(dx: 2, dy: 1)
-        Design.accent.withAlphaComponent(0.16).setFill()
-        let p = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
-        p.fill()
-        Design.accent.withAlphaComponent(0.45).setStroke()
-        p.lineWidth = 1
-        p.stroke()
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        (item as? Node)?.children.count ?? top.count
     }
-    override var isEmphasized: Bool { get { false } set {} }
+
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        (item as? Node)?.children[index] ?? top[index]
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
+        !((item as? Node)?.children.isEmpty ?? true)
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        let v = InspectorRowView()
+        v.isHovered = (item as? Node)?.key == hoveredKey
+        return v
+    }
+
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let n = item as? Node, let feed, let it = feed.snapshot[n.key] else { return nil }
+        let cell = outlineView.makeView(withIdentifier: InspectorCell.id, owner: nil) as? InspectorCell ?? InspectorCell(frame: .zero)
+        cell.show(it.row(path: feed.display.isPath(n.key)))
+        return cell
+    }
+
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        guard !applying else { return }
+        let r = outline.selectedRow
+        pick(r >= 0 ? (outline.item(atRow: r) as? Node)?.key : nil, reveal: false)
+    }
+
+    func outlineViewItemDidCollapse(_ notification: Notification) {
+        guard !applying, let n = notification.userInfo?["NSObject"] as? Node else { return }
+        collapsed[layer, default: []].insert(n.key)
+    }
+
+    func outlineViewItemDidExpand(_ notification: Notification) {
+        guard !applying, let n = notification.userInfo?["NSObject"] as? Node else { return }
+        collapsed[layer]?.remove(n.key)
+    }
+
+    // MARK: For the checks
+
+    var shownRows: Int { isViewLoaded ? outline.numberOfRows : 0 }
+    var nodeCount: Int { feed?.snapshot.items.filter { $0.kind == .node }.count ?? 0 }
+    var windowCount: Int { feed?.snapshot.roots.count ?? 0 }
+    var pickedProperties: InspectorProperties? { pickedKey.flatMap { k in feed.flatMap { f in f.snapshot.index[k].map { InspectorProperties($0, of: f.snapshot, join: f.join) } } } }
+    var feedFigures: (commands: Int, readings: Int, longestApply: Double, interval: Double, cost: Double) {
+        guard let f = feed else { return (0, 0, 0, 0, 0) }
+        return (f.commands, f.readings, f.longestApply, f.interval, f.lastCost)
+    }
+    func resetFeedFigures() { feed?.resetFigures() }
+    var currentLayer: InspectorLayer { layer }
+    func setFilterForCheck(_ f: InspectorFilter) {
+        filter = f
+        if isViewLoaded { search.stringValue = f.query }
+        feed?.setFilter(f)
+        refreshChrome()
+    }
+    func setShowsAllBounds(_ on: Bool) { if on != showsAllBounds { toggleBounds() } }
 }

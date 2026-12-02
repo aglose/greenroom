@@ -91,9 +91,16 @@ final class SimulatorView: NSView {
     var areas: [CGRect] = [] { didSet { needsLayout = true } }
     /// The inspector's node, outlined in the accent colour.
     var outlined: CGRect? { didSet { needsLayout = true } }
+    /// The inspector's node under the pointer, outlined lightly, and every node's box with "show all bounds"
+    /// (InspectorMarks). Device pixels.
+    var hovered: CGRect? { didSet { if hovered != oldValue { syncInspectorMarks() } } }
+    var allBounds: [CGRect] = [] { didSet { if allBounds != oldValue { syncInspectorMarks() } } }
+    private var inspectorMarks: InspectorMarks?
     /// While inspecting, the pointer picks nodes and touches are not sent to the app.
     var inspecting = false { didSet { updateTracking() } }
     var onPoint: ((Int, Int) -> Void)?
+    /// While inspecting: the pointer left the picture.
+    var onPointLeft: (() -> Void)?
     /// While inspecting: a click, after `onPoint` (a comment is pinned to what was clicked).
     var onPick: ((Int, Int) -> Void)?
     /// Extra text at the end of the caption (the Diagnostics pane's live fps); empty for none.
@@ -636,6 +643,14 @@ final class SimulatorView: NSView {
         updateOutline()
         updateChips()
         syncHighlights()
+        syncInspectorMarks()
+    }
+
+    private func syncInspectorMarks() {
+        guard inspectorMarks != nil || hovered != nil || !allBounds.isEmpty else { return }
+        let marks = inspectorMarks ?? InspectorMarks(host: self)
+        inspectorMarks = marks
+        marks.update(hover: hovered, all: allBounds, picture: pictureRect, device: simulator?.deviceSize ?? .zero)
     }
 
     /// Draws what an agent points out where the picture is now. Called when the marks change (several times a
@@ -849,6 +864,7 @@ final class SimulatorView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        if inspecting { onPointLeft?() }
         onHover?(self, false)
         arranger?.refreshHover()
         if arranging == nil { NSCursor.arrow.set() }
@@ -926,14 +942,17 @@ final class SimulatorView: NSView {
         let t = NSTrackingArea(rect: .zero, options: options, owner: self)
         addTrackingArea(t)
         tracking = t
-        if !inspecting { outlined = nil }
+        if !inspecting { outlined = nil; hovered = nil; allBounds = [] }
     }
 
     /// The pointer came onto the view (true) or left it (false).
     var onHover: ((SimulatorView, Bool) -> Void)?
 
     private func point(_ event: NSEvent, picked: Bool = false) {
-        guard let f = fraction(event), let size = simulator?.deviceSize, pictureRect.contains(convert(event.locationInWindow, from: nil)) else { return }
+        guard let f = fraction(event), let size = simulator?.deviceSize, pictureRect.contains(convert(event.locationInWindow, from: nil)) else {
+            onPointLeft?()
+            return
+        }
         onPoint?(Int(f.x * size.width), Int(f.y * size.height))
         if picked { onPick?(Int(f.x * size.width), Int(f.y * size.height)) }
     }

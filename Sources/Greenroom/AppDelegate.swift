@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         matrixCheckIfAsked()
         PerfCheck.runIfAsked(self)   // `--snapshots-check`, SnapshotCheck.swift
         SurfaceCheck.runIfAsked(self)
+        InspectorPerfCheck.runIfAsked(self)
     }
 
     /// `Greenroom --mock-check DIR APK`: the test app fetches a page; the request is failed from the network pane and
@@ -435,31 +436,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// `Greenroom --inspect-check DIR APK`: opens the APK with the inspector, clicks the middle of the picture and
-    /// captures the window: the click must pick a node (not tap the app) and outline it.
+    /// `Greenroom --inspect-check DIR APK [MENU]`: opens the APK with the inspector and captures the window at each of
+    /// its states: a click on the picture picks the deepest node there (not tapping the app), outlines it and shows its
+    /// row and properties (i1); the pointer over the picture outlines what it is on lightly (i2); every node's bounds
+    /// (i3); the Views layer, the same node still picked (i4); a filter with the way to its matches (i5); with MENU, the
+    /// text of a button that opens a menu, the menu as a second window (i6). Prints what each showed.
     private func inspectCheckIfAsked() {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--inspect-check"), i + 2 < args.count else { return }
         let dir = URL(fileURLWithPath: args[i + 1])
+        let menu = i + 3 < args.count ? args[i + 3] : nil
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         guard let sim = workbench.open(URL(fileURLWithPath: args[i + 2]), remember: false) else { return }
+        let pane = workbench.inspectorPane
+        func box(_ r: CGRect?) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "none" }
+        func say(_ step: String) {
+            let p = pane.pickedProperties
+            print("[greenroom] inspector \(step): \(pane.currentLayer.title), \(pane.nodeCount) nodes in \(pane.windowCount) windows, \(pane.shownRows) rows shown, picked \(p.map { $0.title + " " + $0.subtitle } ?? "none"), outline \(box(workbench.inspectorOutline))")
+        }
+        var steps: [(Double, () -> Void)] = [
+            (4, { [self] in workbench.debugClick(atFraction: CGPoint(x: 0.584, y: 0.881)) }),
+            (2, { [self] in
+                captureWindow(to: dir.appendingPathComponent("i1-picked.png"))
+                say("i1")
+                sim.send("stats") { stats in print("[greenroom] inspector i1: the app's last touch \(stats.split(separator: " ").first { $0.hasPrefix("lastDown") } ?? "")") }
+                pane.hover(atDeviceX: Int(sim.deviceSize.width * 0.3), y: Int(sim.deviceSize.height * 0.25))
+            }),
+            (1, { [self] in captureWindow(to: dir.appendingPathComponent("i2-hover.png")); say("i2"); pane.endHover(); pane.setShowsAllBounds(true) }),
+            (1, { [self] in captureWindow(to: dir.appendingPathComponent("i3-bounds.png")); say("i3"); pane.setShowsAllBounds(false); pane.setLayer(.views) }),
+            (3, { pane.pick(atDeviceX: Int(sim.deviceSize.width * 0.36), y: Int(sim.deviceSize.height * 0.21)) }),
+            (1, { [self] in captureWindow(to: dir.appendingPathComponent("i4-views.png")); say("i4"); pane.setLayer(.accessibility) }),
+            (3, { pane.setFilterForCheck(InspectorFilter(query: "", kind: .tappable)) }),
+            (2, { [self] in captureWindow(to: dir.appendingPathComponent("i5-filter.png")); say("i5"); pane.setFilterForCheck(InspectorFilter()) }),
+        ]
+        if let menu {
+            steps += [
+                (2, { sim.send("tap-text \(menu)") }),
+                (3, { pane.pick(atDeviceX: Int(sim.deviceSize.width * 0.24), y: Int(sim.deviceSize.height * 0.213)) }),
+                (1, { [self] in captureWindow(to: dir.appendingPathComponent("i6-menu.png")); say("i6") }),
+                (0.5, { pane.setLayer(.views) }),
+                (3, { [self] in captureWindow(to: dir.appendingPathComponent("i7-menu-views.png")); say("i7") }),
+            ]
+        }
+        func run(_ k: Int) {
+            guard k < steps.count else { NSApp.terminate(nil); return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + steps[k].0) { steps[k].1(); run(k + 1) }
+        }
         var waited = 0.0
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [self] timer in
             waited += 0.25
             guard (sim.state == .running && sim.framesShown > 0) || waited > 120 else { return }
             timer.invalidate()
             workbench.setInspecting(true)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [self] in
-                workbench.debugClick(atFraction: CGPoint(x: 0.584, y: 0.881))
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [self] in
-                captureWindow(to: dir.appendingPathComponent("i1-inspector.png"))
-                sim.send("stats") { [self] stats in
-                    let down = stats.split(separator: " ").first { $0.hasPrefix("lastDown") } ?? ""
-                    print("[greenroom] inspector: \(workbench.inspectorNodes.count) nodes, outline \(workbench.inspectorOutline.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "none"), app \(down)")
-                    NSApp.terminate(nil)
-                }
-            }
+            run(0)
         }
     }
 

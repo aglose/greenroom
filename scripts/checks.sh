@@ -76,6 +76,7 @@ unreachable|ci|plain|60|
 device-shape|ci|plain|60|
 highlight|ci|plain|60|
 tree|ci|plain|60|
+inspector|ci|plain|60|
 highlight-looks|hand|view|120|flag=highlight
 git|ci|plain|120|
 claude-scale|ci|plain|120|
@@ -126,6 +127,7 @@ motion|hand|apk|900|slow
 mock|hand|apk|600|network
 network|hand|apk|600|network
 perf|hand|apkst|900|
+inspector-perf|hand|apkst|600|
 surface|hand|winst|300|
 tests|hand|apk|1800|tests
 snapshots|hand|apk|1800|snapshots
