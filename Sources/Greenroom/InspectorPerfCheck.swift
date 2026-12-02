@@ -4,7 +4,7 @@ import AppKit
 /// Greenroom's window. It opens the APK, measures a still screen with the inspector closed and open, then taps TEXT
 /// (default "Shader", the test app's tab that animates without end; "Scroll" for a View-based app that scrolls by
 /// itself) and measures the moving screen with the inspector closed, open on the Accessibility layer and open on the
-/// Views layer.
+/// Views layer, then closed again.
 ///
 /// Each step prints the app's frame rate and frame times as the engine counts them (`frames`), the frames Greenroom
 /// showed, Greenroom's processor time, the longest its main thread was busy in one pass of its run loop, the longest
@@ -111,6 +111,9 @@ enum InspectorPerfCheck {
         /// A step with the inspector open, held against the same screen with it closed.
         func hold(_ label: String, _ open: Step, against closed: Step, moving: Bool) {
             if moving {
+                // `closed` is the worse of two closed steps, one before the open ones and one after (the lower frame
+                // rates, the higher processor time): on a busy Mac the share of frames on pace drifts by several points
+                // in a minute with nothing open (73% to 64% once).
                 say(open.appFps >= closed.appFps - fpsLoss && open.onPace >= closed.onPace - paceLoss,
                     String(format: "%@: the app keeps %.1f fps and %.0f%% on pace (closed %.1f and %.0f%%; at most %.0f fps and %.0f points fewer)",
                            label, open.appFps, open.onPace, closed.appFps, closed.onPace, fpsLoss, paceLoss))
@@ -150,12 +153,22 @@ enum InspectorPerfCheck {
                                     wb.setInspecting(true)
                                     after(2) {
                                         measure("moving, inspector open", 8) { open in
-                                            hold("moving, Accessibility", open, against: closed, moving: true)
                                             wb.inspectorPane.setLayer(.views)
                                             after(2) {
                                                 measure("moving, inspector open on Views", 8) { views in
-                                                    hold("moving, Views", views, against: closed, moving: true)
-                                                    finish()
+                                                    wb.setInspecting(false)
+                                                    after(2) {
+                                                        measure("moving, inspector closed again", 8) { again in
+                                                            var low = closed
+                                                            low.appFps = min(closed.appFps, again.appFps)
+                                                            low.onPace = min(closed.onPace, again.onPace)
+                                                            low.shownFps = min(closed.shownFps, again.shownFps)
+                                                            low.cpu = max(closed.cpu, again.cpu)
+                                                            hold("moving, Accessibility", open, against: low, moving: true)
+                                                            hold("moving, Views", views, against: low, moving: true)
+                                                            finish()
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
