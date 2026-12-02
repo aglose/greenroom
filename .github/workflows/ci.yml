@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      runner: ${{ steps.route.outputs.runner }}
+      xcode: ${{ steps.route.outputs.xcode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,16 +36,37 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
           echo "code changes: $code"
+      # Which Mac builds. GitHub's macos-15 are often all taken: a job waits minutes for one, and after fifteen
+      # GitHub cancels it. The owner's Mac runs `build` in a VM of its own when it is free (docs/MAC-RUNNER.md), and
+      # says so in the variable MAC_RUNNER once a minute while it is; a job names its runner when it is queued and
+      # GitHub has no "or else", so this is where the choice is made. Stale, busy, on battery or unset, and for a
+      # fork's pull request, the job goes to macos-15. That is only routing: what keeps a fork's code off the Mac
+      # is the runner's own job-started hook (scripts/mac-runner/job-started.sh).
+      - id: route
+        env:
+          MAC_RUNNER: ${{ vars.MAC_RUNNER }}
+          OWN: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          runner='"macos-15"'; xcode=/Applications/Xcode_26.3.app
+          if [[ "$OWN" == true && -n "$MAC_RUNNER" ]]; then
+            age=$(jq -r --argjson now "$(date +%s)" 'select(.state == "idle") | $now - .at' <<< "$MAC_RUNNER" 2>/dev/null || true)
+            if [[ "$age" =~ ^-?[0-9]+$ ]] && (( age < 180 )); then runner='["self-hosted","greenroom-mac"]'; xcode=/Applications/Xcode.app; fi
+            echo "the Mac says: $MAC_RUNNER"
+          fi
+          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+          echo "xcode=$xcode" >> "$GITHUB_OUTPUT"
+          echo "build runs on: $runner"
   build:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}  # also when `changes` failed
-    runs-on: macos-15
+    runs-on: ${{ fromJSON(needs.changes.outputs.runner || '"macos-15"') }}  # the owner's Mac when it is free
     timeout-minutes: 30
     # The image's default Xcode is 16.4 (Swift 6.1, the macOS 15 SDK). The app is written and tried against Xcode 26
     # (README: Building), and a release built with the older one is another app: other system controls, another
-    # compiler. A version the image no longer has fails the first step that needs a compiler, by name.
+    # compiler. A version the image no longer has fails the first step that needs a compiler, by name. The owner's
+    # Mac has one Xcode in its VM, the one the app is written with there (docs/MAC-RUNNER.md).
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+      DEVELOPER_DIR: ${{ needs.changes.outputs.xcode || '/Applications/Xcode_26.3.app' }}/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Engine cache
