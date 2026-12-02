@@ -295,14 +295,14 @@ enum Bases {
             if let build { return .build(build) }
             ciReason = why.split(separator: "\n").last.map(String.init) ?? why
         }
-        if workspace.recipes["ci"] != nil || GitHubRemote.has(workspace.root) {
+        if workspace.offersCI {
             let (build, why) = await fetchCI(sha: sha, ref: ref, workspace: workspace, store: store, slug: slug,
                                              recipeName: "ci", prNumber: prNumber, prTitle: prTitle, prURL: prURL, onLine: onLine)
             if let build { return .build(build) }
             let ghWhy = why.split(separator: "\n").last.map(String.init) ?? why
             ciReason = ciReason.isEmpty ? ghWhy : "\(ciReason); CI: \(ghWhy)"
         } else if ciReason.isEmpty {
-            ciReason = "this repository has no GitHub remote"
+            ciReason = "this repository has no GitHub remote and no CI artifact address"
         }
         let at = sessions.first { $0.workspace.path == workspace.root.path && $0.head == sha && !$0.dirty && $0.outputs != nil && !$0.isStale }
         if let at, let outputs = at.outputs {

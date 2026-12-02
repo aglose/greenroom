@@ -12,7 +12,7 @@ extension AgentTools {
             + "or path). With setting and value it changes one: base_ref, module, variant, default_recipe, auto (off|on_build|on_turn_end: "
             + "walk each build), walk_with_data, quick_walk, keep_main, unsigned_baseline, skip_local_apk_scan, disable_local_builds, "
             + "ci_workflow, ci_artifact, ci_apk. Skin and launch options: launch_settings. Sharing maps through git, remote builds, "
-            + "custom recipes, the PR fetch script and recording agents are the owner's to change.",
+            + "custom recipes, the PR fetch script, where CI's APK is fetched from (ci_url, ci_fetch) and recording agents are the owner's to change.",
          schema(["repo": str, "setting": str, "value": str], sim: false)),
         ("sessions", "Every repository added to Greenroom with its sessions (worktrees): branch, title, build (age, source, stale), "
             + "simulator, pull request, the walk of its newest build; then the repository's main build and the pull requests "
@@ -257,6 +257,9 @@ extension AgentTools {
                 throw Failure(message: "launch_settings changes the skin, launch options and default profile")
             case "share_maps", "share_signed_in_maps", "remote_consent", "recipes", "pr_fetch_script", "record_agent":
                 throw Failure(message: "\(key) is the owner's to change, in Greenroom > Settings > Recipes (it uploads to a remote, runs a program, or watches you)")
+            // Where the APK is downloaded from, with the owner's sign-ins for that store: theirs to say (issue 197).
+            case "ci_url", "ci_fetch":
+                throw Failure(message: "\(key) is the owner's to change, in Greenroom > Settings > Recipes (it says where the APK is downloaded from, with their sign-ins). Ask them to set it; build with recipe ci then fetches from there.")
             default:
                 throw Failure(message: "no setting \(key): call workspace for the list")
             }
@@ -282,7 +285,8 @@ extension AgentTools {
             "ci_workflow = \(ws.ci.workflow.isEmpty ? "none" : ws.ci.workflow), ci_artifact = \(ws.ci.artifact.isEmpty ? "any" : ws.ci.artifact), ci_apk = \(ws.ci.apk.isEmpty ? "*.apk" : ws.ci.apk)",
             "skin = \(ws.skin.isEmpty ? "none" : ws.skin), launch options = \(ws.launchOptions.isEmpty ? "none" : ws.launchOptions), default launch profile = \(ws.launchProfile.isEmpty ? "none" : ws.launchProfile) (launch_settings)",
             "owner's: share_maps = \(onOff(ws.shareMaps)), share_signed_in_maps = \(onOff(ws.shareSignedInMaps)), remote builds = \(ws.remote.consent == true ? "allowed" : "not allowed"), "
-                + "record_agent = \(onOff(ws.recordAgent)), pr_fetch_script = \(ws.prFetchScript.isEmpty ? "none" : "set"), custom recipes = \(custom.isEmpty ? "none" : custom.joined(separator: ", "))",
+                + "record_agent = \(onOff(ws.recordAgent)), pr_fetch_script = \(ws.prFetchScript.isEmpty ? "none" : "set"), custom recipes = \(custom.isEmpty ? "none" : custom.joined(separator: ", ")), "
+                + "ci_url = \(ws.ci.url.isEmpty ? "none (GitHub's artifacts)" : ws.ci.url.split(whereSeparator: \.isWhitespace).joined(separator: " ")), ci_fetch = \(ws.ci.fetch.isEmpty ? "none" : "set")",
         ].joined(separator: "\n")
     }
 

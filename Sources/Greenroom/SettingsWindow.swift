@@ -662,6 +662,9 @@ struct WorkspaceRecipesSection: View {
     @State private var ciArtifact = ""
     @State private var ciAPK = ""
     @State private var ciWorkflow = ""
+    @State private var ciURL = ""
+    @State private var ciFetch = ""
+    @State private var ciNotice: String? = nil
     @State private var prFetchScript = ""
     @State private var skipLocalAPKScan = false
     @State private var disableLocalBuilds = false
@@ -707,6 +710,9 @@ struct WorkspaceRecipesSection: View {
         ciArtifact = ws.ci.artifact
         ciAPK = ws.ci.apk
         ciWorkflow = ws.ci.workflow
+        ciURL = ws.ci.url
+        ciFetch = ws.ci.fetch
+        ciNotice = nil
         prFetchScript = ws.prFetchScript
         skipLocalAPKScan = ws.skipLocalAPKScan
         disableLocalBuilds = ws.disableLocalBuilds
@@ -733,6 +739,8 @@ struct WorkspaceRecipesSection: View {
         c.workspaces[i].ci.artifact = ciArtifact.trimmingCharacters(in: .whitespacesAndNewlines)
         c.workspaces[i].ci.apk = ciAPK.trimmingCharacters(in: .whitespacesAndNewlines)
         c.workspaces[i].ci.workflow = ciWorkflow.trimmingCharacters(in: .whitespacesAndNewlines)
+        c.workspaces[i].ci.url = ciURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        c.workspaces[i].ci.fetch = ciFetch.trimmingCharacters(in: .whitespacesAndNewlines)
         c.workspaces[i].prFetchScript = prFetchScript.trimmingCharacters(in: .whitespacesAndNewlines)
         c.workspaces[i].remote.sandbox = remoteSandbox.trimmingCharacters(in: .whitespacesAndNewlines)
         c.workspaces[i].remote.template = remoteTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -762,6 +770,31 @@ struct WorkspaceRecipesSection: View {
         }
         prFetchScript = url.path
         save()
+    }
+
+    private func chooseCIFetchScript() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.message = "Choose a program of yours that fetches the APK CI built for a commit."
+        panel.prompt = "Choose"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        ciNotice = FileManager.default.isExecutableFile(atPath: url.path) ? nil : "\(url.lastPathComponent) is not executable yet (run chmod +x)."
+        ciFetch = url.path
+        save()
+    }
+
+    private func createCIFetchScriptTemplate() {
+        guard let ws = activeWorkspace else { return }
+        do {
+            let url = try PRFetchScript.createTemplate(for: ws.root.lastPathComponent, suffix: "ci-apk", text: CIFetchScript.template)
+            ciFetch = url.path
+            ciNotice = "Created \(url.lastPathComponent): edit it with the command that fetches the APK."
+            save()
+            NSWorkspace.shared.open(url)
+        } catch {
+            ciNotice = "Could not create starter script: \(error.localizedDescription)"
+        }
     }
 
     private func createPRScriptTemplate() {
@@ -969,6 +1002,43 @@ struct WorkspaceRecipesSection: View {
                         field("APK glob pattern", text: $ciAPK, placeholder: "*.apk")
                     }
                     field("Dispatch workflow (optional)", text: $ciWorkflow, placeholder: "ci.yml (needs workflow_dispatch)")
+                    Divider().overlay(SettingsTheme.stroke)
+                    // Another store than GitHub's artifacts (issue 197): an address the recipe fills in, or a program.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("APK in another store")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(SettingsTheme.ink)
+                        Text("When CI leaves the APK somewhere other than GitHub's artifacts. The recipe fills in {run_number}, {run_id}, {run_attempt}, {workflow}, {sha}, {short_sha}, {branch}, {pr}, {repo} and {variant}, and fetches https://, s3://, gs:// or a path with your own tools and sign-ins. Several addresses are tried in order; one that names something a commit has none of (a {pr}) is left out. A script fetches from any other store.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(SettingsTheme.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    field("Artifact address", text: $ciURL, placeholder: "https://builds.example.com/android/{run_number}/app-debug.apk")
+                    HStack(spacing: 8) {
+                        field("Artifact script (optional)", text: $ciFetch, placeholder: "/path/to/fetch-ci-apk.sh")
+                        VStack(spacing: 4) {
+                            Spacer().frame(height: 15)
+                            HStack(spacing: 6) {
+                                Button("Choose…") { chooseCIFetchScript() }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(SettingsTheme.ink)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.09)))
+                                Button("Create Template…") { createCIFetchScriptTemplate() }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(SettingsTheme.ink)
+                                    .padding(.horizontal, 9).padding(.vertical, 5)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.09)))
+                            }
+                        }
+                    }
+                    if let ciNotice {
+                        Text(ciNotice)
+                            .font(.system(size: 11))
+                            .foregroundStyle(SettingsTheme.warning)
+                    }
                 }
 
                 SettingsCard {

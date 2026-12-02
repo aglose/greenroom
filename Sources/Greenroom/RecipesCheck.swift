@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 
 /// `Greenroom --recipes-check DIR APK`: the `ci` and `remote` recipes and base resolution, against stand-in `gh` and
@@ -130,6 +131,7 @@ enum RecipesCheck {
                 path=""; for x in "$@"; do case "$x" in repos/*) path="$x" ;; esac; done
                 case "$path" in
                   */git/ref/heads/*) [ -f "$S/refsha" ] && { cat "$S/refsha"; exit 0; }; exit 1 ;;
+                  */commits/*/pulls) [ -f "$S/pulls" ] && cat "$S/pulls"; exit 0 ;;
                   */actions/artifacts/*/zip) [ -f "$S/artifact.zip" ] || exit 1; sleep 1.5; cat "$S/artifact.zip"; exit 0 ;;
                   */runs/*/jobs*) [ -f "$S/steps.tsv" ] && cat "$S/steps.tsv"; exit 0 ;;
                   */artifacts*)
@@ -407,6 +409,115 @@ enum RecipesCheck {
             setWS { $0.ci.artifact = "" }
             expect(failure(je).contains("artifact app-debug of run 109 expired: re-run the workflow") && failure(je2).contains("artifact app-debug of run 109 expired: re-run the workflow")
                    && ghCalls().contains { $0.contains("api --paginate repos/example/app/actions/runs/109/artifacts") }, "an expired artifact has its own message (with or without the setting), and the artifacts are paginated (\(failure(je)))")
+
+            // ===== 5b. The APK in a store of the owner's, not GitHub's artifacts (issue 197) =====================
+            // The store is a folder, fetched by curl as a file: nothing leaves the Mac. The runs have a number and an attempt.
+            let shelf = base.appendingPathComponent("shelf", isDirectory: true)
+            let shelfApk = variant("shelf"), shelfPRApk = variant("shelf-pr"), shelfShaApk = variant("shelf-sha"), shelfScriptApk = variant("shelf-script")
+            func shelve(_ apk: URL, _ path: String, zipped: Bool = false) {
+                let to = shelf.appendingPathComponent(path)
+                try? fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
+                guard zipped else { try? fm.copyItem(at: apk, to: to); return }
+                let inside = base.appendingPathComponent("shelf-zip-\(UUID().uuidString.prefix(4))/outputs/app-debug.apk")
+                try? fm.createDirectory(at: inside.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.copyItem(at: apk, to: inside)
+                write(inside.deletingLastPathComponent().appendingPathComponent("notes.txt"), "not an APK\n")
+                let z = Process()
+                z.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+                z.arguments = ["-q", "-r", to.path, "outputs"]
+                z.currentDirectoryURL = inside.deletingLastPathComponent().deletingLastPathComponent()
+                try? z.run(); z.waitUntilExit()
+            }
+            var lone = Workspace(root: base.appendingPathComponent("no-such-repo"))
+            let loneBefore = lone.recipeNames.contains("ci")
+            lone.ci.url = "https://builds.example.invalid/{sha}.apk"
+            let stored = (try? JSONDecoder().decode(Workspace.self, from: (try? JSONEncoder().encode(lone)) ?? Data()))?.ci
+            expect(!loneBefore && lone.recipeNames.contains("ci") && lone.offersCI && stored?.url == lone.ci.url && stored?.hasStore == true && !CISettings().hasStore
+                   && lone.recipeEnvironment["GREENROOM_CI_URL"] == lone.ci.url,
+                   "an artifact address is kept with the workspace, told to the recipe, and offers ci to a repository with no GitHub remote")
+            // An address with the run's number in it: the run is looked up, GitHub's artifacts are not.
+            shelve(shelfApk, "android/42/app-debug.apk")
+            ghReset(runs: ["120\tcompleted\tsuccess\tAndroid CI\t42\t1"], artifacts: ["120": ["app-debug"]])
+            setWS { $0.ci.url = shelf.path + "/android/{run_number}/app-debug.apk" }
+            let js1 = await build(row("b"), "ci")
+            var bs1: Build?
+            if case .built(let x)? = js1?.state { bs1 = x }
+            expect(bs1?.key == keyOf(shelfApk) && bs1?.source == .ci && bs1?.sha == mainSha && ghCalls().contains { $0.hasPrefix("gh run list") } && !ghCalls().contains { $0.contains("artifacts") || $0.hasPrefix("gh run download") }
+                   && (js1?.lines.contains { $0.contains("got the APK from") && $0.hasSuffix("CI run 120") } ?? false),
+                   "an address with {run_number}: the run's number fills it in, the APK is that commit's CI build, and GitHub's artifacts are not asked (\(failure(js1)))")
+            // Several addresses: a pull request's first (left out for a commit in none, taken for one in one), then a zip.
+            shelve(shelfPRApk, "pr-7/app.apk")
+            shelve(shelfApk, "zips/120-1.zip", zipped: true)
+            setWS { $0.ci.url = "file://\(shelf.path)/pr-{pr}/app.apk\nfile://\(shelf.path)/zips/{run_id}-{run_attempt}.zip" }
+            let js2 = await build(row("b"), "ci")
+            write(ghState.appendingPathComponent("pulls"), "7\n")
+            let js3 = await build(row("b"), "ci")
+            expect(builtKey(js2) == keyOf(shelfApk) && (js2?.lines.contains { $0.contains("got app-debug.apk from") } ?? false) && builtKey(js3) == keyOf(shelfPRApk)
+                   && ghCalls().contains { $0.contains("commits/\(mainSha)/pulls") },
+                   "several addresses: one with {pr} is left out for a commit in no pull request and the zip's APK is taken; with a pull request it is the first (\(failure(js2)); \(failure(js3)))")
+            // An address that names nothing of a run needs no run, and no gh.
+            shelve(shelfShaApk, "by-commit/\(mainSha).apk")
+            setWS { $0.ci.url = shelf.path + "/by-commit/{sha}.apk" }
+            ghReset()
+            LoginEnvironment.override = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+            let js4 = await build(row("b"), "ci")
+            LoginEnvironment.override = standIns
+            expect(builtKey(js4) == keyOf(shelfShaApk) && ghCalls().isEmpty, "an address with only {sha} is fetched for a commit with no run, without gh (\(failure(js4)))")
+            // The plain failures: nothing there, a page instead of an APK, a name nobody knows.
+            _ = await wait("b's build to show", 20) { row("b")?.build?.key == keyOf(shelfShaApk) }
+            let shelfKeep = row("b")?.build
+            ghReset(runs: ["121\tcompleted\tsuccess\tAndroid CI\t43\t2"])
+            setWS { $0.ci.url = shelf.path + "/android/{run_number}/app-debug.apk" }
+            let js5 = await build(row("b"), "ci")
+            write(shelf.appendingPathComponent("android/43/app-debug.apk"), "<html>Sign in</html>\n")
+            let js6 = await build(row("b"), "ci")
+            setWS { $0.ci.url = shelf.path + "/{build}/app-debug.apk" }
+            let js7 = await build(row("b"), "ci")
+            expect(failure(js5).contains("nothing at") && failure(js5).contains("/android/43/app-debug.apk") && failure(js6).contains("is not an APK") && failure(js7).contains("{build}") && failure(js7).contains("{run_number}")
+                   && row("b")?.build == shelfKeep,
+                   "nothing at the address, a page instead of an APK and a name nobody knows each say so, and the last build stays (\(failure(js5)); \(failure(js6)); \(failure(js7)))")
+            // A program of the owner's: told the run and the address filled in, run for each successful run, newest first.
+            let shelfScript = base.appendingPathComponent("fetch-ci-apk.sh")
+            write(shelfScript, """
+            #!/bin/bash
+            echo "asked run=${GREENROOM_CI_RUN_NUMBER:-none} id=${GREENROOM_CI_RUN_ID:-none} attempt=${GREENROOM_CI_RUN_ATTEMPT:-none} workflow=${GREENROOM_CI_RUN_WORKFLOW:-none} url=${GREENROOM_CI_URL:-none}"
+            [ "${GREENROOM_CI_RUN_NUMBER:-}" = 42 ] || { echo "no build for run ${GREENROOM_CI_RUN_NUMBER:-none}" >&2; exit 3; }
+            cp "\(shelfScriptApk.path)" "$GREENROOM_OUT"
+            """, exec: true)
+            ghReset(runs: ["121\tcompleted\tsuccess\tAndroid CI\t43\t2", "120\tcompleted\tsuccess\tAndroid CI\t42\t1"])
+            setWS { $0.ci.url = "https://builds.example.invalid/{run_number}.apk"; $0.ci.fetch = shelfScript.path }
+            let js8 = await build(row("b"), "ci")
+            expect(builtKey(js8) == keyOf(shelfScriptApk) && (js8?.lines.contains("asked run=43 id=121 attempt=2 workflow=Android CI url=https://builds.example.invalid/43.apk") ?? false)
+                   && (js8?.lines.contains("asked run=42 id=120 attempt=1 workflow=Android CI url=https://builds.example.invalid/42.apk") ?? false),
+                   "an artifact script is told each successful run and the address filled in, and the first run it has an APK for is taken (\(failure(js8)))")
+            // The settings as the owner sees them, for a picture: the address and the script in their fields.
+            let pane = NSHostingView(rootView: WorkspaceRecipesSection(selectedPath: .constant(repo.path)).padding(20).frame(width: 760).background(SettingsTheme.stage))
+            let paneWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 1200), styleMask: [.titled], backing: .buffered, defer: false)
+            // As tall as what it shows once the fields are loaded (they are on appearing): asked of the view, then fixed.
+            pane.sizingOptions = [.intrinsicContentSize]
+            paneWindow.contentView = pane
+            pane.layoutSubtreeIfNeeded()
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let paneHeight = max(400, pane.intrinsicContentSize.height)
+            pane.sizingOptions = []
+            paneWindow.setContentSize(NSSize(width: 760, height: paneHeight))
+            pane.frame = NSRect(x: 0, y: 0, width: 760, height: paneHeight)
+            pane.layoutSubtreeIfNeeded()
+            if let rep = pane.bitmapImageRepForCachingDisplay(in: pane.bounds) {
+                pane.cacheDisplay(in: pane.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("recipes-settings.png"))
+            }
+            paneWindow.contentView = nil
+            expect(fm.fileExists(atPath: dir.appendingPathComponent("recipes-settings.png").path), "the Recipes settings are drawn with the artifact address and script (recipes-settings.png)")
+            ghReset(runs: ["121\tcompleted\tsuccess\tAndroid CI\t43\t2"])
+            let js9 = await build(row("b"), "ci")
+            expect(failure(js9).contains("gave no APK") && failure(js9).contains("no build for run 43"), "a script with nothing for the commit fails with its own last line (\(failure(js9)))")
+            // With no store set, GitHub's artifacts are where it looks again (and b's newest build is CI's own once more).
+            setWS { $0.ci.url = ""; $0.ci.fetch = "" }
+            ghReset(runs: ["122\tcompleted\tsuccess\tCI"], artifacts: ["122": ["app-debug"]])
+            let js10 = await build(row("b"), "ci")
+            _ = await wait("b's build", 20) { row("b")?.build?.key == ciKey }
+            expect(builtKey(js10) == ciKey && row("b")?.build?.key == ciKey && ghCalls().contains { $0.hasPrefix("gh run download -R example/app 122") }, "with the address and the script taken out, the run's artifact on GitHub is fetched again (\(failure(js10)))")
 
             // ===== 6. An unpushed commit, and the row's note =====================================================
             ghReset(runs: ["106\tcompleted\tsuccess\tCI"], artifacts: ["106": ["app-debug"]])
