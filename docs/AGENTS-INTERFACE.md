@@ -325,10 +325,11 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
 - **`steps` is a path for the person**, up to 12 steps, one shown at a time with its number (`2/3`). A step is done
   when the person makes its gesture: a tap on its node, or a swipe its way that brings the next step's node into
   view. A step with no gesture ("look at this") has a Next button, the last one Done, and every other a Skip.
-  `button` names a step's button itself (at most 24 characters): it goes on to the next step as Next does (on the last, it ends the path), and a
-  step with a gesture keeps it beside the gesture instead of Skip. A step is also done when its own node is gone and the next step's is on screen: the person got there another way.
-  Steps after the first name their node by `text`, since their screens are not there yet; a step whose node is not
-  on screen shows its note alone.
+  `button` names a step's button itself (at most 24 characters): it goes on to the next step as Next does (on the
+  last, it ends the path), and a step with a gesture keeps it beside the gesture instead of Skip. A step is also
+  done when its own node is gone and the next step's is on screen: the person got there another way. Steps after
+  the first name their node by `text`, since their screens are not there yet; a step whose node is not on screen
+  shows its note alone.
 - It shows for `seconds` (1 to 600, default 8). With `hold`, and for `steps` unless `seconds` is given, it stays
   until `clear`, another `highlight`, the person's × on the note, or the simulator's end.
 - Without arguments it answers what shows: `s1 step 2 of 3 is showing ("Scroll to the end"); the person did 1`,
