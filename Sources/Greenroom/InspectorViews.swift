@@ -195,8 +195,10 @@ final class InspectorPropertiesView: NSView {
         ])
         verdictPill.isHidden = true
         verdictPill.setContentHuggingPriority(.required, for: .horizontal)
-        copyButton = GlassButton(symbol: "doc.on.doc", label: "Copy the gr command that taps it", style: .well, target: self, action: #selector(copyPressed))
+        copyButton = GlassButton(symbol: "doc.on.doc", title: "Copy gr", label: "Copy the gr command that taps it", style: .well, target: self, action: #selector(copyPressed))
+        copyButton.font = .systemFont(ofSize: 11.5, weight: .medium)
         copyButton.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        copyButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         copyButton.isEnabled = false
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)

@@ -431,8 +431,14 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     private func refreshChrome() {
         guard isViewLoaded else { return }
         let s = feed?.snapshot ?? InspectorSnapshot(), d = feed?.display ?? InspectorDisplay()
-        let nodes = s.items.filter { $0.kind == .node }.count
+        let nodes = s.items.count - s.roots.count
         let windows = s.roots.count
+        // Called with every reading: setting a button's title or a label's text lays the pane out again, so only
+        // what changed is set (the same text set again cost a whole layout of the pane, 6 to 14 ms in a debug build).
+        let state = ChromeState(sim: simulator.map(ObjectIdentifier.init), nodes: nodes, windows: windows, matches: d.matchCount, filter: filter,
+                                problems: s.problemCount, bounds: showsAllBounds, empty: top.isEmpty, reading: feed?.isReading ?? true, hasTree: !s.isEmpty)
+        guard state != chromeShown else { return }
+        chromeShown = state
         if simulator == nil || s.isEmpty {
             countBadge.stringValue = "0"
         } else {
@@ -461,6 +467,15 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
         else if s.isEmpty { emptyLabel.stringValue = "No nodes on the screen." }
         else { emptyLabel.stringValue = filter.kind == .problems && filter.query.isEmpty ? "No accessibility problems found." : "No matching nodes." }
     }
+
+    private struct ChromeState: Equatable {
+        var sim: ObjectIdentifier?
+        var nodes, windows, matches: Int
+        var filter: InspectorFilter
+        var problems: Int
+        var bounds, empty, reading, hasTree: Bool
+    }
+    private var chromeShown: ChromeState?
 
     // MARK: Actions
 

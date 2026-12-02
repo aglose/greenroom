@@ -25,6 +25,8 @@ final class InspectorFeed {
         /// when what it says changed (InspectorSnapshot.successor).
         var picked: Int?
         var properties: InspectorProperties?
+        /// Milliseconds the reading took on `queue`.
+        var work = 0.0
     }
 
     /// A reading or a new filter was applied: `snapshot`, `display` and `join` are the new ones.
@@ -65,6 +67,9 @@ final class InspectorFeed {
     static let fastest: CFTimeInterval = 0.25, slowest: CFTimeInterval = 2
     /// A reading is at most this many times its cost apart: the app's main thread gives a sixtieth of its time to it.
     static let share = 60.0
+    /// And at most this many times what reading it costs Greenroom (parsing, rows, comparing on `queue`): a fortieth
+    /// of a core. 6 ms for 470 views in a debug build, 1.9 ms in a release one (`--inspector-check`).
+    static let ownShare = 40.0
     /// The expensive other tree is read again at most this often while the screen changes.
     static let joinEvery: CFTimeInterval = 2
 
@@ -164,6 +169,7 @@ final class InspectorFeed {
         }
         group.notify(queue: Self.queue) { [weak self] in
             var r = Result()
+            let started = CACurrentMediaTime()
             autoreleasepool {
                 // An error (the app restarting) leaves the tree as it was.
                 if let raw, !raw.hasPrefix("error") {
@@ -178,13 +184,14 @@ final class InspectorFeed {
                 let now = picked.flatMap { s.index[$0] != nil ? $0 : s.successor(of: $0, in: base.0) }
                 if let now, let i = s.index[now] { r.picked = now; r.properties = InspectorProperties(i, of: s, join: r.join ?? oldJoin) }
             }
+            r.work = (CACurrentMediaTime() - started) * 1000
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.busy = false
                 guard gen == self.generation else { self.pump(); return }
                 if raw != nil {
                     self.lastCost = cost
-                    self.interval = min(max(cost / 1000 * Self.share, Self.fastest), Self.slowest)
+                    self.interval = min(max(cost / 1000 * Self.share, r.work / 1000 * Self.ownShare, Self.fastest), Self.slowest)
                 }
                 self.apply(r)
                 self.pump()
@@ -218,6 +225,7 @@ final class InspectorFeed {
         if let j = r.join { join = j }
         onUpdate?(r)
         longestApply = max(longestApply, (CACurrentMediaTime() - started) * 1000)
+        MainThreadWatch.shared?.markInspector()
     }
 
     func resetFigures() { longestApply = 0; commands = 0 }

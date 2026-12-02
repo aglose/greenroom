@@ -159,6 +159,34 @@ enum InspectorCheck {
         expect(c.counterpart(of: turned).map { c.items[$0].label } == "Half-seen, turned" && v.counterpart(of: c.items[lisbon]).map { v.items[$0].simpleClass } == "AndroidComposeView",
                "picking stays on the same thing across a switch of layer")
 
+        // MARK: what a reading costs here
+        // A reading is parsed, made into rows and compared on the inspector's queue, as often as four times a second:
+        // it must cost Greenroom little beside the app's walk of its tree. 469 nodes and 470 views, a list scrolled.
+        func viewsAnswer(_ first: Int) -> String {
+            var lines = ["window 0: DecorView@0,0 822x1782 .MainActivity{resumed}", "  DecorView @0,0 822x1782", "    LinearLayout #root @0,0 822x1782",
+                         "      ScrollView #list @0,468 822x1266", "        LinearLayout @0,468 822x14400"]
+            for i in 0..<150 {
+                let top = 468 + i * 96 - (first - 1) * 96
+                lines += ["          LinearLayout @0,\(top) 822x96", "            TextView @0,\(top + 7) 646x81", "            Button @646,\(top) 176x96 click"]
+            }
+            return (lines + ["  (455 views)"]).joined(separator: "; ") + "; "
+        }
+        func time(_ runs: Int, _ work: () -> Void) -> Double {
+            let t0 = Date()
+            for _ in 0..<runs { autoreleasepool { work() } }
+            return Date().timeIntervalSince(t0) / Double(runs) * 1000
+        }
+        let rawA = screen(1, 150), rawB = screen(3, 152), rawV1 = viewsAnswer(1), rawV2 = viewsAnswer(3)
+        let accessMs = time(20) {
+            let s1 = InspectorSnapshot.make(.accessibility, raw: rawA, density: 2), s2 = InspectorSnapshot.make(.accessibility, raw: rawB, density: 2)
+            _ = InspectorDelta(from: (s1, InspectorDisplay(s1, InspectorFilter())), to: (s2, InspectorDisplay(s2, InspectorFilter())))
+        } / 2
+        let viewsMs = time(20) {
+            let s1 = InspectorSnapshot.make(.views, raw: rawV1, density: 2), s2 = InspectorSnapshot.make(.views, raw: rawV2, density: 2)
+            _ = InspectorDelta(from: (s1, InspectorDisplay(s1, InspectorFilter())), to: (s2, InspectorDisplay(s2, InspectorFilter())))
+        } / 2
+        print(String(format: "[greenroom] inspector: a reading of 469 nodes is %.1f ms here, of 455 views %.1f ms", accessMs, viewsMs))
+
         print("inspector check: " + (ok ? "PASS" : "FAIL"))
         exit(ok ? 0 : 1)
     }
