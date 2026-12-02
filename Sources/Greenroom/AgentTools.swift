@@ -362,9 +362,16 @@ final class AgentTools {
         ("wait_for", "Wait until a text is on screen (or, with gone, no longer is). Answers with what changed.",
          acting(["text": str, "gone": bool, "exact": exact, "timeout_ms": int], required: ["text"])),
         ("screenshot", "A picture of the screen, for what the nodes do not show. annotate draws each tappable node's ref on it. "
+            + "ref or text (with padding), or x,y,w,h, answers only that part, at device size: far fewer tokens for one control. "
+            + "out writes the picture to that file (relative to the worktree) and answers its path instead of the picture. "
             + "With screen (an id from changes) it answers that screen's stored capture instead: side head (default), base, or diff. "
             + "With screen and commit it answers the stored capture of that screen at that commit (see history).",
-         schema(["max_size": ["type": "integer", "description": "longest side in pixels (default 1000, 0 for full size)"], "annotate": bool,
+         schema(["max_size": ["type": "integer", "description": "longest side in pixels (default 1000, or full size with a crop or out; 0 for full size)"], "annotate": bool,
+                 "ref": ["type": "string", "description": "only this node (e3), with padding round it"],
+                 "text": ["type": "string", "description": "only the node with this text, with padding round it"],
+                 "x": ["type": "integer", "description": "with y, w and h: only this area, in device pixels"], "y": int, "w": int, "h": int,
+                 "padding": ["type": "integer", "description": "device pixels round a ref's or text's node (default 16)"],
+                 "out": ["type": "string", "description": "a .png path inside the worktree (or the folder the agent runs in), relative to it, to write the picture to; the answer then has its path, not the picture"],
                  "screen": ["type": "string", "description": "a screen id from the last changes answer (worktree sessions only), or with commit a screen's title or id"],
                  "side": ["type": "string", "enum": ["head", "base", "diff"]],
                  "commit": ["type": "string", "description": "with screen: the stored capture of that screen at this commit (from history)"], "worktree": worktree])),
@@ -563,7 +570,13 @@ final class AgentTools {
         case "screen": return text(try screen(args))
         case "check": return text(try check(args))
         case "wait_for": return text(try waitFor(args))
-        case "screenshot": return args["screen"] != nil ? (args["commit"] != nil ? try historyPicture(args, connection) : try changePicture(args, connection)) : try screenshot(args)
+        case "screenshot":
+            guard args["screen"] != nil else { return try screenshot(args) }
+            // A stored capture has no nodes, and is answered whole: a crop asked of it is said to be refused, not left out.
+            if let crop = ["ref", "text", "x", "y", "w", "h", "padding", "annotate"].first(where: { args[$0] != nil }) {
+                throw Failure(message: "screenshot with screen answers the stored capture whole: \(crop) is for the live screen")
+            }
+            return args["commit"] != nil ? try historyPicture(args, connection) : try changePicture(args, connection)
         case "logs": return text(try logs(args))
         case "scripts": return text(scriptsList())
         case "run_script": return text(try runScript(args).answer)
@@ -1310,6 +1323,7 @@ final class AgentTools {
 
     private func screenshot(_ args: [String: Any]) throws -> [[String: Any]] {
         let s = try sim(args)
+        let area = try screenshotArea(s, args)   // where the node is now, before the picture is taken
         let dir = Engine.shared.screenshots
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let name = "agent-\(UUID().uuidString).png"
@@ -1321,22 +1335,35 @@ final class AgentTools {
         }
         let annotate = args["annotate"] as? Bool == true
         if annotate { s.tree.update(nodes(s)) }
-        let maxSize = args["max_size"] as? Int ?? 1000
-        let longest = max(cg.width, cg.height)
+        // Most pictures an agent asks for are of one control: the whole screen at 1000 px costs far more tokens than
+        // that control at device size (#194). A crop, or a picture kept in a file, comes at full size unless asked.
+        let device = (width: cg.width, height: cg.height)
+        let crop = area.map { $0.intersection(CGRect(x: 0, y: 0, width: device.width, height: device.height)).integral }
+        if let crop, crop.isEmpty || crop.isNull { throw Failure(message: "that area is not on the screen, which is \(device.width)x\(device.height) px") }
+        let picture = try crop.map { r -> CGImage in
+            guard let part = cg.cropping(to: r) else { throw Failure(message: "the screenshot could not be cropped") }
+            return part
+        } ?? cg
+        let origin = crop?.origin ?? .zero
+        let maxSize = args["max_size"] as? Int ?? (crop != nil || args["out"] != nil ? 0 : 1000)
+        let longest = max(picture.width, picture.height)
         let scale = maxSize > 0 && longest > maxSize ? CGFloat(maxSize) / CGFloat(longest) : 1
-        let w = Int(CGFloat(cg.width) * scale), h = Int(CGFloat(cg.height) * scale)
+        let w = max(Int(CGFloat(picture.width) * scale), 1), h = max(Int(CGFloat(picture.height) * scale), 1)
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw Failure(message: "the screenshot could not be drawn") }
         ctx.interpolationQuality = .high
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
         var legend = ""
         if annotate {
-            let marked = s.tree.nodes.filter { $0.click || $0.field }
+            let shown = crop ?? CGRect(x: 0, y: 0, width: device.width, height: device.height)
+            let marked = s.tree.nodes.filter {
+                ($0.click || $0.field) && shown.intersects(CGRect(x: $0.left, y: $0.top, width: $0.right - $0.left, height: $0.bottom - $0.top))
+            }
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
             for n in marked {
-                // Device pixels have their origin at the top; the bitmap context's is at the bottom.
-                let r = CGRect(x: CGFloat(n.left) * scale, y: CGFloat(h) - CGFloat(n.bottom) * scale,
+                // Device pixels have their origin at the top; the bitmap context's is at the bottom. A crop moves it.
+                let r = CGRect(x: (CGFloat(n.left) - origin.x) * scale, y: CGFloat(h) - (CGFloat(n.bottom) - origin.y) * scale,
                                width: CGFloat(n.right - n.left) * scale, height: CGFloat(n.bottom - n.top) * scale)
                 NSColor.systemPink.setStroke()
                 let box = NSBezierPath(rect: r.insetBy(dx: 1, dy: 1))
@@ -1355,7 +1382,34 @@ final class AgentTools {
             throw Failure(message: "the screenshot could not be encoded")
         }
         return [["type": "image", "data": png.base64EncodedString(), "mimeType": "image/png"],
-                ["type": "text", "text": "\(id(s)) \(w)x\(h) (device \(cg.width)x\(cg.height)) | \(activity(s))\(legend)"]]
+                ["type": "text", "text": "\(id(s)) \(w)x\(h) (device \(device.width)x\(device.height)"
+                    + (crop.map { ", area \(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "") + ") | \(activity(s))\(legend)"]]
+    }
+
+    /// The part of the screen a screenshot is asked for, in device pixels, before it is clamped to the screen: a
+    /// node's bounds with padding round them, or an area given as x, y, w and h. Nil for the whole screen.
+    private func screenshotArea(_ s: Simulator, _ args: [String: Any]) throws -> CGRect? {
+        let region = ["x", "y", "w", "h"].filter { args[$0] != nil }
+        let named = ["ref", "text"].filter { args[$0] != nil }
+        guard !(named.count > 0 && !region.isEmpty), named.count < 2 else { throw Failure(message: "screenshot takes one of ref, text, or x,y,w,h") }
+        if !region.isEmpty {
+            guard region.count == 4 else { throw Failure(message: "an area is x, y, w and h, all four, in device pixels") }
+            guard let x = args["x"] as? Int, let y = args["y"] as? Int, let w = args["w"] as? Int, let h = args["h"] as? Int else {
+                throw Failure(message: "x, y, w and h are whole numbers of device pixels")
+            }
+            guard w > 0, h > 0 else { throw Failure(message: "an area's w and h are more than 0") }
+            if args["padding"] != nil { throw Failure(message: "padding is for ref or text: an area is as given") }
+            return CGRect(x: x, y: y, width: w, height: h)
+        }
+        if args["padding"] != nil && named.isEmpty { throw Failure(message: "padding is for ref or text") }
+        let padding = args["padding"] as? Int ?? 16
+        guard padding >= 0 else { throw Failure(message: "padding is 0 or more") }
+        let node: ScreenNode
+        if let ref = args["ref"] as? String { node = try resolve(s, ref: ref) }
+        else if let text = args["text"] as? String { node = try find(s, text: text) }
+        else { return nil }
+        guard node.right > node.left, node.bottom > node.top else { throw Failure(message: "\(ScreenNode.quote(node.label)) has no size on screen") }
+        return CGRect(x: node.left, y: node.top, width: node.right - node.left, height: node.bottom - node.top).insetBy(dx: -CGFloat(padding), dy: -CGFloat(padding))
     }
 
     private func compare(_ args: [String: Any]) throws -> [[String: Any]] {

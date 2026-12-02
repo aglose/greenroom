@@ -978,7 +978,7 @@ enum AgentShim {
             if case .absent = delivered { if patience == AgentShim.patience { absent = Date() } } else { absent = .distantPast }
             switch delivered {
             case .answer(let data, let pid):
-                say(data)
+                say(kept(data, params))
                 if method == "initialize" { greeted = pid }
                 if method == "tools/list" { listed = pid }
                 // Another app than before (an update, most often): it is told who this is, and the agent that the
@@ -1015,4 +1015,52 @@ enum AgentShim {
     }
 
     private static func say(_ line: Data) { FileHandle.standardOutput.write(line + Data("\n".utf8)) }
+
+    /// `screenshot` with `out`: the picture is written here, in the agent's own process, to a .png inside the
+    /// `worktree` it names or the folder it runs in, and the answer says where in place of the picture (#194). The app
+    /// writes no file an agent names (docs/AGENTS-INTERFACE.md, "What an agent cannot do"); and as the tool only reads
+    /// and is allowed without asking, the shim keeps it to a picture in the agent's own folder, never over another file.
+    static func kept(_ data: Data, _ params: [String: Any]) -> Data {
+        guard params["name"] as? String == "screenshot", let args = params["arguments"] as? [String: Any], let out = args["out"] as? String,
+              var answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              var result = answer["result"] as? [String: Any], result["isError"] as? Bool != true,
+              var content = result["content"] as? [[String: Any]],
+              let at = content.firstIndex(where: { $0["type"] as? String == "image" }),
+              let png = (content[at]["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return data }
+        content.remove(at: at)   // a picture that was not kept is not answered either: at device size it is the costliest kind
+        let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let base = ((args["worktree"] as? String).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true, relativeTo: here) } ?? here)
+            .standardizedFileURL
+        let file = URL(fileURLWithPath: out, relativeTo: base).standardizedFileURL
+        do {
+            try keep(png, at: file, inside: base)
+            content.append(["type": "text", "text": "picture: \(file.path)"])
+        } catch {
+            content.append(["type": "text", "text": "the picture was not written to \(file.path): \(error.localizedDescription)"])
+            result["isError"] = true
+        }
+        result["content"] = content
+        answer["result"] = result
+        return (try? JSONSerialization.data(withJSONObject: answer)) ?? data
+    }
+
+    private struct Refused: LocalizedError { let errorDescription: String? }
+
+    private static func keep(_ png: Data, at file: URL, inside base: URL) throws {
+        let fm = FileManager.default
+        guard file.pathExtension.lowercased() == "png" else { throw Refused(errorDescription: "out is a .png file") }
+        func within(_ u: URL, _ root: URL) -> Bool { u.path.hasPrefix(root.path.hasSuffix("/") ? root.path : root.path + "/") }
+        guard within(file, base) else { throw Refused(errorDescription: "out is inside \(base.path)") }
+        if (try? fm.destinationOfSymbolicLink(atPath: file.path)) != nil { throw Refused(errorDescription: "it is a symbolic link") }
+        if fm.fileExists(atPath: file.path), let old = fm.contents(atPath: file.path), !old.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
+            throw Refused(errorDescription: "a file that is not a PNG is there")
+        }
+        // A folder on the way may be a link out of the worktree: where it really lands is looked at before anything is made.
+        var there = file.deletingLastPathComponent()
+        while !fm.fileExists(atPath: there.path), there.path != "/" { there.deleteLastPathComponent() }
+        guard there.resolvingSymlinksInPath().path == base.resolvingSymlinksInPath().path || within(there.resolvingSymlinksInPath(), base.resolvingSymlinksInPath())
+        else { throw Refused(errorDescription: "out is inside \(base.path)") }
+        try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try png.write(to: file)
+    }
 }

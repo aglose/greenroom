@@ -629,6 +629,13 @@ def command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait):
     expect("... without --out, in the temporary folder", code == 0 and "/greenroom/screenshot-" in at and os.path.exists(at), f"{code} {out} {err}")
     if at and os.path.exists(at) and "/greenroom/screenshot-" in at:
         os.remove(at)
+    t, err = a.call("screenshot", sim=sim, out="shots/rel.png", x=0, y=0, w=30, h=20)
+    expect("screenshot's out, relative, is in the agent's worktree", not err and re.search(r"picture: (/private)?" + re.escape(trees["a"].removeprefix("/private")) + "/shots/rel.png$", t) and os.path.exists(trees["a"] + "/shots/rel.png"), t)
+    t, err = a.call("screenshot", sim=sim, out="rel.png", x=0, y=0, w=30, h=20, worktree=trees["b"])
+    expect("... or in the worktree it names", not err and re.search(r"picture: (/private)?" + re.escape(trees["b"].removeprefix("/private")) + "/rel.png$", t) and os.path.exists(trees["b"] + "/rel.png"), t)
+    shutil.rmtree(trees["a"] + "/shots", ignore_errors=True)
+    if os.path.exists(trees["b"] + "/rel.png"):
+        os.remove(trees["b"] + "/rel.png")
     # A wrong command line exits 2 and reaches nothing.
     for args, word in [(("nope",), "there is no nope"), (("tap", "--nope", "x"), "tap has no --nope"), (("wait_for",), "wait_for needs text"),
                        (("tap", "--x-pos",), "tap has no --x-pos"), (("perf", "--sample-ms", "soon"), "whole number"),
@@ -2495,6 +2502,45 @@ try:
     expect("screen reports the turned device", "1782x822" in t.split("\n")[0], t)
     t, err, images = call("screenshot", annotate=True, max_size=600)
     expect("screenshot answers with a picture and its legend", not err and len(images) == 1 and len(images[0]["data"]) > 2000 and "click" in t, t)
+    # A crop (#194): one node, or an area, at device size; with out, a file and its path in place of the picture.
+    import base64, struct
+    def size(data):
+        png = base64.b64decode(data) if isinstance(data, str) else data
+        return struct.unpack(">II", png[16:24]) if png[:8] == b"\x89PNG\r\n\x1a\n" else None
+    ref = next((l.split(" ")[0] for l in t.split("\n")[1:] if l.endswith(" click")), "e1")
+    t, err, images = call("screenshot", ref=ref)
+    m = re.search(r"area (\d+),(\d+) (\d+)x(\d+)\)", t)
+    expect("screenshot with ref answers only that node and its padding, at device size",
+           not err and m and len(images) == 1 and size(images[0]["data"]) == (int(m.group(3)), int(m.group(4))) and int(m.group(3)) < 1782, t)
+    t, err, images = call("screenshot", x=10, y=20, w=100, h=50, annotate=True)
+    expect("... with x,y,w,h that area", not err and len(images) == 1 and size(images[0]["data"]) == (100, 50) and "area 10,20 100x50" in t, t)
+    t, err, images = call("screenshot", x=1700, y=800, w=500, h=500)
+    expect("... clamped to the screen", not err and len(images) == 1 and size(images[0]["data"]) == (82, 22), t)
+    t, err, images = call("screenshot", x=1700, y=800, w=500, h=500, max_size=40)
+    expect("... and smaller with max_size", not err and len(images) == 1 and size(images[0]["data"]) == (40, 10), t)
+    for args, word in [({"x": 5000, "y": 0, "w": 10, "h": 10}, "not on the screen"), ({"x": 1, "y": 1}, "all four"), ({"ref": ref, "x": 1}, "one of"),
+                       ({"x": 0, "y": 0, "w": 0, "h": 5}, "more than 0"), ({"padding": 4}, "for ref or text"), ({"text": "No such text anywhere"}, "no node")]:
+        t, err, images = call("screenshot", **args)
+        expect(f"screenshot with {args} is refused: {word}", err and word in t and not images, t)
+    t, err, images = call("screenshot", screen="s1", ref=ref)
+    expect("a stored capture is not cropped, and says so", err and "ref is for the live screen" in t and not images, t)
+    # out is relative to the folder the shim runs in (this one, here) and stays inside it.
+    kept = f".grmcp-shots-{os.getpid()}"
+    t, err, images = call("screenshot", x=0, y=0, w=40, h=30, out=kept + "/new/crop.png")
+    expect("screenshot with out writes the picture there and answers its path instead of the picture",
+           not err and not images and t.endswith(f"/{kept}/new/crop.png") and "\npicture: /" in t and os.path.exists(kept + "/new/crop.png")
+           and size(open(kept + "/new/crop.png", "rb").read()) == (40, 30), t)
+    t, err, images = call("screenshot", out=os.path.abspath(kept) + "/whole.png")
+    expect("... the whole screen at device size, by a path inside the folder too", not err and not images and os.path.exists(kept + "/whole.png")
+           and size(open(kept + "/whole.png", "rb").read()) == (1782, 822), t)
+    open(kept + "/notes.png", "w").write("not a picture")
+    os.symlink("/tmp", kept + "/away")
+    for out, word in [("../outside.png", "is inside"), ("/tmp/outside.png", "is inside"), (kept + "/shot.txt", "is a .png"),
+                      (kept + "/notes.png", "not a PNG"), (kept + "/away/outside.png", "is inside")]:
+        t, err, images = call("screenshot", x=0, y=0, w=10, h=10, out=out)
+        expect(f"... and is refused, with no picture answered, for {out}: {word}", err and word in t and not images, t)
+    expect("... nothing was written outside", not os.path.exists("../outside.png") and not os.path.exists("/tmp/outside.png") and open(kept + "/notes.png").read() == "not a picture")
+    shutil.rmtree(kept, ignore_errors=True)
     t, err, _ = call("logs", lines=20)
     expect("logs has the app's lines", not err and len(t) > 20, t)
     t, err, _ = call("wait_for", text="No such text anywhere", timeout_ms=600)

@@ -680,7 +680,7 @@ extension AgentTools {
             throw Failure(message: "\(query) has no stored capture at \(snap.commit.prefix(7)): history with screen names the commits that have it")
         }
         guard let file = ctx.store.blobURL(hash) else { throw Failure(message: "the capture is no longer in the store (it was pruned)") }
-        return try Self.scaledPicture(file, maxSize: args["max_size"] as? Int ?? 1000, label: "\(sc.title.isEmpty ? sc.id : sc.title) at \(snap.commit.prefix(7)) \(combo)")
+        return try Self.scaledPicture(file, maxSize: args["max_size"] as? Int ?? (args["out"] != nil ? 0 : 1000), label: "\(sc.title.isEmpty ? sc.id : sc.title) at \(snap.commit.prefix(7)) \(combo)")
     }
 
     // MARK: screenshot with a screen id
@@ -694,7 +694,7 @@ extension AgentTools {
         guard let file = AgentChanges.capture(set, screen: screen, side: side) else {
             throw Failure(message: "\(screen) has no \(side) capture in the last comparison (call changes to see the screen ids; new screens have no base, gone ones no head, same ones no diff)")
         }
-        return try Self.scaledPicture(file, maxSize: args["max_size"] as? Int ?? 1000, label: "\(screen) \(side)")
+        return try Self.scaledPicture(file, maxSize: args["max_size"] as? Int ?? (args["out"] != nil ? 0 : 1000), label: "\(screen) \(side)")
     }
 
     static func scaledPicture(_ file: URL, maxSize: Int, label: String) throws -> [[String: Any]] {

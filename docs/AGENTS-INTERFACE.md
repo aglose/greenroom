@@ -151,7 +151,8 @@ greenroom launch app.apk --fresh       the first arguments can go without their 
 greenroom tap --text Add --sim s2
 greenroom check Saved --absent Error   exit 0 for PASS, 1 for FAIL
 greenroom sequence '{"tool": "tap", "text": "Add"}' '{"tool": "check", "visible": ["Saved"]}'
-greenroom screenshot --out shot.png    a picture is saved and its path printed
+greenroom screenshot --out shot.png    a picture is saved, at device size, and its path printed
+greenroom screenshot --text Save --out save.png   only that control, and 16 px round it
 greenroom tools                        the tools, one line each
 greenroom help check                   one tool's arguments
 greenroom -C ../other-worktree build   as if run from that folder
@@ -228,7 +229,12 @@ The answers are built to be cheap to read:
 - **`sequence`** runs up to 20 steps one right after the other and answers once, for a flow that cannot wait for the
   model between steps (a sign-in code that expires). Below.
 - **`screenshot`** is for what nodes do not show (pictures, canvases, layout). `annotate` draws each tappable
-  node's reference on the picture. It is downscaled to 1000 px by default.
+  node's reference on the picture. It is downscaled to 1000 px by default. `ref` or `text` answers only that node,
+  with `padding` device pixels round it (16 by default), and `x`, `y`, `w`, `h` only that area: a crop comes at
+  device size unless `max_size` says otherwise, and costs far fewer tokens than the whole screen when the question is
+  one control. `out` writes the picture to a `.png` file instead of answering it (inside and relative to
+  `worktree`, or the folder the agent runs in), at device size unless `max_size` says otherwise, and the answer says `picture: PATH`: evidence
+  for a pull request in one call.
 - **`logs`** gives the app's log lines since the last call, the latest 60 (`lines`, up to 500), each cut at 300
   characters (`full` for whole lines; a line kept by `filter` or `match` is cut around what was found). `tag` keeps one
   android.util.Log tag, `level` that level and above (`V` `D` `I` `W` `E` `F` `A` or the word, `W` keeps warnings and
@@ -841,7 +847,10 @@ reason, never the value. The agent's view is unchanged: names only, output maske
 
 - Name a file for the engine to write, or one to read other than an APK (`launch`, `tests`, `replay`, `matrix`) or a
   repository folder to add (`session_action add_repository`). `screenshot` and `logs` answer with their content; HARs
-  and recordings are written in Greenroom's own state folder, and replayed by name only.
+  and recordings are written in Greenroom's own state folder, and replayed by name only. `screenshot`'s `out` is
+  written by the MCP server's own process, the agent's child, and only as a `.png` inside the worktree (or the
+  folder the agent runs in), never over a file that is not a picture nor through a link: the app gets only the
+  picture asked for.
 - Send the engine a raw command. Settings and keys are checked against fixed patterns.
 - Act while paused. The Agent popover's switch refuses every action, `build` and `changes` included, until it is
   lifted; reading (`session`, `screen`, `screenshot`, `logs`...) still works.

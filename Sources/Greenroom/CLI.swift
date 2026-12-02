@@ -65,7 +65,8 @@ enum CLI {
         A tool's arguments are flags: --text Add, --max-size 600, --annotate, --no-annotate; a list repeats its flag.
         The arguments a tool needs can be given bare, in order: greenroom type "hello", greenroom set appearance dark.
           -C DIR       act as if run in DIR (a call from a worktree is that worktree's session)
-          --out FILE   where a picture is written (default: a file in the temporary folder; its path is printed)
+          --out FILE   where a picture is written (default: a file in the temporary folder; its path is printed);
+                       screenshot's is then at device size unless --max-size says otherwise
           --json '{}'  the arguments as JSON
 
         For example:
@@ -73,6 +74,7 @@ enum CLI {
           greenroom tap --text "Add item"
           greenroom check Saved --absent Error
           greenroom screenshot --out shot.png
+          greenroom screenshot --text Save --out save.png   only that control, and the 16 px round it
 
         Exit status: 0 done, 1 the tool failed or check (or sequence) answered FAIL, 2 wrong usage, 3 Greenroom could not be reached.
         """
@@ -248,6 +250,10 @@ enum CLI {
             usage("\(t.name) needs \(key) (greenroom help \(t.name))")
         }
         if let cwd, cwd.isEmpty { usage("-C needs a folder") }
+        // screenshot has out of its own (the MCP server writes it there): here it is --out, written by emit.
+        if out == nil, let given = object["out"] as? String { out = given }
+        // Relative to the folder it acts in, as the MCP tool's out is.
+        if let given = out, let cwd, !given.hasPrefix("/"), !given.hasPrefix("~") { out = folder(cwd) + "/" + given }
         let answer = rpc("tools/call", ["name": t.name, "arguments": object], cwd: cwd.map(folder))
         exit(emit(answer, tool: t.name, out: out))
     }
