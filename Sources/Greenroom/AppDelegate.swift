@@ -494,7 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 (1, { [self] in if pane.composeOffered { pane.setLayer(.compose) } else { print("[greenroom] inspector i8: the engine (\(Engine.shared.version)) has no ui commands: no Compose layer") } }),
                 (3, { [self] in guard pane.composeOffered else { return }; captureWindow(to: dir.appendingPathComponent("i8-compose.png")); say("i8"); composeSay("i8") }),
                 (0.5, { pane.sendUI("ui recompositions on"); sim.send("open apksim://inspect?tick=1") }),
-                (5, { pane.pick(atDeviceX: 72, y: 196) }),
+                (8, { pane.pick(atDeviceX: 72, y: 196) }),   // names are read in slices: a 1,000-node screen in a few seconds
                 (3, { [self] in guard pane.composeOffered else { return }; captureWindow(to: dir.appendingPathComponent("i9-compose-counts.png")); say("i9"); composeSay("i9") }),
                 (2, { [self] in guard pane.composeOffered else { return }; captureWindow(to: dir.appendingPathComponent("i10-compose-counts-later.png")); say("i10"); composeSay("i10") }),
             ]
