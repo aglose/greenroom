@@ -441,7 +441,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// its states: a click on the picture picks the deepest node there (not tapping the app), outlines it and shows its
     /// row and properties (i1); the pointer over the picture outlines what it is on lightly (i2); every node's bounds
     /// (i3); the Views layer, the same node still picked (i4); a filter with the way to its matches (i5); with MENU, the
-    /// text of a button that opens a menu, the menu as a second window (i6). Prints what each showed.
+    /// text of a button that opens a menu, the menu as a second window (i6, i7); without it, the Compose layer (i8 to
+    /// i11, below). Prints what each showed. With the screen locked the pictures are drawn off screen (OffscreenCapture).
     private func inspectCheckIfAsked() {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--inspect-check"), i + 2 < args.count else { return }
@@ -450,34 +451,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         guard let sim = workbench.open(URL(fileURLWithPath: args[i + 2]), remember: false) else { return }
         let pane = workbench.inspectorPane
+        // With the screen locked the pictures are drawn off screen, and a pane that slides in would never arrive.
+        if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false { Design.stillForChecks = true }
         func box(_ r: CGRect?) -> String { r.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "none" }
         func say(_ step: String) {
             let p = pane.pickedProperties
             print("[greenroom] inspector \(step): \(pane.currentLayer.title), \(pane.nodeCount) nodes in \(pane.windowCount) windows, \(pane.shownRows) rows shown, picked \(p.map { $0.title + " " + $0.subtitle } ?? "none"), outline \(box(workbench.inspectorOutline))")
         }
-        var steps: [(Double, () -> Void)] = [
-            (4, { [self] in workbench.debugClick(atFraction: CGPoint(x: 0.584, y: 0.881)) }),
-            (2, { [self] in
-                captureWindow(to: dir.appendingPathComponent("i1-picked.png"))
-                say("i1")
-                sim.send("stats") { stats in print("[greenroom] inspector i1: the app's last touch \(stats.split(separator: " ").first { $0.hasPrefix("lastDown") } ?? "")") }
-                pane.hover(atDeviceX: Int(sim.deviceSize.width * 0.3), y: Int(sim.deviceSize.height * 0.25))
-            }),
-            (1, { [self] in captureWindow(to: dir.appendingPathComponent("i2-hover.png")); say("i2"); pane.endHover(); pane.setShowsAllBounds(true) }),
-            (1, { [self] in captureWindow(to: dir.appendingPathComponent("i3-bounds.png")); say("i3"); pane.setShowsAllBounds(false); pane.setLayer(.views) }),
-            (3, { pane.pick(atDeviceX: Int(sim.deviceSize.width * 0.36), y: Int(sim.deviceSize.height * 0.21)) }),
-            (1, { [self] in captureWindow(to: dir.appendingPathComponent("i4-views.png")); say("i4"); pane.setLayer(.accessibility) }),
-            (3, { pane.setFilterForCheck(InspectorFilter(query: "", kind: .tappable)) }),
-            (2, { [self] in captureWindow(to: dir.appendingPathComponent("i5-filter.png")); say("i5"); pane.setFilterForCheck(InspectorFilter()) }),
-        ]
+        // Each step waits its pause, then acts; a picture's step goes on once the picture is written (drawn off
+        // screen while the screen is locked, which waits for the engine's screenshot of the moment).
+        var steps: [(Double, (@escaping () -> Void) -> Void)] = []
+        func act(_ wait: Double, _ f: @escaping () -> Void) { steps.append((wait, { done in f(); done() })) }
+        func shot(_ wait: Double, _ name: String, when: @escaping () -> Bool = { true }, then: @escaping () -> Void) {
+            steps.append((wait, { [self] done in
+                guard when() else { return done() }
+                captureWindow(to: dir.appendingPathComponent(name + ".png")) { then(); done() }
+            }))
+        }
+        act(4) { [self] in workbench.debugClick(atFraction: CGPoint(x: 0.584, y: 0.881)) }
+        shot(2, "i1-picked") {
+            say("i1")
+            sim.send("stats") { stats in print("[greenroom] inspector i1: the app's last touch \(stats.split(separator: " ").first { $0.hasPrefix("lastDown") } ?? "")") }
+            pane.hover(atDeviceX: Int(sim.deviceSize.width * 0.3), y: Int(sim.deviceSize.height * 0.25))
+        }
+        shot(1, "i2-hover") { say("i2"); pane.endHover(); pane.setShowsAllBounds(true) }
+        shot(1, "i3-bounds") { say("i3"); pane.setShowsAllBounds(false); pane.setLayer(.views) }
+        act(3) { pane.pick(atDeviceX: Int(sim.deviceSize.width * 0.36), y: Int(sim.deviceSize.height * 0.21)) }
+        shot(1, "i4-views") { say("i4"); pane.setLayer(.accessibility) }
+        act(3) { pane.setFilterForCheck(InspectorFilter(query: "", kind: .tappable)) }
+        shot(2, "i5-filter") { say("i5"); pane.setFilterForCheck(InspectorFilter()) }
         if let menu {
-            steps += [
-                (2, { sim.send("tap-text \(menu)") }),
-                (3, { pane.pick(atDeviceX: Int(sim.deviceSize.width * 0.24), y: Int(sim.deviceSize.height * 0.213)) }),
-                (1, { [self] in captureWindow(to: dir.appendingPathComponent("i6-menu.png")); say("i6") }),
-                (0.5, { pane.setLayer(.views) }),
-                (3, { [self] in captureWindow(to: dir.appendingPathComponent("i7-menu-views.png")); say("i7") }),
-            ]
+            act(2) { sim.send("tap-text \(menu)") }
+            act(3) { pane.pick(atDeviceX: Int(sim.deviceSize.width * 0.24), y: Int(sim.deviceSize.height * 0.213)) }
+            shot(1, "i6-menu") { say("i6") }
+            act(0.5) { pane.setLayer(.views) }
+            shot(3, "i7-menu-views") { say("i7") }
         }
         // The Compose layer, where the engine has `ui` (apksim 0.77.0 and later) and the app is the test app: the
         // layer with names off (i8), then names and counts on, on its inspect screen recomposing every frame, the
@@ -490,18 +498,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print("[greenroom] inspector \(step): names \(t.names), recompositions \(t.recompositions), \(t.nodes.filter { !$0.name.isEmpty }.count) named nodes, the most compositions \(most), \(pane.hotRows) rows recomposing; modifiers: \(modifiers)" + (t.unavailable.isEmpty ? "" : "; unavailable: " + t.unavailable.joined(separator: " / ")) + (t.namesNote.isEmpty ? "" : "; names: " + t.namesNote))
         }
         if menu == nil {
-            steps += [
-                (1, { [self] in if pane.composeOffered { pane.setLayer(.compose) } else { print("[greenroom] inspector i8: the engine (\(Engine.shared.version)) has no ui commands: no Compose layer") } }),
-                (3, { [self] in guard pane.composeOffered else { return }; captureWindow(to: dir.appendingPathComponent("i8-compose.png")); say("i8"); composeSay("i8") }),
-                (0.5, { pane.sendUI("ui recompositions on"); sim.send("open apksim://inspect?tick=1") }),
-                (8, { pane.pick(atDeviceX: 72, y: 196) }),   // names are read in slices: a 1,000-node screen in a few seconds
-                (3, { [self] in guard pane.composeOffered else { return }; captureWindow(to: dir.appendingPathComponent("i9-compose-counts.png")); say("i9"); composeSay("i9") }),
-                (2, { [self] in guard pane.composeOffered else { return }; captureWindow(to: dir.appendingPathComponent("i10-compose-counts-later.png")); say("i10"); composeSay("i10") }),
-            ]
+            let offered = { pane.composeOffered }
+            act(1) { if pane.composeOffered { pane.setLayer(.compose) } else { print("[greenroom] inspector i8: the engine (\(Engine.shared.version)) has no ui commands: no Compose layer") } }
+            shot(3, "i8-compose", when: offered) { say("i8"); composeSay("i8") }
+            act(0.5) { pane.sendUI("ui recompositions on"); sim.send("open apksim://inspect?tick=1") }
+            // The ticking text beside the counter, which recomposes every frame with tick=1 (the counter only when
+            // tapped). Names are read in slices: a 1,000-node screen in a few seconds.
+            act(8) { pane.pick(atDeviceX: 230, y: 196) }
+            shot(3, "i9-compose-counts", when: offered) { say("i9"); composeSay("i9") }
+            shot(2, "i10-compose-counts-later", when: offered) { say("i10"); composeSay("i10"); pane.revealProperties("Modifiers") }
+            shot(1, "i11-compose-modifiers", when: offered) { say("i11") }
         }
         func run(_ k: Int) {
             guard k < steps.count else { NSApp.terminate(nil); return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + steps[k].0) { steps[k].1(); run(k + 1) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + steps[k].0) { steps[k].1 { run(k + 1) } }
         }
         var waited = 0.0
         Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [self] timer in
@@ -649,29 +659,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The window as it is on screen. CGWindowListCreateImage is gone from the SDK's headers but still there, and
     /// needs no screen-recording permission for the process's own window.
-    func captureWindow(to file: URL) {
+    /// The window as a picture. With the screen locked the window server hands out a blank one: the app draws its
+    /// window itself then (OffscreenCapture), and with `then` the devices' pictures from the engine's own screenshots
+    /// of the moment, the inspector's marks over them; it says so in a line. `then` is called once the file is written.
+    func captureWindow(to file: URL, then: (() -> Void)? = nil) {
         typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
-        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return }
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { then?(); return }
         let capture = unsafeBitCast(sym, to: Capture.self)
         // .optionIncludingWindow = 8; .boundsIgnoreFraming | .bestResolution = 1 | 8
-        // With the screen locked the window server hands out a blank picture. Then AppKit draws the content view
-        // instead: no video and no glass, but the layout, the captions and the marks a comparison makes.
         let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
         if !locked, let image = capture(.null, 8, UInt32(workbench.window.windowNumber), 9)?.takeRetainedValue() {
             try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
-        } else if let view = workbench.window.contentView, let root = view.layer {
-            // The layer tree rendered by Core Animation: shape and text layers, backgrounds and the glass panes' own
-            // fills come out; the video and the glass blur do not.
-            let scale = workbench.window.backingScaleFactor
-            let w = Int(view.bounds.width * scale), h = Int(view.bounds.height * scale)
-            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-            ctx.setFillColor(Design.stage.cgColor)
-            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-            ctx.scaleBy(x: scale, y: scale)
-            view.effectiveAppearance.performAsCurrentDrawingAppearance { root.render(in: ctx) }   // the window's own (dark) appearance, not the system's
-            if let image = ctx.makeImage() { try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file) }
-            print("[greenroom] the screen is locked: \(file.lastPathComponent) is Core Animation's drawing, without the video or blur")
+            then?()
+            return
+        }
+        let devices = workbench.stage.views
+        if let then {
+            OffscreenCapture.capture(workbench.window, devices: devices, to: file) {
+                print("[greenroom] the screen is locked: \(file.lastPathComponent) was drawn off screen by the app, each device's picture from the engine's screenshot of the moment")
+                then()
+            }
+        } else {
+            OffscreenCapture.draw(workbench.window, devices: devices.map { ($0, nil) }, to: file)
+            print("[greenroom] the screen is locked: \(file.lastPathComponent) was drawn off screen by the app, without the devices' pictures")
         }
     }
 

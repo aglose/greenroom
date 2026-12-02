@@ -9,7 +9,8 @@ import AppKit
 /// HighlightOverlay is. A path of 500 boxes is a few hundred microseconds to make; it is made again only when the
 /// boxes changed, and moved without animation when the picture moves.
 final class InspectorMarks {
-    private let root = CALayer()
+    /// The layer the marks are in (OffscreenCapture draws it over a screenshot).
+    let root = CALayer()
     private let all = CAShapeLayer()
     private let hover = CAShapeLayer()
     private let hot = CAShapeLayer()

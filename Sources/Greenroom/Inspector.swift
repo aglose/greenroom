@@ -709,6 +709,8 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     var windowCount: Int { feed?.snapshot.roots.count ?? 0 }
     var pickedProperties: InspectorProperties? { pickedKey.flatMap { k in feed.flatMap { f in f.snapshot.index[k].map { InspectorProperties($0, of: f.snapshot, join: f.join, detail: detail(for: f.snapshot.items[$0])) } } } }
     var composeOffered: Bool { composeAvailable }
+    /// Scrolls the properties to a section (for the checks' pictures).
+    func revealProperties(_ section: String) { properties.reveal(section: section) }
     var uiTree: UITree { feed?.snapshot.ui ?? UITree() }
     var hotRows: Int { feed?.snapshot.items.filter(\.hot).count ?? 0 }
     /// Sends a `ui` command as the pane's buttons do (for the checks).

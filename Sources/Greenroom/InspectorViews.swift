@@ -301,10 +301,21 @@ final class InspectorPropertiesView: NSView {
 
     var command: String { shown?.command ?? "" }
 
+    private var sectionViews: [String: NSView] = [:]
+
+    /// Scrolls the properties to the first section whose title starts with `title` (a check shows the modifiers).
+    func reveal(section title: String) {
+        guard let v = sectionViews.first(where: { $0.key.hasPrefix(title) })?.value else { return }
+        layoutSubtreeIfNeeded()
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, min(v.frame.minY - 4, stack.frame.height - scroll.contentView.bounds.height))))
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
     private func rebuild(_ sections: [InspectorProperties.Section]) {
         for v in stack.arrangedSubviews { stack.removeArrangedSubview(v); v.removeFromSuperview() }
         shape = sections.map { [$0.title] + $0.rows.map(\.name) }
         values = []
+        sectionViews = [:]
         for s in sections {
             let head = NSTextField(labelWithString: s.title.uppercased())
             head.font = .systemFont(ofSize: 9.5, weight: .semibold)
@@ -337,6 +348,7 @@ final class InspectorPropertiesView: NSView {
             section.alignment = .leading
             section.spacing = 4
             stack.addArrangedSubview(section)
+            sectionViews[s.title] = section
             section.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             grid.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
             values.append(fields)
