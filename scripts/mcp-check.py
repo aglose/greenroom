@@ -1052,6 +1052,53 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     a.call("tap", sim=sim, text="Home")
 
 
+def tree_steps(a, apk, expect):
+    """`tree` on the test app's first screen, in a simulator of its own: the session's is wherever the steps before left it
+    (with the session tools run before, its list is scrolled and "Where to next?" is not composed), and these read a screen
+    they know. Each state they assert is waited for first."""
+    t, err = a.call("launch", apk=apk, fresh=True)
+    sim = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else None
+    expect("a simulator of its own runs for the tree steps", sim is not None, t)
+    if sim is None:
+        return
+    t, err = a.call("wait_for", sim=sim, text="Where to next?", timeout_ms=60000)
+    expect("... and shows the test app's first screen", not err, t)
+    screen, _ = a.call("screen", sim=sim)
+    ref = next((l.split()[0] for l in screen.split("\n")[1:] if l.startswith("e") and '"Where to next?"' in l), None)
+    expect("... whose title screen has a ref for", ref is not None, screen)
+    # The accessibility tree with the refs `screen` has, the View hierarchy, the windows.
+    t, err = a.call("tree", sim=sim)
+    expect("tree answers the accessibility tree, indented, with the refs screen has", not err and "accessibility tree" in t and re.search(rf"^ +{ref} ", t, re.M) is not None
+           and re.search(r"^  +\S", t, re.M) is not None and "FrameLayout" in t, t[:600])
+    t, err = a.call("tree", sim=sim, ref=ref or "e1", depth=0)
+    expect("... one node by ref, with the path above it", not err and f"subtree of {ref}" in t and "\nin: " in t and t.split("\n")[-1].startswith(f"{ref} "), t)
+    t, err = a.call("tree", sim=sim, text="Where to next?", up=1, depth=1)
+    expect("... a node by text, and the container above it a level down", not err and "subtree of the node with text" in t and "Where to next?" in t and "[tap box" not in t, t)
+    t, err = a.call("tree", sim=sim, kind="views")
+    expect("... the Views of every window, with what is Compose's", not err and "view tree" in t and "window 0 DecorView" in t and "[compose]" in t and "#content" in t, t[:600])
+    t, err = a.call("tree", sim=sim, kind="windows")
+    expect("... the windows alone", not err and re.search(r"window 0 DecorView \d+x\d+ at 0,0 .*\{resumed\}", t) is not None, t)
+    t, err = a.call("tree", sim=sim, kind="views", ref=ref or "e1")
+    expect("... the view that holds a Compose node", not err and "has no view of its own" in t and "AndroidComposeView" in t, t[:400])
+    t, err = a.call("tree", sim=sim, depth=2)
+    expect("... a depth cuts the levels below and counts them", not err and re.search(r"\(\+\d+ below\)", t) is not None, t[:400])
+    t, err = a.call("tree", sim=sim, ref="e99999")
+    expect("... a ref that is not on screen is said so", err and "is not on screen" in t, t)
+    t, err = a.call("tree", sim=sim, kind="windows", depth=1)
+    expect("... a depth goes with the trees, not the windows", err and "go with kind accessibility or views" in t, t)
+    # A menu is a window of its own: the default is the window on top, all is both.
+    a.call("tap", sim=sim, text="More options")
+    t, err = a.call("wait_for", sim=sim, text="Clear saved places", timeout_ms=30000)
+    expect("tree: the menu is open", not err, t)
+    top, _ = a.call("tree", sim=sim)
+    both, _ = a.call("tree", sim=sim, all=True)
+    wins, _ = a.call("tree", sim=sim, kind="windows")
+    expect("tree: a menu's window is the one on top, and all adds the window under it, the menu first",
+           "Clear saved places" in top and "Where to next?" not in top and "2 windows" in both and "Where to next?" in both and 0 < both.find("Clear saved places") < both.find("Where to next?"), both[:3000])
+    expect("... windows lists both, the menu's last", wins.count("window ") == 2 and "window 1 PopupLayout" in wins, wins)
+    a.call("close", sim=sim)
+
+
 def more_tools(a, away, trees, state_dir, apk, expect):
     """The tools for the rest of Greenroom: the panes (network, perf, accessibility, background, clipboard, inspect, the
     Device pane's settings), the developer hooks, the recorder, tests and snapshots, and the app, its repositories,
@@ -1093,37 +1140,7 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     t, err = a.call("inspect", sim=sim, ref=ref or "e1")
     expect("inspect describes a node: bounds, tap point, accessibility", not err and "bounds: [" in t and "a tap lands at" in t and "accessibility:" in t, t)
     expect("... and what the trees add: its class, state, the path above it", not err and "class: " in t and "state: " in t and "\nin: " in t, t)
-    # The trees: the accessibility tree with the refs `screen` has, the View hierarchy, the windows.
-    t, err = a.call("tree", sim=sim)
-    expect("tree answers the accessibility tree, indented, with the refs screen has", not err and "accessibility tree" in t and re.search(rf"^ +{ref} ", t, re.M) is not None
-           and re.search(r"^  +\S", t, re.M) is not None and "FrameLayout" in t, t[:600])
-    t, err = a.call("tree", sim=sim, ref=ref or "e1", depth=0)
-    expect("... one node by ref, with the path above it", not err and f"subtree of {ref}" in t and "\nin: " in t and t.split("\n")[-1].startswith(f"{ref} "), t)
-    t, err = a.call("tree", sim=sim, text="Where to next?", up=1, depth=1)
-    expect("... a node by text, and the container above it a level down", not err and "subtree of the node with text" in t and "Where to next?" in t and "[tap box" not in t, t)
-    t, err = a.call("tree", sim=sim, kind="views")
-    expect("... the Views of every window, with what is Compose's", not err and "view tree" in t and "window 0 DecorView" in t and "[compose]" in t and "#content" in t, t[:600])
-    t, err = a.call("tree", sim=sim, kind="windows")
-    expect("... the windows alone", not err and re.search(r"window 0 DecorView \d+x\d+ at 0,0 .*\{resumed\}", t) is not None, t)
-    t, err = a.call("tree", sim=sim, kind="views", ref=ref or "e1")
-    expect("... the view that holds a Compose node", not err and "has no view of its own" in t and "AndroidComposeView" in t, t[:400])
-    t, err = a.call("tree", sim=sim, depth=2)
-    expect("... a depth cuts the levels below and counts them", not err and re.search(r"\(\+\d+ below\)", t) is not None, t[:400])
-    t, err = a.call("tree", sim=sim, ref="e99999")
-    expect("... a ref that is not on screen is said so", err and "is not on screen" in t, t)
-    t, err = a.call("tree", sim=sim, kind="windows", depth=1)
-    expect("... a depth goes with the trees, not the windows", err and "go with kind accessibility or views" in t, t)
-    # A menu is a window of its own: the default is the window on top, all is both.
-    t, err = a.call("tap", sim=sim, text="More options")
-    top, _ = a.call("tree", sim=sim)
-    both, _ = a.call("tree", sim=sim, all=True)
-    wins, _ = a.call("tree", sim=sim, kind="windows")
-    expect("tree: a menu's window is the one on top, and all adds the window under it, the menu first",
-           "Clear saved places" in top and "Where to next?" not in top and "2 windows" in both and "Where to next?" in both and 0 < both.find("Clear saved places") < both.find("Where to next?"), both[:500])
-    expect("... windows lists both, the menu's last", wins.count("window ") == 2 and "window 1 PopupLayout" in wins, wins)
-    a.call("back", sim=sim)
-    screen, _ = a.call("screen", sim=sim)   # the menu came and went: the refs are new
-    ref = next((l.split()[0] for l in screen.split("\n")[1:] if l.startswith("e")), None)
+    tree_steps(away, apk, expect)
     # Pointing things out to the person at the Mac: drawn over the picture, nothing sent to the app.
     t, err = a.call("highlight", sim=sim)
     expect("highlight without arguments says nothing is highlighted", not err and "nothing is highlighted" in t, t)
