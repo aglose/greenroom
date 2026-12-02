@@ -55,13 +55,17 @@ person sees that and can undo it.
    it, then `launch` with no `apk`, so the checks are of the session's build (one launched beside it ticks as
    "beside the session"). For non-text criteria, pass `criterion` directly to `network` (with `expect_status`),
    `accessibility` (with `max_issues`), `tests`, `snapshots`, `replay`, or `changes` so Greenroom records
-   machine-observed proof instead of your word alone. When **fixing a bug (Red → Green)**, reproduce the bug on the
+   machine-observed proof instead of your word alone. What a node is beyond its text goes in `check`'s
+   `properties`, read by Greenroom: a composable's `param` (`{"ref": "e12", "param": "style", "equals": "SUBTLE"}`),
+   a `modifier` value, a `semantics` property, the `description` or `resource` of an icon inside it (`"contains":
+   "check"`, `"excludes": "calendar"`), its fill `color` (`"#2E7D32"`), or `differs_from_base` (a percent of its
+   pixels, against the base build running beside it). When **fixing a bug (Red → Green)**, reproduce the bug on the
    base build first with `check` (or `replay`) passing `criterion` and `phase: "repro"` so Greenroom records
    `Reproduced ✗`, then after fixing run `check` again to prove `Reproduced ✗ → Fixed ✓` and `changes` for regressions.
 8. **`screenshot`**: only for what text does not show (pictures, layout, colours), or as evidence at the end. For
    one control, `ref` or `text` (or `x`, `y`, `w`, `h`) answers only that part, at a fraction of the tokens; `out`
    writes the picture to a file in the worktree and answers its path, for evidence. A
-   criterion only a picture can settle is ticked with `check`'s `criterion`, `passed` and a `note` of what you saw:
+   criterion neither texts nor `properties` can settle is ticked with `check`'s `criterion`, `passed` and a `note` of what you saw:
    the person is shown it as your word, not as something Greenroom saw.
 9. **`highlight`**: before you ask the person to look, show them where. `ref` or `text` puts a glowing outline
    round a node, with a `note` beside it ("The total now has two decimals") and a `gesture` shown on it (`tap`,

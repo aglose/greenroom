@@ -222,6 +222,31 @@ The answers are built to be cheap to read:
   A visible text counts in either, so one that goes meanwhile (a snackbar) passes:
   `PASS | ... | gone when the screen settled: "Saved"`, ticked at the moment it was read. What must be absent is asked
   of the settled screen.
+- **`check`'s `properties`** verify what a node is beyond its text, read by Greenroom. Each names a node (`ref`,
+  `text`, or `id` from `tree` kind `compose`), one thing to read, and for a text reading `equals` (whole, case kept),
+  `contains` or `excludes` (any case):
+  - `param`: a composable's argument as `inspect` shows it (`ui node`'s parameters, which are those of a node's
+    innermost composable that can recompose by itself), on the node or the eight nodes above it; `MyButton.style`
+    asks that composable's alone. `{"ref": "e12", "param": "style", "equals": "SUBTLE"}`.
+  - `modifier`: a modifier on the node, whole as `inspect` writes it, or one of its values (`background.color`).
+    A modifier that does not describe itself to Compose's inspector has no values (`background` on apksim 0.77.0).
+  - `semantics`: a semantics property of the node (`Role`, `TestTag`, `Selected`, `ContentDescription`).
+  - `description: true`: the content description of the node or of a node inside it (the icon in a button):
+    `{"text": "Due date", "description": true, "contains": "check"}`, or `"excludes": "calendar"`.
+  - `resource: true`: the resource id of the node or of one inside it, and for views their XML attributes and
+    drawables (`ic_check`).
+  - `color`: `#RRGGBB`, the node's fill: the colour most of its pixels have, each channel within `tolerance`
+    (default 16).
+  - `differs_from_base`: a percent: more of the node's pixels than that differ from the same node (by its text, else
+    its place) on the base build's simulator (`base`, or the only other one that runs).
+
+  The answer says what was read either way: `PASS | Activity | read: e12 MyButton.style=SUBTLE; "Due date" fill
+  #2E7D32 (61% of it)`, or `FAIL | ... | "Count" fill #2D7C31 (62% of it), should be #1E88E5`. A node that is not
+  there, or a value that is not what was asked, fails the check; a property that names no node, reads two things or
+  says nothing of what it should be is refused before anything is read, as is one an engine without `ui` cannot read.
+  With `criterion`, a criterion they decide is ticked as verified via properties (via texts and properties when
+  `visible` or `absent` were checked beside them), not as the agent's word. `excludes` holds too when the node has no
+  such modifier, parameter or semantics property at all.
 - **`wait_for`** waits for a text to appear or go, instead of sleeping. In a sequence it does not wait for the screen
   to settle when the next step is a `check` or another `wait_for`.
 - **`exact`** on `check` and `wait_for`: a text is a node's whole text, case kept (`"exact": true, "absent": ["SAVE"]`
@@ -644,7 +669,9 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
   that build, and has no moment in a recording.
   `link_apk`, then `launch` with no `apk`, makes an APK the session's build instead. With `worktree` named, texts seen
   on another session's simulator tick nothing; the agent's word given there is kept with what that simulator runs.
-  For what texts cannot show, `check` with `criterion`, `passed` and `note` (and no `visible` or `absent`) records
+  What a node is beyond its text (a style, an icon, a colour) is checked with `properties` (above), which tick the
+  criterion as verified via properties. For what neither can show, `check` with `criterion`, `passed` and `note`
+  (and no `visible`, `absent` or `properties`; with them, `passed` is not taken) records
   the agent's own judgement: its answer reads `PASS | Activity | the agent's word: ...`, and the person is shown
   it as the agent's word. It needs no simulator: with no `sim` it ticks the named `worktree`'s criteria, else the
   calling session's, with the session's own simulator when that runs (or, with no worktree named, the only one that
@@ -769,7 +796,7 @@ beside it (one line per call: time, seconds into the video, tool, a short descri
 What is written about a call is its shape, never its content: `type` is "typed 14 characters"; `open_url` is the
 scheme alone for an app's own link and, for an http(s) link, host and path without query or fragment (a long or
 token-looking path segment becomes "…"); `broadcast` is its action without the extras; `set` is the setting's name (only if it is one of the known settings) without
-the value; `swipe` is its direction; a tapped or awaited text is "text of N characters"; `check` is how many texts it
+the value; `swipe` is its direction; a tapped or awaited text is "text of N characters"; `check` is how many texts and properties it
 looked for. Typed text, query strings and values are not in `steps.jsonl` or the chapter names. The video itself is
 the screen as it was, so what was on screen is in it.
 

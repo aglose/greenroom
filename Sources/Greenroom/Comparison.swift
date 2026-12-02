@@ -87,7 +87,7 @@ struct ScreenComparison {
 
     // MARK: Pixels
 
-    private static func rgba(_ image: CGImage) -> [UInt8]? {
+    static func rgba(_ image: CGImage) -> [UInt8]? {
         let w = image.width, h = image.height
         var data = [UInt8](repeating: 0, count: w * h * 4)
         let ok = data.withUnsafeMutableBytes { buf -> Bool in

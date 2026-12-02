@@ -120,7 +120,9 @@ final class AgentRecording {
             if args["ref"] != nil { return "tap: a node" }
             return "tap: at a point"
         case "wait_for": return "wait_for: \(chars("text") ?? "a text")"
-        case "check": return "check: \((args["visible"] as? [String])?.count ?? 0) visible, \((args["absent"] as? [String])?.count ?? 0) absent"
+        case "check":
+            let properties = (args["properties"] as? [Any])?.count ?? 0
+            return "check: \((args["visible"] as? [String])?.count ?? 0) visible, \((args["absent"] as? [String])?.count ?? 0) absent" + (properties > 0 ? ", \(properties) properties" : "")
         case "swipe":
             let d = (args["direction"] as? String) ?? ""
             return "swipe: " + (["up", "down", "left", "right"].contains(d) ? d : "by points")

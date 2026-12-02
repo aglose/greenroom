@@ -50,7 +50,7 @@ extension AgentTools {
             // check takes a criterion's number as a number too.
             guard AgentTools.fits(value, p) || (key == "criterion" && AgentTools.fits(value, AgentTools.int)) else {
                 let type = p["type"] as? String ?? "string"
-                let kind = (p["enum"] as? [String])?.joined(separator: ", ") ?? (type == "array" ? "a list of strings" : "a value of type \(type)")
+                let kind = (p["enum"] as? [String])?.joined(separator: ", ") ?? (type == "array" ? ((p["items"] as? [String: Any])?["type"] as? String == "object" ? "a list of objects" : "a list of strings") : "a value of type \(type)")
                 throw Failure(message: "\(name)'s \(key) is \((p["enum"] as? [String]) == nil ? "" : "one of ")\(kind)")
             }
         }
@@ -67,7 +67,9 @@ extension AgentTools {
         case "check":
             // A judgement is of what the agent looked at, and it looks at nothing between these steps.
             if has("passed") { throw Failure(message: "a check's own judgement (passed) is for a call of its own, after you have looked") }
-            if (args["visible"] as? [String] ?? []).isEmpty, (args["absent"] as? [String] ?? []).isEmpty { throw Failure(message: "check needs visible or absent texts") }
+            if try (args["visible"] as? [String] ?? []).isEmpty && (args["absent"] as? [String] ?? []).isEmpty && PropertyAssertion.parse(args["properties"]).isEmpty {
+                throw Failure(message: "check needs visible or absent texts or properties")
+            }
         case "run_script": _ = try allowedScript(args)
         default: break
         }
@@ -81,7 +83,7 @@ extension AgentTools {
         case "string": return (value as? String).map { (property["enum"] as? [String])?.contains($0) ?? true } ?? false
         case "integer": return !isBool && value is Int
         case "boolean": return isBool
-        case "array": return value is [String]
+        case "array": return (property["items"] as? [String: Any])?["type"] as? String == "object" ? value is [[String: Any]] : value is [String]
         default: return false
         }
     }

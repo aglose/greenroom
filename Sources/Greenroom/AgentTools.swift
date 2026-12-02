@@ -253,6 +253,7 @@ final class AgentTools {
     /// Whether a `check` records the agent's own judgement and reads no texts.
     static func word(_ args: [String: Any]) -> Bool {
         args["passed"] is Bool && ((args["visible"] as? [String]) ?? []).isEmpty && ((args["absent"] as? [String]) ?? []).isEmpty
+            && ((args["properties"] as? [Any]) ?? []).isEmpty
     }
 
     /// The same, with no simulator named: it needs none.
@@ -352,12 +353,15 @@ final class AgentTools {
             + "A text is found within a node's, in any case; exact: it is the node's whole text, case kept. "
             + "A visible text counts also when it goes before the screen settles (a snackbar). "
             + "criterion says which of the spec's criteria this check is about: a pass ticks it for the person, a fail marks it failed, "
-            + "with the moment in the recording. With worktree and the sim of an APK launched beside the session it ticks too, and says which APK it was seen on. For a criterion texts cannot show (a colour, a layout you looked at in a screenshot) "
-            + "give criterion with passed and note instead of visible and absent: it is shown as your word, and needs no simulator (sim says which one you looked at).",
-         schema(["visible": strings, "absent": strings, "exact": exact,
+            + "with the moment in the recording. With worktree and the sim of an APK launched beside the session it ticks too, and says which APK it was seen on. "
+            + "properties checks what a node is beyond its text, read by Greenroom: a composable's parameter or a modifier's value (as inspect shows them), "
+            + "a semantics property, the content description or resource (ic_check) of an icon inside it, its fill colour, or how much of it differs from the base "
+            + "build's same screen; a criterion they pass is ticked as seen, not as your word. For a criterion neither can show (a layout you looked at in a screenshot) "
+            + "give criterion with passed and note instead of visible, absent and properties: it is shown as your word, and needs no simulator (sim says which one you looked at).",
+         schema(["visible": strings, "absent": strings, "exact": exact, "properties": PropertyAssertion.schema,
                  "criterion": ["type": "string", "description": "the criterion's number in the spec (1 is the first; several as \"2,3\") or its text"],
                  "phase": ["type": "string", "enum": ["repro", "verify"], "description": "repro records that a bug criterion failed before the fix (Red -> Green proof); verify (default) records the post-fix check"],
-                 "passed": ["type": "boolean", "description": "with criterion and no visible or absent: your own judgement"],
+                 "passed": ["type": "boolean", "description": "with criterion and no visible, absent or properties: your own judgement (beside them it is not taken)"],
                  "note": ["type": "string", "description": "with passed: what you saw, in a few words"], "worktree": worktree])),
         ("wait_for", "Wait until a text is on screen (or, with gone, no longer is). Answers with what changed.",
          acting(["text": str, "gone": bool, "exact": exact, "timeout_ms": int], required: ["text"])),
@@ -746,7 +750,7 @@ final class AgentTools {
         return found
     }
 
-    private func find(_ sim: Simulator, text: String) throws -> ScreenNode {
+    func find(_ sim: Simulator, text: String) throws -> ScreenNode {
         let fresh = nodes(sim)
         let exact = fresh.filter { $0.label == text }
         let loose = exact.isEmpty ? fresh.filter { $0.label.localizedCaseInsensitiveContains(text) } : exact
@@ -1274,6 +1278,7 @@ final class AgentTools {
         let seenOn = AgentTools.wordAlone("check", args) ? nil : try sim(args)
         let visible = args["visible"] as? [String] ?? [], absent = args["absent"] as? [String] ?? []
         let exact = args["exact"] as? Bool == true
+        let properties = try PropertyAssertion.parse(args["properties"])
         checkSeen = nil
         // The agent's own judgement of a criterion that texts cannot show: said as its word, never as seen on screen.
         if AgentTools.word(args), let passed = args["passed"] as? Bool {
@@ -1281,7 +1286,9 @@ final class AgentTools {
             let note = (args["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return "\(passed ? "PASS" : "FAIL") | \(seenOn.map { activity($0) } ?? "no simulator") | the agent's word" + (note.isEmpty ? "" : ": " + String(note.prefix(300)))
         }
-        guard let s = seenOn, !(visible.isEmpty && absent.isEmpty) else { throw Failure(message: "check needs visible or absent texts (or, for a criterion texts cannot show, criterion with passed)") }
+        guard let s = seenOn, !(visible.isEmpty && absent.isEmpty && properties.isEmpty) else {
+            throw Failure(message: "check needs visible or absent texts or properties (or, for a criterion neither can show, criterion with passed)")
+        }
         func labels() -> [String] { nodes(s).map(\.label).filter { !$0.isEmpty } }
         func on(_ t: String, _ labels: [String]) -> Bool { labels.contains { AgentTools.matches($0, t, exact: exact) } }
         // Read before settling as well as after: a screen with an animation on it takes all of the 2.5 s to settle, and
@@ -1297,15 +1304,19 @@ final class AgentTools {
         let missing = visible.filter { !on($0, settled) && !on($0, early) }
         let present = absent.filter { on($0, settled) }
         let went = "gone when the screen settled: " + passing.map(ScreenNode.quote).joined(separator: ", ")
-        if missing.isEmpty, present.isEmpty {
-            guard !passing.isEmpty else { return "PASS | \(activity(s))" }
-            checkSeen = at
-            return "PASS | \(activity(s)) | " + went
+        // What was read of each property is in the answer either way, so the person sees what was seen (#195).
+        let props = properties.isEmpty ? (read: [String](), failed: [String]()) : try checkProperties(properties, on: s)
+        if missing.isEmpty, present.isEmpty, props.failed.isEmpty {
+            let seen = (passing.isEmpty ? [] : [went]) + (props.read.isEmpty ? [] : ["read: " + props.read.joined(separator: "; ")])
+            if !passing.isEmpty { checkSeen = at }
+            return (["PASS", activity(s)] + seen).joined(separator: " | ")
         }
         var parts: [String] = []
         if !missing.isEmpty { parts.append("not on screen: " + missing.map(ScreenNode.quote).joined(separator: ", ")) }
         if !present.isEmpty { parts.append("on screen but should not be: " + present.map(ScreenNode.quote).joined(separator: ", ")) }
+        if !props.failed.isEmpty { parts.append(props.failed.joined(separator: "; ")) }
         if !passing.isEmpty { parts.append(went) }
+        if !props.read.isEmpty { parts.append("read: " + props.read.joined(separator: "; ")) }
         return "FAIL | \(activity(s)) | " + parts.joined(separator: "; ")
     }
 

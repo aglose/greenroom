@@ -149,8 +149,10 @@ extension AgentTools {
 
     /// The `ui node` of a `screen` node: its id is read from `nodes tree ids`, which gives each accessibility node the id
     /// of the same node in `ui tree`. Nothing with an engine without `ui`.
-    func uiId(for n: ScreenNode, in s: Simulator) -> String? {
-        let raw = s.sendSync("nodes tree ids")
+    func uiId(for n: ScreenNode, in s: Simulator) -> String? { Self.uiId(for: n, inTreeIds: s.sendSync("nodes tree ids")) }
+
+    /// The same from an answer of `nodes tree ids` already had (a check reads several nodes from one).
+    static func uiId(for n: ScreenNode, inTreeIds raw: String) -> String? {
         guard !raw.hasPrefix("error"), !raw.hasPrefix("unknown") else { return nil }
         let b = "\(n.left),\(n.top),\(n.right),\(n.bottom)"
         for record in raw.split(separator: "\u{1E}") {

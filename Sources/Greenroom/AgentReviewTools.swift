@@ -186,6 +186,10 @@ extension AgentTools {
         var changed: String?
         if named != nil, let target = connection.asked && word ? connection.session : owner ?? connection.session { changed = refreshSpec(of: target, whole: false) }
         let said: String? = word ? String(((args["note"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)) : nil
+        // Read from the node's properties, not only its text: the person is told which (Review's "via properties"),
+        // and both when texts were checked beside them (either may have decided it).
+        let texts = !((args["visible"] as? [String]) ?? []).isEmpty || !((args["absent"] as? [String]) ?? []).isEmpty
+        let proof: String? = word || ((args["properties"] as? [Any]) ?? []).isEmpty ? nil : texts ? "texts and properties" : "properties"
         let seen = checkSeen ?? Date()   // read here: it is this thread's
         // Capture a still frame off the main thread when a real screen check names a criterion, so the Session panel
         // shows instant visual proof even if screen recording is off or mid-segment (docs/SDLC-PLAN.md, S3).
@@ -226,7 +230,7 @@ extension AgentTools {
                 if let spec = WorkStore.shared.work(path).spec {
                     let r = spec.indices(named)
                     found = r.found
-                    for i in r.found { lines.append("criterion \(i + 1) \(passed ? "passed" : "FAILED"): \(spec.criteria[i].text)") }
+                    for i in r.found { lines.append("criterion \(i + 1) \(passed ? "passed" : "FAILED")\(proof.map { " (verified via \($0))" } ?? ""): \(spec.criteria[i].text)") }
                     if let beside, !r.found.isEmpty {
                         lines.append("the person is told it was on \(beside), beside the session (link_apk, then launch with no apk, makes an APK the session's build)")
                     }
@@ -258,7 +262,7 @@ extension AgentTools {
                 WorkStore.shared.noteCheck(path, passed: passed, summary: line, build: beside == nil ? current : nil, criteria: found,
                                            why: (why?.isEmpty ?? true) ? nil : why, moment: strange == nil ? sim.flatMap { self.recording.moment(of: $0, at: seen) } : nil,
                                            picture: strange == nil ? capturedPicture : nil,
-                                           said: said, by: connection.agent, other: other, subagent: connection.isSubagent, beside: beside)
+                                           proof: proof, said: said, by: connection.agent, other: other, subagent: connection.isSubagent, beside: beside)
             }
             if let changed { lines.append(changed) }
             if !isRepro, !found.isEmpty, let spec = WorkStore.shared.work(path).spec {
