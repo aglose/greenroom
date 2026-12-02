@@ -178,6 +178,16 @@ enum Scripts {
               case $got in
                 "value64 "*) printf '%s' "${got#value64 }" | base64 --decode; echo; exit 0 ;;
                 "wait "*) why=${got#wait } ;;
+                "ask "*)
+                  # The owner is asked to allow it: their answer is waited for, 3 minutes or SECONDS if longer (and
+                  # never past the run's own time), then SECONDS more for the value.
+                  why=${got#ask }
+                  if [ -z "${asked:-}" ]; then
+                    echo "gr: $why: waiting for their answer" >&2
+                    asked=$(( $(date +%s) + (secs > 180 ? secs : 180) ))
+                  fi
+                  [ "$(date +%s)" -lt "$asked" ] || { echo "gr: the owner did not answer in time" >&2; exit 1; }
+                  end=$(( $(date +%s) + secs )) ;;
                 *) echo "gr: ${got#error: }" >&2; exit 1 ;;
               esac
               [ "$(date +%s)" -lt "$end" ] || { echo "gr: $why within $secs s" >&2; exit 1; }
@@ -310,6 +320,17 @@ enum Scripts {
         try setGrant(name, g)
     }
 
+    /// The person allowed a running script one more of the reads its proposal named (ScriptReadRequests). Only while
+    /// it is still allowed as the text `digest` they approved: one changed or switched off since is not widened.
+    static func allowRead(_ name: String, digest: String, read: TrafficRead) throws {
+        guard var g = try grant(name), g.proposed, g.allowed, g.digest == digest else {
+            throw ScriptReadRequests.Problem(message: "\(name) has changed or been switched off since it asked: review it in Settings > Scripts")
+        }
+        guard g.declaredReads.contains(read) else { throw ScriptReadRequests.Problem(message: "\(name)'s proposal did not name \(read.label)") }
+        g.reads = g.declaredReads.filter { g.reads.contains($0) || $0 == read }
+        try setGrant(name, g)
+    }
+
     /// The environment a proposed script starts from: where programs are and who the person is, not whatever else
     /// their shell exports.
     static func plain(_ env: [String: String]) -> [String: String] {
@@ -344,6 +365,8 @@ final class ScriptRun {
     private var lines: [String] = []
     private var env: [String: String]
     private let cwd: URL
+    /// The session's worktree, when it runs on a session's simulator: where a question it asks the person is shown.
+    private let worktree: String?
     private weak var sim: Simulator?
 
     /// What the run came to: the exit code (nil: did not start, or stopped), and every line, masked.
@@ -371,6 +394,7 @@ final class ScriptRun {
         if let worktree { e["GREENROOM_WORKTREE"] = worktree.path }
         env = e
         cwd = worktree ?? Scripts.folder
+        self.worktree = worktree?.path
     }
 
     /// Runs it to the end, or for at most `timeout`. Blocks: never on the main thread.
@@ -394,12 +418,17 @@ final class ScriptRun {
         let secrets = Variables.secrets(of: vars)
         for v in vars { full[v.name] = v.value }
         var channel: ScriptChannel?
-        defer { channel?.end() }
+        // What it asked the person and still waits for is asked no more once it ends.
+        let runID = UUID()
+        defer { channel?.end(); ScriptReadRequests.shared.end(run: runID) }
         // What it reads of the app's traffic is masked in its output, like a secret it was given.
         var traffic: ScriptTraffic?
         if let scope {
             let target = sim
-            let reads = ScriptTraffic(reads: scope.reads, since: Date(), requests: { target?.activity.current ?? [] },
+            let name = script.name, digest = scope.digest, place = worktree
+            let reads = ScriptTraffic(reads: scope.reads, declared: scope.declaredReads,
+                                      ask: { ScriptReadRequests.shared.ask(script: name, digest: digest, read: $0, worktree: place, run: runID) },
+                                      since: Date(), requests: { target?.activity.current ?? [] },
                                       detail: { id in target.flatMap { t in t.activity.engineID(of: id).map { t.sendSync("network detail \($0)") } } ?? ControlChannel.gone })
             traffic = reads
             env["GREENROOM_TRAFFIC"] = "1"

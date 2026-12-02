@@ -563,7 +563,21 @@ final class AgentTools {
         if all.isEmpty { out.append("no scripts: the owner adds them in Greenroom (Device > Run Script > New Script…), or you propose one (propose_script)") }
         for s in all {
             switch Scripts.approval(s) {
-            case .yes: out.append("\(s.name): you may run it")
+            case .yes:
+                // What its proposal named of the traffic and the owner left unticked: asked of them when it reads it
+                // (issue #192), unless they said no to it since Greenroom started.
+                var line = "\(s.name): you may run it"
+                if let g = (try? Scripts.grant(s.name)) ?? nil, g.proposed {
+                    let no = ScriptReadRequests.shared.declined(script: s.name, digest: g.digest)
+                    let unticked = g.declaredReads.filter { !g.reads.contains($0) }
+                    let ask = unticked.filter { !no.contains($0) }, refused = unticked.filter(no.contains)
+                    if !ask.isEmpty {
+                        line += "; it may not read \(ask.map(\.label).joined(separator: ", ")) yet: when it does, the owner is asked to allow it "
+                            + "and gr traffic waits for their answer while run_script runs (a longer timeout_s gives them time)"
+                    }
+                    if !refused.isEmpty { line += "; the owner did not allow it to read \(refused.map(\.label).joined(separator: ", "))" }
+                }
+                out.append(line)
             case .no: out.append("\(s.name): not allowed for agents (the owner can allow it in Greenroom > Settings > Scripts)")
             case .changed: out.append("\(s.name): changed since the owner allowed it, so not allowed until they allow it again")
             }

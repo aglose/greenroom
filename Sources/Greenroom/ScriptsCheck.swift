@@ -374,6 +374,63 @@ enum ScriptsCheck {
                    ScriptChannel.answer("traffic \(codeURL) device_code", from: view) == "value64 " + Data("dc-fresh".utf8).base64EncodedString()
                    && ScriptChannel.answer("traffic \(codeURL) other", from: view).hasPrefix("error: this script may not read other")
                    && ScriptChannel.answer("traffic \(codeURL)", from: view).hasPrefix("error: traffic takes") && ScriptChannel.answer("traffic a b", from: nil).hasPrefix("error: "))
+            // A read the proposal named and the person left unticked is asked of them, and waited for (issue #192). The
+            // check answers as their click would: nothing else answers it, and a read never named is never asked.
+            let asks = ScriptReadRequests.shared, interval = read(codeURL, "interval"), place = "/check/worktree"
+            asks.reset()
+            let since7 = [event(7, codeURL, at: 7)]
+            func asker(_ script: String, _ digest: String, run: UUID) -> ScriptTraffic {
+                ScriptTraffic(reads: [one], declared: [one, interval], ask: { asks.ask(script: script, digest: digest, read: $0, worktree: place, run: run) },
+                              since: began, requests: { since7 }, detail: { _ in detail(#"{"device_code":"dc-later","interval":5}"#) })
+            }
+            func grant(_ name: String) -> Scripts.Grant? { (try? Scripts.grant(name)) ?? nil }
+            try? Scripts.setGrant("asks.sh", .init(digest: "d1", allowed: true, proposed: true, declaredReads: [one, interval], reads: [one]))
+            let run1 = UUID(), asking = asker("asks.sh", "d1", run: run1)
+            expect("a read the proposal named and the person left unticked is asked of them, not refused",
+                   asking.answer(address: codeURL, field: "interval") == .asking("the owner is asked in Greenroom to allow this script to read interval from \(codeURL)")
+                   && asks.pending(worktree: place).map(\.read) == [interval] && asks.pending(worktree: "/elsewhere").isEmpty, "\(asks.pending())")
+            _ = asking.answer(address: codeURL, field: "interval")
+            expect("... once, however often the script asks", asks.pending().count == 1)
+            expect("... and gr is told to wait for their answer", ScriptChannel.answer("traffic \(codeURL) interval", from: asking).hasPrefix("ask the owner is asked"))
+            expect("a read the proposal never named is refused, and not asked", {
+                if case .refused(let why) = asking.answer(address: codeURL, field: "user_code") { return why.contains("did not name it") && asks.pending().count == 1 }
+                return false }())
+            expect("nothing more is read before the person answers", grant("asks.sh")?.reads == [one] && asking.values.isEmpty)
+            if let r = asks.pending().first { ScriptReadRequests.answer(r.id, allow: true) }
+            expect("allowed, the run reads it on its next ask", asking.answer(address: codeURL, field: "interval") == .value("5") && asks.pending().isEmpty)
+            expect("... and the script keeps it for later runs, and no more", grant("asks.sh")?.reads == [one, interval] && grant("asks.sh")?.declaredReads == [one, interval])
+
+            try? Scripts.setGrant("no.sh", .init(digest: "d2", allowed: true, proposed: true, declaredReads: [one, interval], reads: [one]))
+            let declining = asker("no.sh", "d2", run: UUID())
+            _ = declining.answer(address: codeURL, field: "interval")
+            if let r = asks.pending().first { ScriptReadRequests.answer(r.id, allow: false) }
+            expect("declined, the run is refused it", {
+                if case .refused(let why) = declining.answer(address: codeURL, field: "interval") { return why.contains("did not allow it") }
+                return false }() && grant("no.sh")?.reads == [one])
+            expect("... and so is the next run, without asking again", { if case .refused = asker("no.sh", "d2", run: UUID()).answer(address: codeURL, field: "interval") { return true }; return false }() && asks.pending().isEmpty)
+
+            try? Scripts.setGrant("changed.sh", .init(digest: "d3", allowed: true, proposed: true, declaredReads: [one, interval], reads: [one]))
+            _ = asker("changed.sh", "d3", run: UUID()).answer(address: codeURL, field: "interval")
+            try? Scripts.setGrant("changed.sh", .init(digest: "d3-new", allowed: true, proposed: true, declaredReads: [one, interval], reads: [one]))
+            let id3 = asks.pending().first?.id ?? ""
+            expect("a script changed since it asked is not widened by an answer", (try? asks.allow(id3)) == nil && grant("changed.sh")?.reads == [one] && asks.pending().isEmpty)
+            expect("... and that is no lasting no", asks.declined(script: "changed.sh", digest: "d3").isEmpty && asks.declined(script: "no.sh", digest: "d2") == [interval])
+
+            try? Scripts.setGrant("ends.sh", .init(digest: "d4", allowed: true, proposed: true, declaredReads: [one, interval], reads: [one]))
+            let run4 = UUID()
+            _ = asker("ends.sh", "d4", run: run4).answer(address: codeURL, field: "interval")
+            let run5 = UUID()
+            _ = asker("ends.sh", "d4", run: run5).answer(address: codeURL, field: "interval")
+            let joined = asks.ask(script: "ends.sh", digest: "d4", read: interval, worktree: "/check/other", run: run5)
+            expect("another session's run of it joins the question, and is shown it too", joined == .asking && asks.pending().count == 1 && asks.pending(worktree: "/check/other").count == 1 && asks.pending(worktree: place).count == 1)
+            let id4 = asks.pending().first?.id ?? ""
+            expect("a run that ends is asked about no more", { asks.end(run: run4); asks.end(run: run5); return asks.pending().isEmpty }())
+            expect("... and an Allow that comes after says nothing was added", { do { try asks.allow(id4); return false } catch { return "\(error.localizedDescription)".contains("nothing was added") } }() && grant("ends.sh")?.reads == [one])
+            expect("... and the person's attention goes where it asked", AttentionState.judge({ var f = AttentionFacts(); f.read = "asks.sh asks to read interval"; return f }()) == AttentionState(group: .needs, line: "asks.sh asks to read interval", tone: .warn))
+            asks.end(run: run1)
+            for n in ["asks.sh", "no.sh", "changed.sh", "ends.sh"] { try? Scripts.setGrant(n, nil) }
+            asks.reset()
+
             // What was stored before a proposed script could read anything still reads, and reads nothing.
             let oldGrant = try? JSONDecoder().decode(Scripts.Grant.self, from: Data(#"{"digest":"d","allowed":true,"proposed":true,"declared":["A"],"variables":["A"]}"#.utf8))
             let oldProposal = try? JSONDecoder().decode(ScriptProposal.self, from: Data(##"{"id":"i","name":"x.sh","body":"#!/bin/bash\n","variables":[],"why":"w","date":0,"declined":false}"##.utf8))
@@ -405,7 +462,7 @@ enum ScriptsCheck {
                 gr open "apksim://network?url=\(codeURL)"
                 gr wait Get 20 && gr tap-text Get
                 code=$(gr traffic \(codeURL) device_code 30) && echo "read=$code length=${#code}"
-                gr traffic \(codeURL) interval 3 || echo no-interval
+                iv=$(gr traffic \(codeURL) interval 3) && echo "interval=$iv" || echo no-interval
                 gr traffic \(codeURL) user_code 3 || echo no-user-code
                 gr network detail 1 || echo no-detail
                 curl --version >/dev/null 2>&1; echo "the-end"
@@ -432,10 +489,50 @@ enum ScriptsCheck {
                 model.approve()
                 expect("approving keeps what was ticked of it", model.problem == nil && (try? Scripts.grant("device-code.sh"))??.reads == [one] && (try? Scripts.grant("device-code.sh"))??.declaredReads.count == 2, model.problem ?? "")
             } else { expect("the proposal with reads waits", false) }
+            r = await call("scripts", [:])
+            try? r.text.write(to: dir.appendingPathComponent("scripts-tool.txt"), atomically: true, encoding: .utf8)
+            expect("scripts tells the agent what the owner left unticked", r.text.contains("device-code.sh: you may run it; it may not read interval from \(codeURL) yet"), r.text)
+            // The person's click on the question, a moment after it is asked: the run waits for it (issue #192).
+            let answering = Task { @MainActor () -> TrafficRead? in
+                for _ in 0..<400 {
+                    if let q = ScriptReadRequests.shared.pending().first(where: { $0.script == "device-code.sh" }) {
+                        // Where the person is asked, drawn for the pull request: a made-up session's panel, and Settings > Scripts.
+                        @MainActor func picture<V: View>(_ view: V, _ size: NSSize, _ name: String) async {
+                            let shown = NSHostingView(rootView: view)
+                            let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
+                            shown.sizingOptions = []
+                            win.contentView = shown
+                            shown.layoutSubtreeIfNeeded()
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                            if let rep = shown.bitmapImageRepForCachingDisplay(in: shown.bounds) {
+                                shown.cacheDisplay(in: shown.bounds, to: rep)
+                                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name))
+                            }
+                        }
+                        let panel = SessionPanelModel()
+                        var st = SessionPanelState(worktree: "/check/worktree", title: "feat/device-sign-in", repository: "example", mark: "", group: .needs,
+                                                   line: "device-code.sh asks to read interval", verdict: .none, headline: "Needs you", summary: "", answerNote: "", canAnswer: false)
+                        st.reads = [q]
+                        panel.state = st
+                        await picture(SessionPanelView(model: panel), NSSize(width: 340, height: 520), "read-asked-panel.png")
+                        await picture(ScriptsSection().padding(18).frame(width: 720, height: 560, alignment: .topLeading).background(SettingsTheme.stage).environment(\.colorScheme, .dark),
+                                      NSSize(width: 720, height: 560), "read-asked-settings.png")
+                        try? await Task.sleep(nanoseconds: 3_000_000_000)   // with the pictures, longer than the 3 s gr traffic was given
+                        ScriptReadRequests.answer(q.id, allow: true)
+                        return q.read
+                    }
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                return nil
+            }
             r = await call("run_script", ["name": "device-code.sh", "timeout_s": 90])
+            let allowed = await answering.value
+            try? r.text.write(to: dir.appendingPathComponent("run-asks.txt"), atomically: true, encoding: .utf8)
             expect("a rule answers the test app's request", !mocked.hasPrefix("error"), mocked)
             expect("the script reads the field the person ticked, masked in its output", r.text.contains("read=•••• length=\(codeValue.count)") && !r.text.contains(codeValue), r.text)
-            expect("... not one they left unticked, nor one it never named", r.text.contains("no-interval") && r.text.contains("no-user-code") && r.text.contains("may not read interval") && !r.text.contains("WDJB"), r.text)
+            expect("one they left unticked is asked of them, and read once they allow it", allowed == read(codeURL, "interval") && r.text.contains("interval=5")
+                   && r.text.contains("is asked in Greenroom to allow this script to read interval") && (try? Scripts.grant("device-code.sh"))??.reads.count == 2, r.text)
+            expect("... not one it never named", r.text.contains("no-user-code") && r.text.contains("may not read user_code") && r.text.contains("did not name it") && !r.text.contains("WDJB"), r.text)
             expect("... and no request whole", r.text.contains("no-detail") && r.text.contains("the-end"), r.text)
             let deviceCode = Scripts.Script(url: Scripts.folder.appendingPathComponent("device-code.sh"), fromWorktree: false)
             try? Scripts.approveRead("device-code.sh", body: body2, variables: [], reads: [read(codeURL, "user_code")])

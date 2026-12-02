@@ -79,10 +79,16 @@ final class ScriptTraffic {
         case value(String)
         /// Not there yet: `gr traffic` asks again until its time is up.
         case waiting(String)
+        /// The person is asked to allow it: `gr traffic` asks again for as long as the run lasts.
+        case asking(String)
         case refused(String)
     }
 
-    private let reads: [TrafficRead]
+    /// What the person ticked, and what of the rest of `declared` they have allowed since the run began.
+    private var reads: [TrafficRead]
+    /// What its proposal named: of these alone, one not ticked is asked for (`ask`) rather than refused.
+    private let declared: [TrafficRead]
+    private let ask: ((TrafficRead) -> ScriptReadRequests.Answer)?
     private let since: Date
     private let requests: () -> [NetEvent]
     private let detail: (Int) -> String
@@ -92,8 +98,12 @@ final class ScriptTraffic {
     private var given: [String] = []
 
     /// `requests`: the simulator's exchanges, oldest first. `detail`: the engine's answer to `network detail ID`.
-    init(reads: [TrafficRead], since: Date, requests: @escaping () -> [NetEvent], detail: @escaping (Int) -> String) {
+    /// `ask`: the person's answer about a read of `declared` they did not tick, asked of them the first time.
+    init(reads: [TrafficRead], declared: [TrafficRead] = [], ask: ((TrafficRead) -> ScriptReadRequests.Answer)? = nil,
+         since: Date, requests: @escaping () -> [NetEvent], detail: @escaping (Int) -> String) {
         self.reads = reads
+        self.declared = declared
+        self.ask = ask
         self.since = since
         self.requests = requests
         self.detail = detail
@@ -104,8 +114,16 @@ final class ScriptTraffic {
 
     func answer(address: String, field: String) -> Answer {
         let read = TrafficRead(address: address, field: field)
-        guard reads.contains(read) else {
-            return .refused("this script may not read \(field) from \(address): it reads only what its proposal named in reads and the owner ticked")
+        if !lock.withLock({ reads.contains(read) }) {
+            // Named but not ticked: the person is asked (issue #192). Never named: refused, as the proposal was read without it.
+            guard declared.contains(read) else {
+                return .refused("this script may not read \(field) from \(address): its proposal did not name it in reads, so the owner was never asked. Propose the script again with it")
+            }
+            switch ask?(read) ?? .declined {
+            case .allowed: lock.withLock { if !reads.contains(read) { reads.append(read) } }
+            case .asking: return .asking("the owner is asked in Greenroom to allow this script to read \(field) from \(address)")
+            case .declined: return .refused("this script may not read \(field) from \(address): the owner left it unticked and did not allow it")
+            }
         }
         let skip = lock.withLock { without[read] ?? [] }
         let all = requests().filter { $0.start >= since && $0.status != 0 && read.matches($0.url) }

@@ -799,6 +799,13 @@ and `scripts` says what still waits. The same proposal is not asked again once d
   no other field and nothing from before it ran. The value is masked in the script's output like a secret (three
   characters or more). This is what a device-code sign-in needs: the code is on screen, the id the server waits for
   is only in the answer.
+- A read that `reads` named and the person left unticked is not refused when the script makes it: the person is
+  asked, in the session's panel (its session is filed under **Needs you**), in Settings > Scripts and in a toast,
+  and `gr traffic` waits for their answer, printing once that it does: up to 3 minutes (or its SECONDS, if longer),
+  and never past the run's own time (`run_script`'s `timeout_s`). Allowed, the read is added to what the script, as
+  approved, reads from then on; declined, it is refused for that script until Greenroom quits. A read the proposal
+  did not name is refused without asking, and only the person's click answers: no agent can. `scripts` names, for
+  each script, the reads still unticked and those declined.
 - It is not sandboxed: it runs on the Mac as the person, with the network and their files, so it may itself approve
   a device code over the network (`curl`), and may send on what it was given. The window says so, and marks each line
   where the script names a network program or an address (`curl`, `nc`, `/dev/tcp`, `https://…`, `urllib`…). The
