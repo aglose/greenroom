@@ -318,9 +318,16 @@ struct UINodeDetail {
         list("parameters").map { p in "\(p["name"] as? String ?? "?")=\(Self.short(UITree.text(p["value"])))" }
     }
 
-    /// The calls around the node, outermost first, with their counts.
+    /// The calls around the node, outermost first, with their counts: named ones only (a `key` or a lambda's group says
+    /// nothing to a reader), from the first the app wrote (Compose's own setup above it is the same for every node).
     var callLines: [String] {
-        list("calls").map { c in
+        let named = list("calls").filter { !($0["name"] as? String ?? "").isEmpty }
+        let isApps: ([String: Any]) -> Bool = { c in
+            let pkg = c["pkg"] as? String ?? ""
+            return !pkg.isEmpty && !(pkg.hasPrefix("androidx.") || pkg.hasPrefix("kotlin.") || pkg.hasPrefix("kotlinx.") || pkg.hasPrefix("com.google.accompanist."))
+        }
+        let from = named.firstIndex(where: isApps) ?? 0
+        return named[from...].map { c in
             var s = (c["name"] as? String ?? "group") + ((c["file"] as? String).map { " \($0):\(c["line"] as? Int ?? 0)" } ?? "")
             if let n = c["compositions"] as? Int { s += " (\(n) compositions, \(c["skips"] as? Int ?? 0) skips)" }
             return s
