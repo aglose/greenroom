@@ -81,7 +81,7 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         table.backgroundColor = .clear
         table.style = .plain
         table.rowHeight = 28
-        table.intercellSpacing = NSSize(width: 8, height: 2)
+        table.intercellSpacing = NSSize(width: 8, height: 0)
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.selectionHighlightStyle = .regular
         table.dataSource = self
@@ -339,7 +339,11 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
 
     func numberOfRows(in tableView: NSTableView) -> Int { shown.count }
 
-    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { RoundRow() }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let r = RoundRow()
+        r.striped = row % 2 == 1
+        return r
+    }
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         let e = shown[row]
@@ -365,15 +369,27 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
             let color: NSColor = e.method == "GET" ? Design.accent : e.method == "CONNECT" || e.method == "DNS" ? Design.mute : NSColor(srgbRed: 0.5, green: 0.72, blue: 1, alpha: 1)
             return centred(label(e.method, color))
         case "url":
-            let text = NSMutableAttributedString(string: e.shortURL, attributes: [.font: mono, .foregroundColor: Design.ink])
+            // One line, cut in the middle. An attributed string draws with its own paragraph style, not the field's
+            // line break mode, so without one a long address wrapped onto a second line that spilled over the rows
+            // above and below it. The host is dimmed so the path, which is what tells requests apart, reads first.
+            let one = NSMutableParagraphStyle()
+            one.lineBreakMode = .byTruncatingMiddle
+            let url = e.shortURL
+            let cut = url.firstIndex(of: "/") ?? url.endIndex
+            let text = NSMutableAttributedString(string: String(url[..<cut]), attributes: [.font: mono, .foregroundColor: Design.mute])
+            text.append(NSAttributedString(string: String(url[cut...]), attributes: [.font: mono, .foregroundColor: Design.ink]))
             func tag(_ s: String, _ color: NSColor) {
                 text.append(NSAttributedString(string: "  " + s, attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: color]))
             }
             if e.id == atPlayhead { tag("at playhead", NSColor(srgbRed: 1, green: 0.70, blue: 0.68, alpha: 1)) }
             if e.mocked { tag("rule", Design.difference) }
+            text.addAttribute(.paragraphStyle, value: one, range: NSRange(location: 0, length: text.length))
             let l = label("")
             l.attributedStringValue = text
             l.lineBreakMode = .byTruncatingMiddle
+            l.maximumNumberOfLines = 1
+            l.cell?.wraps = false
+            l.toolTip = e.url
             return centred(l)
         case "status":
             let s = e.status == 0 ? "failed" : String(e.status)
@@ -667,6 +683,13 @@ private final class WaterfallBar: NSView {
 
 /// A selected row as a soft rounded tint rather than the system's bar.
 private final class RoundRow: NSTableRowView {
+    /// Every other row is faintly lighter, so the eye stays on one request across the columns.
+    var striped = false
+    override func drawBackground(in dirtyRect: NSRect) {
+        guard striped else { return }
+        NSColor(white: 1, alpha: 0.04).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 0), xRadius: 6, yRadius: 6).fill()
+    }
     override func drawSelection(in dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 2, dy: 1)
         Design.accent.withAlphaComponent(0.16).setFill()
