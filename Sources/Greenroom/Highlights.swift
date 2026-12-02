@@ -27,6 +27,15 @@ struct Highlight: Equatable {
             default: return rawValue.replacingOccurrences(of: "_", with: " ")
             }
         }
+
+        /// The gesture made, as the agent is told a step was done: `tapped`, `swiped up`.
+        var done: String {
+            switch self {
+            case .tap: return "tapped"
+            case .longPress: return "touched and held"
+            default: return "swiped " + rawValue.dropFirst("swipe_".count)
+            }
+        }
     }
 
     enum Target: Equatable {
@@ -98,7 +107,12 @@ final class Highlights {
     /// When it goes by itself, by `clock`; nil for one that stays until it is cleared or closed.
     private(set) var until: CFTimeInterval?
     /// How the last one ended and how far the person was then, for the agent's question.
-    private(set) var last: (end: End, step: Int, of: Int, path: Bool)?
+    private(set) var last: (end: End, step: Int, of: Int, path: Bool, walked: String)?
+    /// How each step of the path shown went on, so far, as the agent is told (#190): by its gesture on its node, so
+    /// the app had it there; by the note's button, so the app had nothing from the step; or left behind.
+    private(set) var stepEnds: [On] = []
+    /// For each step of the path shown, the taps the person made beside its node instead of on it.
+    private(set) var misses: [Int] = []
     /// Told how it ended (the agent of the session hears of a path walked or closed).
     var onEnd: ((End, _ step: Int, _ of: Int) -> Void)?
     /// How a path went on to its next step: the note's button, the step's gesture, or the person got there another way.
@@ -145,6 +159,11 @@ final class Highlights {
     /// or the person touches it.
     private var still = 0
     private var down: CGPoint?
+    /// A tap of the person's on the step shown, from the finger coming down until it is judged: where it came down
+    /// and went up, the box the mark was drawn round then, and once the engine has said, where the node was.
+    private struct Tap { let seq: Int, step: Int, at: CGPoint, drawn: CGRect?; var seen: CGRect??; var up: CGPoint? }
+    private var tap: Tap?
+    private var taps = 0
     private var swiped = false
 
     init() {}
@@ -192,9 +211,12 @@ final class Highlights {
         until = seconds.map { clock() + $0 }
         last = nil
         lastOn = nil
+        stepEnds = []
+        misses = Array(repeating: 0, count: steps.count)
         still = 0
         swiped = false
         down = nil
+        tap = nil
         quietUntil = 0
         seenFrames = framesShown()
         resolve(nodes)
@@ -248,7 +270,7 @@ final class Highlights {
 
     private func end(_ how: End) {
         let step = index + 1, of = steps.count
-        last = (how, how == .finished ? of : step, of, isPath)
+        last = (how, how == .finished ? of : step, of, isPath, walked)
         steps = []
         index = 0
         ready = false
@@ -263,12 +285,14 @@ final class Highlights {
 
     private func advance(quiet: CFTimeInterval, _ on: On) {
         guard isShowing else { return }
+        stepEnds.append(on)
         if isLast { end(.finished); return }
         index += 1
         generation += 1
         ready = false
         swiped = false
         down = nil
+        tap = nil
         still = 0
         quietUntil = clock() + quiet
         lastOn = on
@@ -314,12 +338,14 @@ final class Highlights {
                 // their own, or the agent's taps), or more than one at once, is only seen to be behind.
                 on = on == nil && mark0IsSwipe && swiped ? .gesture : .there
                 hops -= 1
+                stepEnds.append(on ?? .there)
                 if isLast { end(.finished); return }
                 index += 1
                 generation += 1
                 ready = false
                 swiped = false
                 down = nil
+                tap = nil
             }
             if let on {
                 lastOn = on
@@ -363,26 +389,76 @@ final class Highlights {
     func person(_ input: SimulatorInput, device: CGSize) {
         guard isShowing else { return }
         still = 0
+        // A tap still waiting for the engine's answer when the next touch comes is judged where its mark was drawn.
+        if case .touch("down", _) = input, var waiting = tap, waiting.up != nil {
+            if waiting.seen == nil { waiting.seen = .some(waiting.drawn) }
+            tap = waiting
+            judge(short: min(device.width, device.height))
+        }
         guard isPath, ready, let mark = steps[index].first, device.width > 0 else { return }
         func px(_ f: CGPoint) -> CGPoint { CGPoint(x: f.x * device.width, y: f.y * device.height) }
+        let short = min(device.width, device.height)
         switch input {
-        case .touch("down", let f): down = px(f)
+        case .touch("down", let f):
+            down = px(f)
+            tap = nil
+            guard mark.gesture != nil, mark.gesture?.direction == nil else { break }
+            taps += 1
+            let seq = taps, step = index, drawn = mark.touch ?? mark.frame
+            tap = Tap(seq: seq, step: step, at: px(f), drawn: drawn)
+            guard case .node = mark.target else { tap?.seen = .some(drawn); break }
+            // The node is asked for where the app has it as the finger comes down, before the app acts on the tap: a
+            // mark drawn where the node was a moment ago (#190) must not make a tap beside the node count, nor one
+            // on the node a miss.
+            askNodes { [weak self] nodes in
+                guard let self, self.isShowing, self.index == step, self.tap?.seq == seq else { return }
+                var box: CGRect?
+                // An error, or a screen on its way, answers no nodes: the mark as drawn stands, and so it does when
+                // the answer has no node for it.
+                if !nodes.isEmpty {
+                    self.resolve(nodes)
+                    guard self.isShowing, self.index == step, self.tap?.seq == seq else { return }
+                    box = self.steps[step].first.flatMap { $0.touch ?? $0.frame }
+                }
+                self.tap?.seen = .some(box ?? drawn)
+                if self.tap?.up != nil { self.judge(short: short) }
+            }
         case .touch("up", let f):
             guard let from = down else { return }
-            down = nil
             let to = px(f), dx = to.x - from.x, dy = to.y - from.y
+            down = nil
             if let way = mark.gesture?.direction {
                 // A drag the gesture's way for a twelfth of the screen is the swipe; whether it is enough is seen on
                 // the screen it leaves (stepIsDone).
-                if dx * way.dx + dy * way.dy >= min(device.width, device.height) / 12 { swiped = true; seenFrames = -1 }
-            } else if mark.gesture != nil, let box = mark.touch ?? mark.frame,
-                      box.insetBy(dx: -12, dy: -12).contains(from), hypot(dx, dy) < min(device.width, device.height) / 12 {
-                advance(quiet: 0.45, .gesture)
+                if dx * way.dx + dy * way.dy >= short / 12 { swiped = true; seenFrames = -1 }
+            } else if tap != nil, hypot(dx, dy) < short / 12 {
+                tap?.up = to
+                if tap?.seen != nil { judge(short: short) }
+            } else {
+                tap = nil
             }
         case .wheel:
             // The scroll wheel is a swipe along its axis; which way it turns the content is the app's to say.
             if mark.gesture?.direction != nil { swiped = true; seenFrames = -1 }
         default: break
+        }
+    }
+
+    /// A tap or a touch and hold of the person on the step shown, once it is known where its node was when the finger
+    /// came down. Where it came down decides, as it does in the app, which hands the whole touch to what is there: on
+    /// the node, the step is done (the app had the gesture there); just beside it, the person is told it missed and
+    /// the step stays. One further away is something else they did.
+    private func judge(short: CGFloat) {
+        guard let t = tap, t.up != nil, let seen = t.seen else { return }
+        tap = nil
+        guard isShowing, t.step == index, let box = seen else { return }
+        if box.contains(t.at) {
+            advance(quiet: 0.45, .gesture)
+        } else if box.insetBy(dx: -short / 12, dy: -short / 12).contains(t.at) {
+            misses[index] += 1
+            // Drawn anew: the note says it missed, and the outline arrives again where the node is.
+            generation += 1
+            post()
         }
     }
 
@@ -422,6 +498,28 @@ final class Highlights {
 
     // MARK: What the agent is told
 
+    /// How each step of the path shown came to its end so far, and the taps beside the node of the one shown:
+    /// `1 tapped "Save"; 2 passed with the note's button, nothing sent to the app`. Empty before the first step ends.
+    var walked: String {
+        var said: [String] = []
+        for (i, how) in stepEnds.enumerated() where i < steps.count {
+            let mark = steps[i].first
+            let on = mark.map { $0.isNode || $0.frame != nil ? " " + $0.name : "" } ?? ""
+            var line: String
+            switch how {
+            case .gesture: line = "\(i + 1) \(mark?.gesture?.done ?? "done")\(on)"
+            case .button: line = mark?.gesture == nil ? "\(i + 1) seen, the note's button pressed" : "\(i + 1) passed with the note's button, nothing sent to the app"
+            case .there: line = "\(i + 1) left behind as the screen moved on"
+            }
+            if i < misses.count, misses[i] > 0 { line += " (after \(misses[i]) tap\(misses[i] == 1 ? "" : "s") beside it)" }
+            said.append(line)
+        }
+        if isShowing, index >= stepEnds.count, index < misses.count, misses[index] > 0 {
+            said.append("\(index + 1) not yet: \(misses[index]) tap\(misses[index] == 1 ? "" : "s") beside its node")
+        }
+        return said.joined(separator: "; ")
+    }
+
     /// A line for the agent's question of how far the person is.
     var status: String {
         if isShowing {
@@ -431,7 +529,7 @@ final class Highlights {
                 let what = mark.map { $0.note.isEmpty ? $0.name : ScreenNode.quote($0.note) } ?? ""
                 let there = (mark?.isNode ?? false) && ready && mark?.frame == nil ? ", not on screen now" : ""
                 let how = index == 0 ? "" : lastOn == .button ? " (the last by its button)" : lastOn == .there ? " (the last left behind as the screen moved on)" : ""
-                return "step \(index + 1) of \(steps.count) is showing (\(what)\(there)); the person did \(index)\(how)" + left
+                return "step \(index + 1) of \(steps.count) is showing (\(what)\(there)); the person did \(index)\(how)" + (walked.isEmpty ? "" : ": " + walked) + left
             }
             let names = steps[index].map(\.name).joined(separator: ", ")
             let gone = steps[index].filter { $0.isNode && $0.frame == nil }.count
@@ -440,8 +538,8 @@ final class Highlights {
         }
         guard let last else { return "nothing is highlighted" }
         switch last.end {
-        case .finished: return "the person walked all \(last.of) steps: nothing is highlighted now"
-        case .dismissed: return last.path ? "the person closed it at step \(last.step) of \(last.of): nothing is highlighted now"
+        case .finished: return "the person walked all \(last.of) steps (\(last.walked)): nothing is highlighted now"
+        case .dismissed: return last.path ? "the person closed it at step \(last.step) of \(last.of)" + (last.walked.isEmpty ? "" : " (\(last.walked))") + ": nothing is highlighted now"
                                           : "the person closed it: nothing is highlighted now"
         case .expired: return "its time was over: nothing is highlighted now"
         case .cleared, .replaced: return "nothing is highlighted"

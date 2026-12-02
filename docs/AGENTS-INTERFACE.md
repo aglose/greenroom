@@ -330,18 +330,22 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
   only where it was.
 - **`steps` is a path for the person**, up to 12 steps, one shown at a time with its number (`2/3`). A step is done
   when the person makes its gesture: a tap on its node, or a swipe its way that brings the next step's node into
-  view. A step with no gesture ("look at this") has a Next button, the last one Done, and every other a Skip.
-  `button` names a step's button itself (at most 24 characters): it goes on to the next step as Next does (on the
+  view. A tap counts where the app has the node as the finger comes down, not where the outline was drawn; a tap
+  just beside it is no step done, and the note tells the person it missed. A step with no gesture ("look at
+  this") has a Next button, the last one Done, and every other a Skip. `button` names a step's button itself (at most 24 characters): it goes on to the next step as Next does (on the
   last, it ends the path), and a step with a gesture keeps it beside the gesture instead of Skip. A step is also
   done when its own node is gone and the next step's is on screen: the person got there another way. Steps after
   the first name their node by `text`, since their screens are not there yet; a step whose node is not on screen
   shows its note alone.
 - It shows for `seconds` (1 to 600, default 8). With `hold`, and for `steps` unless `seconds` is given, it stays
   until `clear`, another `highlight`, the person's × on the note, or the simulator's end.
-- Without arguments it answers what shows: `s1 step 2 of 3 is showing ("Scroll to the end"); the person did 1`,
-  `s1 the person walked all 3 steps: nothing is highlighted now`, `s1 nothing is highlighted`. The agent of a
-  session is also told once, on its next answer, when the person walked its steps to the end or closed them, and
-  each time they go on from a step: `The person pressed "Next" on step 1 of 3 you highlighted on s1: step 2 shows
+- Without arguments it answers what shows, and for a path how each step went on: by its gesture on its node (the
+  app had it), by the note's button (nothing was sent to the app), or left behind as the screen moved on, with the
+  taps beside the node: `s1 step 2 of 3 is showing ("Scroll to the end"); the person did 1: 1 tapped "Settings"
+  (after 1 tap beside it)`, `s1 the person walked all 3 steps (1 tapped "Settings"; 2 swiped up; 3 seen, the note's
+  button pressed): nothing is highlighted now`, `s1 nothing is highlighted`. The agent of a session is also told
+  once, on its next answer, when the person walked its steps to the end or closed them (with how each step went
+  on), and each time they go on from a step: `The person pressed "Next" on step 1 of 3 you highlighted on s1: step 2 shows
   now.` (or `did step 1`, by its gesture, or `The screen moved on past step 1`, when the step was left behind
   without either). Only the latest of these is kept until the agent's next answer, and a `highlight` call that
   reads how far the person is takes them back, as its answer says it.

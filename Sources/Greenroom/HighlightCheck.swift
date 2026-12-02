@@ -63,6 +63,15 @@ enum HighlightCheck {
         return nodes
     }
 
+    /// A dialog over the middle of the screen, `dy` pixels lower: a title, a primary button and a "CANCEL" text
+    /// button under it, a label folded into the box that takes its tap. The screen behind is not among its nodes.
+    static func dialog(dy: Int = 0) -> [ScreenNode] {
+        var label = node("CANCEL", 470, 1270 + dy, 140, 60)
+        label.hitBox = (240, 1240 + dy, 840, 1360 + dy)
+        label.click = true
+        return [node("Discard draft?", 240, 900 + dy, 600, 80), node("Discard", 240, 1100 + dy, 600, 120, click: true), label]
+    }
+
     /// A model that reads a screen the check changes, by a clock the check moves.
     final class World {
         let model = Highlights()
@@ -216,6 +225,64 @@ enum HighlightCheck {
         w.model.person(.wheel(CGPoint(x: 0.5, y: 0.5), 3), device: device)
         w.pass(0.125)
         expect(w.ends == [.finished], "a last step that is a swipe is done by the swipe (the scroll wheel is one)")
+        expect(w.model.status.contains("(1 passed with the note's button, nothing sent to the app; 2 swiped left)"), "the agent is told how each step ended: \(w.model.status)")
+        w = World()
+        w.model.show([[named("Lisbon", gesture: .tap)], [named("Privacy", loose: true)]], path: true, seconds: nil, nodes: w.nodes)
+        w.screen(settings())
+        w.pass(0.125)
+        w.model.next()
+        expect(w.model.status.contains("1 left behind as the screen moved on; 2 seen, the note's button pressed"), "... a step left behind as the screen moved on, and one only looked at: \(w.model.status)")
+
+        // A dialog (#190): a window smaller than the screen and away from its corner, its nodes where the screen has
+        // them. A tap on the step's node is the step; one just beside it is not, and the person is told it missed.
+        w = World()
+        w.screen(dialog())
+        w.model.show([[named("Cancel", loose: true, note: "Close the dialog", gesture: .tap)], [named("Lisbon", loose: true)]], path: true, seconds: nil, nodes: w.nodes)
+        expect(w.model.marks.first?.touch == CGRect(x: 240, y: 1240, width: 600, height: 120), "a step's node in a dialog is found where the screen has it: \(String(describing: w.model.marks.first?.touch))")
+        var g = w.model.generation
+        w.tap(540, 1225)
+        expect(w.model.index == 0 && w.model.misses == [1, 0] && w.model.generation != g, "a tap just above the node is no step done, and it is drawn anew to say so")
+        expect(w.model.status.contains("the person did 0: 1 not yet: 1 tap beside its node"), "... and the agent can hear of it: \(w.model.status)")
+        w.tap(540, 1000)
+        expect(w.model.misses == [1, 0], "a tap well away from it is something else the person did")
+        // The dialog moved after the last look and before a new frame was counted: the outline is where the node was.
+        // A tap there is judged against where the app has the node when the finger comes down.
+        w.nodes = dialog(dy: 140)
+        let stale = w.model.marks.first?.touch
+        g = w.model.generation
+        w.tap(540, 1300)
+        expect(w.model.index == 0 && w.model.misses == [2, 0] && w.model.marks.first?.touch?.minY == 1380 && stale?.minY == 1240,
+               "a tap on an outline the node has left is a miss, and the outline goes to the node: \(String(describing: w.model.marks.first?.touch))")
+        w.tap(540, 1440)
+        expect(w.model.index == 1 && w.model.stepEnds == [.gesture], "a tap on the node where it is now does the step")
+        w.screen(trips())
+        w.pass(0.6)
+        w.model.next()
+        expect(w.ends == [.finished] && w.model.status.contains("1 tapped \"CANCEL\" (after 2 taps beside it); 2 seen, the note's button pressed"), "the agent is told the tap reached the node, after two beside it: \(w.model.status)")
+        // A touch that comes up before the engine has said where the node is: judged when it does.
+        w = World()
+        var answers: [([ScreenNode]) -> Void] = []
+        w.model.show([[named("Oslo", gesture: .tap)], [named("Lima")]], path: true, seconds: nil, nodes: w.nodes)
+        w.model.askNodes = { answers.append($0) }
+        w.tap(540, 680)
+        expect(w.model.index == 0 && answers.count == 1, "a tap waits for where the node is as the finger came down")
+        answers.removeFirst()(w.nodes)
+        expect(w.model.index == 1, "... and is the step once it is known")
+        w = World()
+        answers = []
+        w.model.show([[named("Oslo", gesture: .tap)], [named("Lima")]], path: true, seconds: nil, nodes: w.nodes)
+        w.model.askNodes = { answers.append($0) }
+        w.tap(540, 680)
+        w.tap(540, 1500)
+        expect(w.model.index == 1, "a tap not yet answered for when the next comes is judged where its outline was drawn")
+        answers.forEach { $0(w.nodes) }
+        expect(w.model.index == 1 && w.model.misses == [0, 0], "... and the late answers change nothing")
+        w = World()
+        w.model.show([[named("Oslo", gesture: .tap)], [named("Lima")]], path: true, seconds: nil, nodes: w.nodes)
+        w.model.askNodes = { $0([]) }
+        w.tap(540, 680)
+        expect(w.model.index == 1, "an answer with no nodes (an error) leaves the tap to the outline as drawn")
+
         w = World()
         w.model.show([[Highlight(target: .none, gesture: .swipeUp)], [named("Kyoto")]], path: true, seconds: nil, nodes: w.nodes)
         expect(w.model.index == 1, "a swipe towards what is already on screen is not asked for")

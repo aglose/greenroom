@@ -33,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windowShotIfAsked()
         compareCheckIfAsked()
         inspectCheckIfAsked()
+        highlightDialogCheckIfAsked()
         recordCheckIfAsked()
         stageCheckIfAsked()
         networkCheckIfAsked()
@@ -550,6 +551,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    /// `Greenroom --highlight-dialog-check DIR APK`: see HighlightDialogCheck.
+    private func highlightDialogCheckIfAsked() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--highlight-dialog-check"), i + 2 < args.count else { return }
+        HighlightDialogCheck.run(workbench: workbench, dir: URL(fileURLWithPath: args[i + 1]), apk: URL(fileURLWithPath: args[i + 2])) { [self] in captureWindow(to: $0, then: $1) }
     }
 
     /// `Greenroom --devhooks-check DIR APK`: see DevHooksCheck.

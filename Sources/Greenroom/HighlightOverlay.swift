@@ -42,6 +42,7 @@ final class HighlightOverlay {
     /// The marks' notes as they are in the view, for a check to look at.
     var noteFrames: [CGRect] { pieces.compactMap { $0.note?.frame } }
     var ringFrames: [CGRect?] { pieces.map(\.rect) }
+    var noteText: [String] { pieces.compactMap { $0.note?.text } }
 
     // MARK: Drawing
 
@@ -158,6 +159,11 @@ final class HighlightOverlay {
                 // A button the agent named goes on as Next does, beside the step's gesture if it has one (#191).
                 way = mark.gesture != nil && mark.button == nil ? .skip : (model.isLast ? .done : .next)
                 badge = "\(model.index + 1)/\(model.steps.count)"
+                // A tap beside the node reached something else in the app, or nothing: the person is told (#190).
+                if model.index < model.misses.count, model.misses[model.index] > 0, mark.gesture != nil {
+                    // First, where a long note cannot push it out of the four lines a note has.
+                    text = "That missed it: \(mark.gesture == .longPress ? "touch and hold" : "tap") the middle of the outline\n" + text
+                }
             } else if i == 0, model.until == nil, marks.allSatisfy({ $0.note.isEmpty }) {
                 // One that stays needs a way to be closed.
                 text = "Pointed out by the agent"
@@ -638,6 +644,8 @@ final class HighlightNote: NSView {
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) {}
     override func scrollWheel(with event: NSEvent) {}
+
+    var text: String { label.stringValue }
 
     @objc private func goPressed() { onGo?() }
     @objc private func closePressed() { onClose?() }

@@ -121,6 +121,7 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `visual` | apk | the window at each step of a short session. Looks | hand | 49 s |
 | `compare` | apk, `X,Y` optional | compare mode, the same and after a tap. Looks | hand | 25 s |
 | `inspect` | apk, `MENU` optional | the inspector: a click on the picture picks a node and shows its row and properties, hover, every node's bounds, the Views layer, a filter; with `MENU` (the View test app's `Menu`, `testapps/viewsapp`) a menu as a second window; without it and with an engine that has `ui` (apksim 0.77.0 and later), the Compose layer, then names and counts on the test app's `apksim://inspect?tick=1`, counting. Looks | hand | 45 s |
+| `highlight-dialog` | apk | `highlight` steps over the test app's Compose dialog on a 1920x1080 device (#190): each outline round its node where the engine has it, a click on it through the view reaches the app and does the step, one just above it is a miss the note tells, and the agent hears how each step ended. Looks | hand | 25 s |
 | `record` | apk | a recording saved from the log panel. Looks | hand | 20 s |
 | `motion` | apk, `GREENROOM_SLOW_MOTION=6` | the window in the middle of each transition. Looks | hand | 36 s |
 | `mock` | apk, network | a request failed, then mocked, from the network pane. Looks | hand | 30 s |

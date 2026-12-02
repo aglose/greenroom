@@ -26,7 +26,7 @@ extension AgentTools {
         "highlight", "Point something out on the simulator's screen to the person at the Mac, without touching the app: a glowing outline round "
             + "a node (ref or text) or an area (x, y, w, h), a note beside it, and a gesture shown on it. marks: up to \(highlightMarks) on this screen at once. "
             + "steps: a path of up to \(highlightSteps) for the person to repeat what you verified, one step shown at a time: a step is done when they make its "
-            + "gesture (or press its note's button), and names its node by text, as later screens are not there yet. You are told on your next answer "
+            + "gesture on its node (or press its note's button; you are told which), and names its node by text, as later screens are not there yet. You are told on your next answer "
             + "each time the person goes on a step; to drive the app between steps yourself (the person only presses Next), call highlight with wait: it "
             + "answers when the person goes on or ends the path, then bring the app to the next step's screen. A mark follows its node while the "
             + "screen scrolls. It shows for seconds (default 8); with hold, and always for steps, until you clear it or the person closes it. "
@@ -60,7 +60,9 @@ extension AgentTools {
         }
         if AgentTools.highlightReads(args) {
             if args["wait"] as? Bool == true { return "\(sid) " + waitForStep(s, args, connection) }
-            return "\(sid) " + DispatchQueue.main.sync { heard(s, connection) }
+            // The worktree first: finding the simulator's session waits on the main thread itself.
+            let worktree = highlightWorktree(s, connection)
+            return "\(sid) " + DispatchQueue.main.sync { heard(s, worktree) }
         }
         let single = ["ref", "text", "x", "y", "note", "gesture"].contains { args[$0] != nil && !(args[$0] is NSNull) }
         let many = args["marks"] as? [[String: Any]], path = args["steps"] as? [[String: Any]]
@@ -92,13 +94,16 @@ extension AgentTools {
         let onStage: Bool = DispatchQueue.main.sync {
             let h = s.highlights ?? Highlights(s)
             s.highlights = h
-            h.onEnd = { [weak self] end, step, of in
+            h.onEnd = { [weak self, weak h] end, step, of in
                 guard isPath, let self, let worktree else { return }
                 // The end says more than the last step's notice, which goes.
                 if end == .finished || end == .dismissed { self.dropNotices(worktree) { Self.isStepNotice($0, sid: sid) } }
+                // Which steps the app had the person's gesture for, and which were passed by hand (#190).
+                let walked = h?.last?.walked ?? ""
+                let how = walked.isEmpty ? "." : ": " + walked + "."
                 switch end {
-                case .finished: self.addNotice(worktree, "The person walked the \(of) step\(of == 1 ? "" : "s") you highlighted on \(sid) to the end.")
-                case .dismissed: self.addNotice(worktree, "The person closed the steps you highlighted on \(sid) at step \(step) of \(of).")
+                case .finished: self.addNotice(worktree, "The person walked the \(of) step\(of == 1 ? "" : "s") you highlighted on \(sid) to the end" + how)
+                case .dismissed: self.addNotice(worktree, "The person closed the steps you highlighted on \(sid) at step \(step) of \(of)" + how)
                 default: break
                 }
             }
@@ -163,12 +168,13 @@ extension AgentTools {
         connection.session?.worktree.path ?? sessionOf(s)?.worktree.path
     }
 
-    /// What shows, marked as heard (main thread): the notices of the same steps are not told again.
-    private func heard(_ s: Simulator, _ connection: Connection) -> String {
+    /// What shows, marked as heard (main thread): the notices of the same steps are not told again. `worktree` is
+    /// found before, off the main thread: `sessionOf` waits on it, and from it, that wait never ended.
+    private func heard(_ s: Simulator, _ worktree: String?) -> String {
         guard let h = s.highlights else { return "nothing is highlighted" }
         h.heard = h.moves
         let sid = id(s)
-        if let worktree = highlightWorktree(s, connection) {
+        if let worktree {
             dropNotices(worktree) { Self.isStepNotice($0, sid: sid) || ($0.hasPrefix("The person ") && $0.contains(" you highlighted on \(sid) ")) }
         }
         return h.status
@@ -188,7 +194,8 @@ extension AgentTools {
             late = true
             DispatchQueue.main.sync { h.forget(token) }
         }
-        let status = DispatchQueue.main.sync { heard(s, connection) }
+        let worktree = highlightWorktree(s, connection)
+        let status = DispatchQueue.main.sync { heard(s, worktree) }
         return late ? status + "; the person did not go on in \(Int(timeout)) s (call again with wait to go on waiting)" : status
     }
 
