@@ -719,6 +719,8 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     }
     func resetFeedFigures() { feed?.resetFigures() }
     var unchangedReadings: Int { feed?.unchangedReadings ?? 0 }
+    /// The most a reading took on the inspector's queue since the figures were reset, in ms.
+    var mostWork: Double { feed?.mostWork ?? 0 }
     var currentLayer: InspectorLayer { layer }
     func setFilterForCheck(_ f: InspectorFilter) {
         filter = f

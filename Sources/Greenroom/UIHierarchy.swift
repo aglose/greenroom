@@ -60,25 +60,38 @@ struct UINode: HierarchyNode {
     var shown: Bool { visibility == "visible" && placed && attached && bounds.width > 0 && bounds.height > 0 && (alpha ?? 1) > 0 }
     var tappable: Bool { clickable || longClickable || semantic("clickable") == "true" || semantic("longClickable") == "true" || semantic("editable") == "true" }
 
-    /// A modifier element's short name: `PaddingElement` is `padding`.
+    /// A modifier element's short name: `PaddingElement` is `padding`. Made for every layout node of every reading
+    /// (a thousand a time), so without splitting strings.
     static func modifierWord(_ m: String) -> String {
-        var w = m.split(separator: ".").last.map(String.init) ?? m
-        for suffix in ["ModifierElement", "Element", "Modifier"] where w.hasSuffix(suffix) && w.count > suffix.count { w.removeLast(suffix.count); break }
-        return w.prefix(1).lowercased() + w.dropFirst()
+        var w = m.lastIndex(of: ".").map { m[m.index(after: $0)...] } ?? Substring(m)
+        for suffix in ["ModifierElement", "Element", "Modifier"] where w.hasSuffix(suffix) && w.count > suffix.count { w = w.dropLast(suffix.count); break }
+        guard let first = w.first else { return "" }
+        return first.lowercased() + w.dropFirst()
     }
 
-    /// The modifiers a person wrote, as short words: Compose's own bookkeeping (focus, semantics plumbing, the root's
-    /// lambdas) left out.
+    /// Compose's own bookkeeping among the modifiers: focus, semantics plumbing, interop.
+    private static let noise: Set<String> = ["appendedSemantics", "focusGroupProperties", "focusTarget", "focusTargetProperties", "focusTargetInterop",
+                                             "focusOwnerImpl", "nestedScroll", "onGloballyPositioned", "bringIntoView", "childSemanticsNode", "consumedInsets",
+                                             "pointerInteropFilter", "minimumInteractive", "textStringSimple", "textAnnotatedString", "suspendPointerInput",
+                                             "drawBehind", "selectableTextAnnotatedString"]
+
+    /// The modifiers a person wrote, as short words: Compose's own bookkeeping (and the root's lambdas) left out.
     var keyModifiers: [String] {
-        let noise = ["appendedSemantics", "focusGroupProperties", "focusTarget", "focusTargetProperties", "focusTargetInterop", "focusOwnerImpl",
-                     "nestedScroll", "onGloballyPositioned", "bringIntoView", "childSemanticsNode", "consumedInsets", "pointerInteropFilter",
-                     "minimumInteractive", "textStringSimple", "textAnnotatedString", "suspendPointerInput", "drawBehind", "selectableTextAnnotatedString"]
         var out: [String] = []
         for m in modifiers where !m.contains("$") {
             let w = Self.modifierWord(m)
-            if !noise.contains(w), !out.contains(w) { out.append(w) }
+            if !Self.noise.contains(w), !out.contains(w) { out.append(w) }
         }
         return out
+    }
+
+    /// The first of them: what an unnamed layout node's row is called by.
+    var firstKeyModifier: String? {
+        for m in modifiers where !m.contains("$") {
+            let w = Self.modifierWord(m)
+            if !Self.noise.contains(w) { return w }
+        }
+        return nil
     }
 }
 

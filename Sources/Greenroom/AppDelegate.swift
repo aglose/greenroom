@@ -487,7 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let counted = t.nodes.compactMap { t.counts(of: $0) }
             let most = counted.map(\.compositions).max() ?? 0
             let modifiers = pane.pickedProperties?.sections.first { $0.title.hasPrefix("Modifiers") }?.rows.map(\.value).joined(separator: " ") ?? ""
-            print("[greenroom] inspector \(step): names \(t.names), recompositions \(t.recompositions), \(t.nodes.filter { !$0.name.isEmpty }.count) named nodes, the most compositions \(most), \(pane.hotRows) rows recomposing; modifiers: \(modifiers)")
+            print("[greenroom] inspector \(step): names \(t.names), recompositions \(t.recompositions), \(t.nodes.filter { !$0.name.isEmpty }.count) named nodes, the most compositions \(most), \(pane.hotRows) rows recomposing; modifiers: \(modifiers)" + (t.unavailable.isEmpty ? "" : "; unavailable: " + t.unavailable.joined(separator: " / ")) + (t.namesNote.isEmpty ? "" : "; names: " + t.namesNote))
         }
         if menu == nil {
             steps += [

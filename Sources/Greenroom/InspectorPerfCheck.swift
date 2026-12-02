@@ -44,9 +44,11 @@ enum InspectorPerfCheck {
         var commands = 0, readings = 0, longestApply = 0.0, interval = 0.0, cost = 0.0
         /// Compose layer questions the engine answered "unchanged".
         var unchanged = 0
+        /// The most a reading took on the inspector's queue, in ms.
+        var work = 0.0
         var line: String {
-            String(format: "app %.1f fps, p95 %.1f ms, p99 %.1f ms, %.0f%% on pace; Greenroom showed %.1f fps, CPU %.1f%% of a core, main thread's longest pass %.1f ms (%d over 8 ms; with the inspector's work %.1f ms), footprint %.0f MB; inspector %d commands, %d readings, longest apply %.1f ms, a reading cost %.1f ms, asked every %.2f s",
-                   appFps, p95, p99, onPace, shownFps, cpu, longestPass, passesOver8, inspectorPass, footprint, commands, readings, longestApply, cost, interval)
+            String(format: "app %.1f fps, p95 %.1f ms, p99 %.1f ms, %.0f%% on pace; Greenroom showed %.1f fps, CPU %.1f%% of a core, main thread's longest pass %.1f ms (%d over 8 ms; with the inspector's work %.1f ms), footprint %.0f MB; inspector %d commands, %d readings, longest apply %.1f ms, a reading cost %.1f ms, its work here at most %.1f ms, asked every %.2f s",
+                   appFps, p95, p99, onPace, shownFps, cpu, longestPass, passesOver8, inspectorPass, footprint, commands, readings, longestApply, cost, work, interval)
         }
     }
 
@@ -101,6 +103,7 @@ enum InspectorPerfCheck {
                         (s.commands, s.longestApply, s.interval, s.cost) = (f.commands, f.longestApply, f.interval, f.cost)
                         s.readings = f.readings - readings0
                         s.unchanged = wb.inspectorPane.unchangedReadings - unchanged0
+                        s.work = wb.inspectorPane.mostWork
                         print("[greenroom] inspector-perf: \(label): \(s.line)")
                         fflush(stdout)
                         then(s)

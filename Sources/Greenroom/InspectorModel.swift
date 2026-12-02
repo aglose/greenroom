@@ -189,7 +189,13 @@ struct InspectorSnapshot {
             case .compose:
                 // A node is named by its composable once names are on; before that by what it is laid out with.
                 it.className = n.name.isEmpty ? "LayoutNode" : n.name
-                it.simpleClass = n.name.isEmpty ? (n.keyModifiers.first.map { "Layout · " + $0 } ?? "Layout") : n.name
+                if t.hosts[n.host]?.source == "accessibility" {
+                    // A minified app: what Compose publishes to accessibility, named by its role.
+                    it.simpleClass = n.semantic("role").map { $0.split(separator: ".").last.map(String.init) ?? $0 } ?? "Node"
+                    it.states.append("a11y")
+                } else {
+                    it.simpleClass = n.name.isEmpty ? (n.firstKeyModifier.map { "Layout · " + $0 } ?? "Layout") : n.name
+                }
                 it.idName = n.semantic("testTag") ?? ""
                 it.label = n.semantic("password") == "true" ? "" : n.label
                 it.detail = n.src

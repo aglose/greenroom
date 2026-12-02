@@ -120,6 +120,17 @@ enum InspectorComposeCheck {
             }
         }
         let ms = Date().timeIntervalSince(t0) / 10 * 1000
+        // A real answer, when one is given (GREENROOM_UI_SAMPLE: a `ui tree` saved from an engine), timed by parts.
+        if let path = ProcessInfo.processInfo.environment["GREENROOM_UI_SAMPLE"], let raw = try? String(contentsOfFile: path, encoding: .utf8) {
+            func time(_ f: () -> Void) -> Double { let t = Date(); for _ in 0..<5 { autoreleasepool { f() } }; return Date().timeIntervalSince(t) / 5 * 1000 }
+            let json = time { _ = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) }
+            let parse = time { _ = UITree.parse(raw) }
+            let t = UITree.parse(raw)!
+            let rows = time { _ = InspectorSnapshot.make(ui: t, previous: nil) }
+            let s = InspectorSnapshot.make(ui: t, previous: nil)
+            let diff = time { _ = InspectorDelta(from: (s, InspectorDisplay(s, InspectorFilter())), to: (s, InspectorDisplay(s, InspectorFilter()))) }
+            print(String(format: "[greenroom] inspector: the sample (%d KB, %d nodes): JSON %.1f ms, parse in all %.1f ms, rows %.1f ms, difference %.1f ms", raw.utf8.count / 1024, t.count, json, parse, rows, diff))
+        }
         expect(prev?.items.count == 1002, "a made-up ui tree of 1,000 layout nodes is read", prev?.items.count)
         print(String(format: "[greenroom] inspector: a ui tree of 1,000 layout nodes (%d KB) is %.1f ms here, read, made into rows and compared", big.utf8.count / 1024, ms))
     }

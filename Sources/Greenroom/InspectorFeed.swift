@@ -61,6 +61,8 @@ final class InspectorFeed {
     private(set) var longestApply = 0.0
     private(set) var interval: CFTimeInterval = InspectorFeed.fastest
     private(set) var lastCost = 0.0
+    /// Milliseconds the last reading took on `queue`, and the most one took.
+    private(set) var lastWork = 0.0, mostWork = 0.0
 
     private var timer: Timer?
     private var generation = 0
@@ -155,7 +157,9 @@ final class InspectorFeed {
         let frames = sim.framesShown
         let changed = frames != seenFrames
         let compose = layer == .compose
-        let read = (changed && now - lastAsked >= interval) || now - lastAsked >= (compose ? Self.composeHeartbeat : Self.heartbeat)
+        // The heartbeat is for a still screen: while the picture changes, the interval alone paces the readings (a
+        // 1 s heartbeat once overrode the Compose layer's 2 s interval on a screen of 1,000 nodes).
+        let read = changed ? now - lastAsked >= interval : now - lastAsked >= (compose ? Self.composeHeartbeat : Self.heartbeat)
         let readJoin: Bool
         if compose {
             readJoin = picked.flatMap { snapshot[$0] } != nil && (joinDue || (read && changed && now - lastJoin >= Self.detailEvery))
@@ -252,6 +256,8 @@ final class InspectorFeed {
                 guard gen == self.generation else { self.pump(); return }
                 if raw != nil, !r.unchanged {
                     self.lastCost = cost
+                    self.lastWork = r.work
+                    self.mostWork = max(self.mostWork, r.work)
                     self.interval = layer == .compose
                         ? min(max(r.work / 1000 * Self.ownShare, Self.composeFastest), Self.slowest)
                         : min(max(cost / 1000 * Self.share, r.work / 1000 * Self.ownShare, Self.fastest), Self.slowest)
@@ -293,5 +299,5 @@ final class InspectorFeed {
         MainThreadWatch.shared?.markInspector()
     }
 
-    func resetFigures() { longestApply = 0; commands = 0 }
+    func resetFigures() { longestApply = 0; commands = 0; mostWork = 0 }
 }

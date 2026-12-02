@@ -133,6 +133,13 @@ times the time), not only a faster figure: the figure passes on a small Mac's sm
   (120.0 closed: each `nodes tree all` walk is a frame or so of the app's main thread, asked about once a second
   from its cost) and 120.0 on Views; Greenroom 4% to 6% of a core, its main thread at most 0.8 ms at a time.
   The flat list it replaced held the main thread up to 139 ms (a whole table reloaded every 1.5 s) and took 16%.
+- The Compose layer (`ui tree`, apksim 0.77.0 built from main, 2026-12-02, load average 6 to 9): the test app at
+  120.0 fps on every step, its Shader tab and its 1,048-node `inspect?spin=1&tick=1` screen, names and counts on too;
+  a still screen asked `ui tree since=` once a second, answered "unchanged" without the app (0 frames, 0 trees).
+  Greenroom 5 to 6 points of a core more than closed on the 1,048-node screen, read every 2 s: a reading there took
+  up to 94 ms of its queue in a debug build under load, 16 to 25 ms alone (`--inspector-check` with
+  `GREENROOM_UI_SAMPLE`). Half of it had been the control channel searching each 600 KB answer for its end from the
+  start at every read: fixed in `ControlChannel.readLoop`.
 - `SimulatorView.updateChips()` gave its chips their images in every layout, which asked for another: the view laid
   itself out without end, 30% to 90% of a core with a still screen. Measured by the check above.
 - The made-up files of the checks were too small to show what reading real ones costs. Their transcripts are one
