@@ -53,10 +53,11 @@ struct SessionPanelView: View {
                 ScrollViewReader { scroll in
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 10) {
-                            verdict(s)
+                            verdict(s).id("verdict")
+                            if let w = s.walkthrough { walkthrough(w) }
                             ForEach(s.scripts) { proposed($0) }
                             if model.merge.number != nil || !model.merge.blocked.isEmpty { pull } else if model.merge.none { noPull }
-                            spec(s)
+                            spec(s).id("spec")
                             tell(s).id("tell")
                             if !s.calls.isEmpty { activity(s) }
                         }
@@ -68,6 +69,10 @@ struct SessionPanelView: View {
                         guard asking else { return }
                         withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo("tell", anchor: .bottom) }
                         writing = true
+                    }
+                    .onChange(of: model.scrollRequest?.nonce) { _ in
+                        guard let target = model.scrollRequest?.id else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo(target, anchor: .top) }
                     }
                 }
             } else {
@@ -137,6 +142,23 @@ struct SessionPanelView: View {
                 Text(s.summary).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize(horizontal: false, vertical: true)
             }
             LoopPipsRow(steps: s.steps)
+            if let ch = s.changes {
+                HStack(spacing: 6) {
+                    Image(systemName: ch.crashes > 0 ? "exclamationmark.triangle.fill" : "plusminus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(ch.crashes > 0 ? SettingsTheme.record : (ch.hasDiff ? SettingsTheme.warning : SettingsTheme.mute))
+                    Text(ch.line)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ch.crashes > 0 ? SettingsTheme.record : SettingsTheme.ink.opacity(0.86))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Changes…") { model.onOpenChanges?() }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(SettingsTheme.accent)
+                        .help(ch.detail.isEmpty ? "Open Changes for this session (⌘D)" : ch.detail)
+                }
+            }
             if !s.answerNote.isEmpty {
                 Text(s.answerNote).font(.system(size: 11)).foregroundStyle(SettingsTheme.mute)
             }
@@ -150,6 +172,33 @@ struct SessionPanelView: View {
                         .help("Tell the agent what to change: your comments below go with it")
                 }
                 .padding(.top, 2)
+            }
+        }
+    }
+
+    private func walkthrough(_ w: SessionPanelState.Walkthrough) -> some View {
+        Card {
+            HStack(spacing: 6) {
+                heading("Walkthrough")
+                Spacer()
+                Text(w.status).font(.system(size: 10.5, weight: .medium)).foregroundStyle(w.active ? SettingsTheme.accent : SettingsTheme.mute)
+            }
+            if !w.note.isEmpty {
+                Text(w.note).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink.opacity(0.9)).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
+                if w.active {
+                    Button(w.step >= w.total ? "Done" : "Next Step") { model.onWalkthroughNext?() }
+                        .buttonStyle(PanelButton(kind: .primary))
+                        .help("Advance the agent's guided walkthrough on the simulator")
+                    Button("Dismiss") { model.onWalkthroughDismiss?() }
+                        .buttonStyle(PanelButton())
+                        .help("Close the guided walkthrough overlay")
+                } else if w.canReplay {
+                    Button("Replay Walkthrough") { model.onWalkthroughReplay?() }
+                        .buttonStyle(PanelButton())
+                        .help("Start the agent's guided walkthrough again from step 1")
+                }
             }
         }
     }
@@ -224,7 +273,15 @@ struct SessionPanelView: View {
 
     private func spec(_ s: SessionPanelState) -> some View {
         Card {
-            heading("Spec")
+            HStack(spacing: 6) {
+                heading("Spec")
+                Spacer()
+                Button(s.specTitle == nil ? "Attach PRD / Jira…" : "Replace…") { model.onAttachExternalSpec?() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(SettingsTheme.accent)
+                    .help("Attach a spec from a PRD, ERD, Jira ticket, pasted Markdown, or local file")
+            }
             if let title = s.specTitle {
                 Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink).fixedSize(horizontal: false, vertical: true)
                 if !s.specText.isEmpty {
@@ -235,12 +292,32 @@ struct SessionPanelView: View {
                         .buttonStyle(.plain).font(.system(size: 11, weight: .medium)).foregroundStyle(SettingsTheme.accent).lineLimit(1).truncationMode(.middle)
                 }
                 if !s.specSource.isEmpty {
-                    Text(s.specSource).font(.system(size: 10.5)).foregroundStyle(s.specSourceWarns ? SettingsTheme.warning : SettingsTheme.mute)
-                        .lineLimit(2).truncationMode(.middle)
+                    if s.specFile != nil {
+                        Button(s.specSource) { model.onOpenSpecFile?() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(s.specSourceWarns ? SettingsTheme.warning : SettingsTheme.accent.opacity(0.9))
+                            .lineLimit(2).truncationMode(.middle)
+                            .help("Open spec file in your editor")
+                    } else {
+                        Text(s.specSource).font(.system(size: 10.5)).foregroundStyle(s.specSourceWarns ? SettingsTheme.warning : SettingsTheme.mute)
+                            .lineLimit(2).truncationMode(.middle)
+                    }
+                }
+                if !s.reproduction.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("REPRODUCTION").font(.system(size: 9.5, weight: .semibold)).kerning(0.5).foregroundStyle(SettingsTheme.warning)
+                        ForEach(Array(s.reproduction.enumerated()), id: \.offset) { idx, step in
+                            Text("\(idx + 1). \(step)").font(.system(size: 11)).foregroundStyle(SettingsTheme.ink.opacity(0.85)).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(SettingsTheme.warning.opacity(0.08)))
                 }
                 ForEach(s.criteria) { c in criterion(c) }
                 if s.criteria.isEmpty {
-                    Text(s.specSource.hasPrefix("From ") ? "The file names no criteria: they are the list under a heading \u{201C}Acceptance criteria\u{201D}." : "The agent named no criteria.")
+                    Text(s.specSource.hasPrefix("From ") ? "The spec names no criteria: they are the list under a heading \u{201C}Acceptance criteria\u{201D}." : "The agent named no criteria.")
                         .font(.system(size: 11)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(Array(s.dropped.enumerated()), id: \.offset) { _, line in
@@ -251,8 +328,18 @@ struct SessionPanelView: View {
                     .accessibilityElement(children: .combine)
                 }
             } else {
-                Text("The agent has not said what this session is for. One that uses Greenroom's spec tool shows its task and criteria here, each ticked as it is checked: in its own words, or read from a spec file in the repository.")
+                Text("No spec attached yet. Attach a PRD, ERD, Jira ticket, or worktree spec file—or let the agent call Greenroom's spec tool.")
                     .font(.system(size: 11.5)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
+                if !s.discoveredSpecs.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        ForEach(s.discoveredSpecs, id: \.self) { rel in
+                            Button("Attach \(rel)") { model.onAttachSpecFile?(rel) }
+                                .buttonStyle(PanelButton())
+                                .help("Bind this worktree Markdown file as the session's spec")
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
         }
     }
@@ -269,18 +356,39 @@ struct SessionPanelView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
-            if c.recording != nil {
-                Button { model.onPlay?(c) } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "play.fill").font(.system(size: 8))
-                        Text(SessionPanelView.clock(c.second ?? 0)).font(.system(size: 10.5, weight: .medium).monospacedDigit())
+            HStack(spacing: 6) {
+                if let pic = c.picture, let img = NSImage(contentsOfFile: pic) {
+                    Button { model.onOpenPicture?(c) } label: {
+                        Image(nsImage: img)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 28, height: 42)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(SettingsTheme.stroke, lineWidth: 1))
                     }
+                    .buttonStyle(.plain)
+                    .help("View the screen captured when this criterion was checked")
+                }
+                if c.recording != nil {
+                    Button { model.onPlay?(c) } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "play.fill").font(.system(size: 8))
+                            Text(SessionPanelView.clock(c.second ?? 0)).font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(SettingsTheme.ink)
+                    .padding(.horizontal, 7).frame(height: 20)
+                    .background(Capsule().fill(Color.white.opacity(0.1)))
+                    .help("Play the recording from just before this check")
+                }
+                Button { model.onChallengeCriterion?(c) } label: {
+                    Image(systemName: "exclamationmark.bubble")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(SettingsTheme.mute.opacity(0.75))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(SettingsTheme.ink)
-                .padding(.horizontal, 7).frame(height: 20)
-                .background(Capsule().fill(Color.white.opacity(0.1)))
-                .help("Play the recording from just before this check")
+                .help("Challenge this criterion: pre-fills a comment to the agent for criterion #\(c.id + 1)")
             }
         }
         .accessibilityElement(children: .combine)
@@ -448,17 +556,22 @@ extension LoopStripView {
         HStack(spacing: 0) {
             ForEach(Array(model.steps.enumerated()), id: \.offset) { i, step in
                 if i > 0, lines { Rectangle().fill(Color.white.opacity(0.12)).frame(width: 14, height: 1) }
-                HStack(spacing: 5) {
-                    Circle().fill(step.tint).frame(width: 7, height: 7)
-                    Text(step.name).font(.system(size: 11.5, weight: step.state == .going ? .semibold : .medium))
-                        .foregroundStyle(step.state == .none ? SettingsTheme.mute.opacity(0.7) : SettingsTheme.ink)
-                        .lineLimit(1).fixedSize()
-                    if details == 2 || (details == 1 && step.state != .done), !step.detail.isEmpty {
-                        Text(step.detail).font(.system(size: 10.5)).foregroundStyle(step.state == .failed ? SettingsTheme.record : SettingsTheme.mute)
+                Button { model.onStep?(step.name) } label: {
+                    HStack(spacing: 5) {
+                        Circle().fill(step.tint).frame(width: 7, height: 7)
+                        Text(step.name).font(.system(size: 11.5, weight: step.state == .going ? .semibold : .medium))
+                            .foregroundStyle(step.state == .none ? SettingsTheme.mute.opacity(0.7) : SettingsTheme.ink)
                             .lineLimit(1).fixedSize()
+                        if details == 2 || (details == 1 && step.state != .done), !step.detail.isEmpty {
+                            Text(step.detail).font(.system(size: 10.5)).foregroundStyle(step.state == .failed ? SettingsTheme.record : SettingsTheme.mute)
+                                .lineLimit(1).fixedSize()
+                        }
                     }
+                    .padding(.horizontal, lines ? 6 : 4)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
                 }
-                .padding(.horizontal, lines ? 6 : 4)
+                .buttonStyle(.plain)
                 .help(step.detail.isEmpty ? step.name : "\(step.name): \(step.detail)")
             }
             Spacer(minLength: 8)
@@ -496,6 +609,41 @@ enum MomentPlayer {
         w.appearance = NSAppearance(named: .darkAqua)
         w.center()
         player.seek(to: CMTime(seconds: second, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in player.play() }
+        return w
+    }
+}
+
+/// A small window that shows the still frame captured when a criterion was checked.
+enum PictureViewer {
+    static func window(file: URL, title: String) -> NSWindow {
+        let img = NSImage(contentsOf: file)
+        let view = NSHostingView(rootView: VStack(spacing: 0) {
+            if let img {
+                Image(nsImage: img)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(12)
+            }
+            HStack {
+                Text(file.lastPathComponent).font(.system(size: 11, design: .monospaced)).foregroundStyle(SettingsTheme.mute)
+                Spacer()
+                Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+                    .buttonStyle(PanelButton())
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+        }
+        .frame(minWidth: 360, minHeight: 540)
+        .background(Color(nsColor: Design.stage))
+        .environment(\.colorScheme, .dark))
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 680),
+                         styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+        w.title = title
+        w.isReleasedWhenClosed = false
+        w.contentView = view
+        w.appearance = NSAppearance(named: .darkAqua)
+        w.center()
         return w
     }
 }

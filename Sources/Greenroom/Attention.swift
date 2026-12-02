@@ -481,12 +481,15 @@ extension SessionsController {
 enum CheckedDefault {
     static let inCheck = Engine.agentCheck || CommandLine.arguments.contains { $0.hasPrefix("--") && $0.hasSuffix("-check") }
     private static var memory: [String: Bool] = [:]
+    private static var strings: [String: String] = [:]
 
-    static func has(_ key: String) -> Bool { inCheck ? memory[key] != nil : UserDefaults.standard.object(forKey: key) != nil }
+    static func has(_ key: String) -> Bool { inCheck ? (memory[key] != nil || strings[key] != nil) : UserDefaults.standard.object(forKey: key) != nil }
     static func bool(_ key: String) -> Bool { inCheck ? memory[key] ?? false : UserDefaults.standard.bool(forKey: key) }
     static func set(_ on: Bool, _ key: String) { if inCheck { memory[key] = on } else { UserDefaults.standard.set(on, forKey: key) } }
+    static func string(_ key: String) -> String? { inCheck ? strings[key] : UserDefaults.standard.string(forKey: key) }
+    static func set(_ value: String, _ key: String) { if inCheck { strings[key] = value } else { UserDefaults.standard.set(value, forKey: key) } }
     /// For a check: as if never asked.
-    static func forget(_ key: String) { if inCheck { memory[key] = nil } }
+    static func forget(_ key: String) { if inCheck { memory[key] = nil; strings[key] = nil } }
 }
 
 /// Tells the person, when Greenroom is not in front, that a session became ready or came to need them: a

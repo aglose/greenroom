@@ -51,7 +51,7 @@ version of it and adds the workbench.
   that built the app) says so. **Post What Was Checked** in the session panel adds all of that to the pull
   request as a comment from your GitHub account, with your approval for the commit, for the people who do not
   have Greenroom open; Settings > Agents can do it whenever you approve or merge. No agent tool posts it.
-- **Summary** (Window > Summary, or ⌘K) says what each session took, so a way of working can be judged by
+- **Summary** (Window > Summary, ⇧⌘Y, or "Summary" in ⌘K) says what each session took, so a way of working can be judged by
   numbers: your time on it (the minutes it was the chosen session with Greenroom in front, while you were at the
   Mac; time in the agent's own window is not Greenroom's to see), the rounds of rework (the times you asked for
   changes, and how many of those came after every criterion had passed), what the checks missed (your own count,
@@ -224,7 +224,7 @@ version of it and adds the workbench.
   for scripts and for agents without MCP. `greenroom open` shows the window, an APK, a worktree's session or a
   `greenroom://` link.
 
-Still to come: the timeline and network inspector inside the window, replay and bisect from the app, differences in network calls and frame timings.
+Still to come: differences in network calls and frame timings.
 
 How a simulator gets on screen: the engine runs headless, sends its screen as H.264 over a loopback connection, and
 the app shows it with `AVSampleBufferDisplayLayer`; input goes back over the engine's control channel

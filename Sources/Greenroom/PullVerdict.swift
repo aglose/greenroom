@@ -65,7 +65,7 @@ enum PullVerdict {
 
     /// The comment. `build`: the key of the build of the commit, to say a tick is of an older one. `repository`:
     /// the repository's address on GitHub ("https://github.com/owner/name"), to link the spec's file at the commit.
-    static func markdown(_ work: Work, head: String, build: String?, repository: String?) -> String {
+    static func markdown(_ work: Work, head: String, build: String?, repository: String?, changes: Evidence.Entry? = nil) -> String {
         let short = String(head.prefix(7))
         let said = answer(work, head: head)
         var out = [marker]
@@ -83,6 +83,8 @@ enum PullVerdict {
                 let shown = "`\(file.replacingOccurrences(of: "`", with: "'"))`"
                 if spec.fileState == .committed, let repository { from += " · spec: [\(shown)](\(repository)/blob/\(head)/\(path))" }
                 else { from += " · spec: \(shown)" + (spec.fileState.map { $0 == .committed ? "" : " (\($0.words))" } ?? "") }
+            } else if let ext = spec.externalLabel {
+                from += " · spec: \(plain(ext))"
             } else {
                 from += " · spec declared by the agent"
             }
@@ -99,15 +101,25 @@ enum PullVerdict {
             } else {
                 out.append("| # | Criterion | Result |")
                 out.append("| --- | --- | --- |")
-                var others: [Int] = [], words: [Int] = [], beside: [Int] = []
+                var others: [Int] = [], subagents: [Int] = [], words: [Int] = [], beside: [Int] = []
                 for (i, c) in spec.criteria.enumerated() {
                     var result: String
                     switch c.state {
-                    case .none: result = "not checked"
+                    case .none:
+                        result = c.repro != nil ? "reproduced ✗ (awaiting fix)" : "not checked"
                     case .passed:
-                        result = "passed, " + (c.said == nil ? "seen on screen" : "the agent's word" + (c.said!.isEmpty ? "" : ": " + plain(c.said!, cell: true)))
+                        let how: String
+                        if let proof = c.proof {
+                            how = "verified via \(plain(proof, cell: true))"
+                        } else if let said = c.said {
+                            how = "the agent's word" + (said.isEmpty ? "" : ": " + plain(said, cell: true))
+                        } else {
+                            how = "seen on screen"
+                        }
+                        result = (c.repro != nil ? "passed (reproduced ✗ → fixed ✓), " : "passed, ") + how
                     case .failed:
-                        result = "**FAILED**" + (c.note.map { ": " + plain($0, cell: true) } ?? "")
+                        let via = c.proof.map { " via \(plain($0, cell: true))" } ?? ""
+                        result = "**FAILED**\(via)" + (c.note.map { ": " + plain($0, cell: true) } ?? "")
                     }
                     if c.state != .none {
                         if let on = c.on(build) {
@@ -115,7 +127,9 @@ enum PullVerdict {
                             if c.beside != nil { beside.append(i + 1) }
                         }
                         if c.said != nil { words.append(i + 1) }
-                        if work.checkedByAnother(c) { others.append(i + 1) }
+                        if work.checkedByAnother(c) {
+                            if c.subagent == true { subagents.append(i + 1) } else { others.append(i + 1) }
+                        }
                     }
                     out.append("| \(i + 1) | \(plain(c.text, cell: true)) | \(result) |")
                 }
@@ -127,6 +141,9 @@ enum PullVerdict {
                 out.append(line + ".")
                 if !others.isEmpty {
                     notes.append("\(others.count == spec.criteria.count ? "Every criterion was" : "Criteri\(others.count == 1 ? "on" : "a") \(list(others)) \(others.count == 1 ? "was" : "were")") checked by a second agent, not the one that built the app.")
+                }
+                if !subagents.isEmpty {
+                    notes.append("\(subagents.count == spec.criteria.count ? "Every criterion was" : "Criteri\(subagents.count == 1 ? "on" : "a") \(list(subagents)) \(subagents.count == 1 ? "was" : "were")") checked by a verifier subagent, not the agent that built the app.")
                 }
                 if !beside.isEmpty {
                     notes.append("Criteri\(beside.count == 1 ? "on" : "a") \(list(beside)) \(beside.count == 1 ? "was" : "were") checked on an APK that ran beside the session, which Greenroom does not take for a build of this commit.")
@@ -142,6 +159,17 @@ enum PullVerdict {
             let mine = work.checks(on: build)
             out.append("No spec was declared for this session." + (mine.isEmpty ? " No check ran on the build of this commit."
                 : " \(mine.filter(\.passed).count) of \(mine.count) check\(mine.count == 1 ? "" : "s") passed on the build of this commit."))
+        }
+        if let entry = changes, case .done(let screens, let crashes, _) = entry.status {
+            var parts: [String] = []
+            if let ch = entry.changed {
+                parts.append(ch == 0 ? "0 screens changed" : "\(ch) screen\(ch == 1 ? "" : "s") changed")
+            } else {
+                parts.append("\(screens) screen\(screens == 1 ? "" : "s") walked")
+            }
+            if let words = entry.changedWords, !words.isEmpty { parts.append("(\(plain(words)))") }
+            parts.append("\(crashes) crash\(crashes == 1 ? "" : "es")")
+            notes.append("Screen diff: " + parts.joined(separator: " · ") + ".")
         }
         switch said {
         case .approved?: notes.append("Approved in Greenroom\(work.review?.answered.map { " on " + when($0) } ?? ""), for this commit.")

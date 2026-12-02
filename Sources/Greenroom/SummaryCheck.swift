@@ -124,6 +124,16 @@ enum SummaryCheck {
             store.setMissed(id, -4)
             expect(entry("trip-rename")?.missed == 0, "... never under none")
             store.setMissed(id, 1)
+            store.toggleEscape(id, .edgeCase)
+            store.toggleEscape(id, .visualLayout)
+            expect(entry("trip-rename")?.escapes == [.edgeCase, .visualLayout] && store.escapeCounts().count == 2,
+                   "escape reason tags toggle and aggregate across sessions")
+            store.toggleEscape(id, .visualLayout)
+            expect(entry("trip-rename")?.escapes == [.edgeCase] && store.escapeCounts().first?.reason == .edgeCase,
+                   "toggling an escape reason again removes it")
+            let retro = store.retroMarkdown()
+            expect(retro.contains("# Greenroom SDLC Retro") && retro.contains("**Edge-case state**: 1") && !retro.contains("/x/"),
+                   "Copy Retro for Skills summarizes escape categories with no local paths")
 
             // MARK: The issues, asked of a stand-in gh
 

@@ -30,7 +30,9 @@ person sees that and can undo it.
    When the task came as a spec file in the repository (`specs/HS-12.md`, an issue written up as Markdown), give
    `file` instead of your own words: its heading is the title and the list under "Acceptance criteria" the
    criteria. They are then the task's, not yours: to change one, change the file and say why. A criterion you
-   take out after checking it is shown to the person as taken out.
+   take out after checking it is shown to the person as taken out. When the task came from a 3rd-party source (a
+   Jira ticket, PRD, ERD, Linear/GitHub issue), pass `source` (e.g. `jira`, `prd`, `erd`), `source_id` (`PROJ-123`),
+   and `link` so Greenroom shows its provenance beside the criteria.
 3. **`build`**: runs the recipe and waits. It answers `built <key> ...`, or the last error lines of the build log:
    fix those and call it again. Skip it only when `session` says the build is `current`.
 4. **`changes`**: the new build against the base, screen by screen. `+ Name (new) [s4]` and `- Name (gone) [s9]` are
@@ -51,7 +53,11 @@ person sees that and can undo it.
    at that moment of the recording. A text matches any part of a node's in any case; `exact` matches the whole text as
    written (for "this button is gone"). Check every criterion on the build you ended with. An APK CI built: **`link_apk`**
    it, then `launch` with no `apk`, so the checks are of the session's build (one launched beside it ticks as
-   "beside the session").
+   "beside the session"). For non-text criteria, pass `criterion` directly to `network` (with `expect_status`),
+   `accessibility` (with `max_issues`), `tests`, `snapshots`, `replay`, or `changes` so Greenroom records
+   machine-observed proof instead of your word alone. When **fixing a bug (Red → Green)**, reproduce the bug on the
+   base build first with `check` (or `replay`) passing `criterion` and `phase: "repro"` so Greenroom records
+   `Reproduced ✗`, then after fixing run `check` again to prove `Reproduced ✗ → Fixed ✓` and `changes` for regressions.
 8. **`screenshot`**: only for what text does not show (pictures, layout, colours), or as evidence at the end. A
    criterion only a picture can settle is ticked with `check`'s `criterion`, `passed` and a `note` of what you saw:
    the person is shown it as your word, not as something Greenroom saw.

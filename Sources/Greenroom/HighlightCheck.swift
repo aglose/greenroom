@@ -193,6 +193,12 @@ enum HighlightCheck {
         expect(w.model.isLast && w.model.stepsOn, "the last step waits for the person")
         w.model.next()
         expect(!w.model.isShowing && w.ends == [.finished] && w.model.status.hasPrefix("the person walked all 3 steps"), "its button ends the path: \(w.model.status)")
+        expect(w.model.canReplay && w.model.replayCount == 3, "a finished walkthrough can be replayed from step 1")
+        w.screen(trips(scrolled: 0))
+        w.model.replay(nodes: w.nodes)
+        expect(w.model.stepsOn && w.model.index == 0 && w.model.steps.count == 3, "replaying restarts the walkthrough at step 1")
+        w.model.dismiss()
+        expect(!w.model.isShowing && w.model.canReplay, "a dismissed walkthrough can still be replayed")
 
         // Getting there another way, skipping by hand, and a path whose end is a swipe.
         w = World()

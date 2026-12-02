@@ -163,6 +163,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     /// The right-hand slot holds one glass drawer at a time; opening one sends the one there away.
     enum RightPane { case device, inspector, network, tests, diagnostics, recordings, agent }
     private(set) var rightPane: RightPane?
+    private var returnToReview = false
+    private var reviewBackPill: GlassButton?
+    var isShowingReviewBackPill: Bool { !(reviewBackPill?.isHidden ?? true) }
     private var paneWidths: [RightPane: NSLayoutConstraint] = [:]
     var showingNetwork: Bool { rightPane == .network }
     var showingDevice: Bool { rightPane == .device }
@@ -2155,6 +2158,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         }
         add("screen.rec", Recorder.isRecording(selected) ? "Stop recording the screen" : "Record the screen to a video", "Record", "video.circle", "⌃⌘R", keywords: "mp4 movie capture") { [weak self] in self?.toggleScreenRecording(nil) }
         out += DevHooks.shared.paletteItems(for: selected)   // developer hooks (DevHooks.swift)
+        out += checkpointPaletteItems()                      // checkpoints (CheckpointsUI.swift)
         out += sessions.paletteItems()                       // worktree sessions (SessionsController.swift)
         // Layout and panes.
         add("layout.one", "Show one device", "View", "iphone") { [weak self] in self?.setSideBySide(false) }
@@ -2179,9 +2183,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         if let s = review.session {
             add("session.take", review.isTaken(s) ? "Hand the device back to its agent" : "Take over this session's device", "Sessions", "hand.raised",
                 keywords: "pause agent drive take over hand back") { [weak self] in self?.toggleTakeOver(nil) }
+            add("session.post.verdict", "Post what was checked to the pull request", "Sessions", "checkmark.bubble",
+                keywords: "verdict pr github comment spec criteria") { [weak self] in self?.review.postVerdict() }
         }
         add("pane.session", "Review this session", "Panes", "checkmark.seal", "⇧⌘'", keywords: "spec criteria approve request changes comment pin merge review") { [weak self] in self?.showSession(nil) }
-        add("window.summary", "Summary: what each session took", "Panes", "chart.bar", keywords: "analytics statistics metrics time attention rework rounds issues solved missed trial report") { SummaryWindow.shared.show() }
+        add("window.summary", "Summary: what each session took", "Panes", "chart.bar", "⇧⌘Y", keywords: "analytics statistics metrics time attention rework rounds issues solved missed trial report") { SummaryWindow.shared.show() }
         add("snapshots.run", "Run screenshot tests…", "Panes", "photo.stack", keywords: "golden snapshot visual regression compare") { [weak self] in self?.showSnapshots(run: true) }
         add("snapshots.show", "Show screenshot test results", "Panes", "photo.stack", keywords: "golden snapshot visual regression review") { [weak self] in self?.showSnapshots() }
         add("map.walk", "Map the app's screens…", "Map", "point.3.connected.trianglepath.dotted", keywords: "crawl explore walk graph screens") { [weak self] in self?.showMap(walk: true) }
@@ -2379,10 +2385,36 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         }
         if pane == nil, let closing, rightPane != closing { return }
         let old = rightPane
+        if old == .agent, let pane, pane != .agent, review.session != nil {
+            returnToReview = true
+        } else if pane == .agent || pane == nil {
+            returnToReview = false
+        }
         rightPane = pane
         if old != pane, let old { activate(old, false) }
         if let pane { activate(pane, true) }
         layoutRightSlot()
+        updateReviewBackPill()
+    }
+
+    private func updateReviewBackPill() {
+        let show = returnToReview && rightPane != nil && rightPane != .agent && review.session != nil
+        if show, reviewBackPill == nil, let host = paneHost {
+            let b = GlassButton(symbol: "arrow.uturn.backward", title: "Back to Review", label: "Return to the Session panel without losing your draft", style: .well, target: self, action: #selector(showSession(_:)))
+            b.translatesAutoresizingMaskIntoConstraints = false
+            host.addSubview(b)
+            NSLayoutConstraint.activate([
+                b.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 12),
+                b.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 16),
+                b.heightAnchor.constraint(equalToConstant: 28),
+            ])
+            reviewBackPill = b
+        }
+        if let pill = reviewBackPill {
+            let hasDraft = !review.model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || review.model.pin != nil
+            pill.title = hasDraft ? "Back to Review · draft" : "Back to Review"
+            pill.isHidden = !show
+        }
     }
 
     private func activate(_ pane: RightPane, _ on: Bool) {

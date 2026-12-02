@@ -118,6 +118,30 @@ enum ReviewCheck {
             let many = SpecFile.parse("# Many\n## Criteria\n" + (1...45).map { "- number \($0)" }.joined(separator: "\n"), name: "m.md")
             expect(many.criteria.count == 40 && many.named == 45, "a file that names more criteria than a spec holds gives the first forty, and says how many it named")
 
+            // S5 + S6: Reproduction section parsing, 3rd-party spec provenance, Red -> Green proof, S7 machine proof, S8 enriched PR verdict, S9 subagent verifier.
+            let bugSpec = SpecFile.parse("# Fix crash on empty cart\nJira: https://example.invalid/browse/BUG-42\n\n## Reproduction\n1. Open Cart with 0 items\n2. Tap Checkout\n\n## Acceptance Criteria\n- [ ] Checkout button is disabled when cart is empty", name: "BUG-42.md")
+            expect(bugSpec.reproduction == ["Open Cart with 0 items", "Tap Checkout"] && bugSpec.criteria == ["Checkout button is disabled when cart is empty"],
+                   "bug-fix specs parse ## Reproduction steps alongside Acceptance Criteria")
+            var extWork = Work()
+            extWork.authors = ["100@1"]
+            var c1 = C(text: "Checkout button disabled on empty cart")
+            c1.repro = C.Repro(at: Date(), build: "b0", why: "Checkout button was enabled")
+            c1.state = .passed; c1.build = "b1"; c1.by = "100@1#qa-verifier"; c1.other = true; c1.subagent = true
+            var c2 = C(text: "Zero failed API requests")
+            c2.state = .passed; c2.build = "b1"; c2.proof = "network"; c2.by = "100@1#qa-verifier"; c2.other = true; c2.subagent = true
+            extWork.spec = Work.Spec(title: "Fix crash on empty cart", text: "", criteria: [c1, c2], link: "https://example.invalid/browse/BUG-42", at: Date(), source: "jira", sourceId: "BUG-42", reproduction: bugSpec.reproduction)
+            let diffEntry = Evidence.Entry(key: "b1", date: Date(), status: .done(screens: 6, crashes: 0, unfinished: false), changed: 1, changedWords: "1 changed against main")
+            let enrichedMD = PullVerdict.markdown(extWork, head: "abc1234def", build: "b1", repository: nil, changes: diffEntry)
+            expect(enrichedMD.contains("spec: Jira BUG-42")
+                   && enrichedMD.contains("passed (reproduced ✗ → fixed ✓), seen on screen")
+                   && enrichedMD.contains("passed, verified via network")
+                   && enrichedMD.contains("checked by a verifier subagent")
+                   && enrichedMD.contains("Screen diff: 1 screen changed"),
+                   "enriched PR verdict surfaces 3rd-party Jira provenance, Red -> Green proof, machine proof channel, verifier subagent, and Screen diff")
+            let subConn = AgentTools.Connection(cwd: nil, parent: ProcessInfo.processInfo.processIdentifier, agentId: "qa-1")
+            expect(subConn.isSubagent && (subConn.agent?.hasSuffix("#qa-1") == true) && AgentTools.alive(subConn.agent ?? ""),
+                   "subagent verifier connection carries distinct #agentId while remaining alive under its parent PID")
+
             // What was checked, as the comment on the pull request says it.
             var w0 = Work()
             w0.authors = ["100"]
@@ -153,6 +177,47 @@ enum ReviewCheck {
                    "an agent is its process and when that started: a later process with the same id is not it (\(me))")
 
             // Taking one session's device over, and the lanes calls run in.
+            let changedEntry = Evidence.Entry(key: "k1", date: Date(), status: .done(screens: 8, crashes: 1, unfinished: false), changed: 2, changedWords: "1 added, 1 changed against main")
+            let ch = ReviewController.changesSummary(for: changedEntry)
+            expect(ch?.line == "2 screens changed · 1 crash" && ch?.hasDiff == true && ch?.crashes == 1 && ch?.detail == "1 added, 1 changed against main",
+                   "Changes summary surfaces changed screen count and crashes in the Session panel: \(ch?.line ?? "-")")
+            let cleanEntry = Evidence.Entry(key: "k2", date: Date(), status: .done(screens: 8, crashes: 0, unfinished: false), changed: 0, changedWords: "Same as main")
+            expect(ReviewController.changesSummary(for: cleanEntry)?.line == "No screens changed", "zero changed screens says so")
+            let hModel = Highlights()
+            hModel.show([[Highlight(target: .none, note: "Open Settings", gesture: .tap)], [Highlight(target: .none, note: "Check Version")]], path: true, seconds: nil, nodes: [])
+            let wtActive = ReviewController.walkthroughSummary(for: hModel)
+            expect(wtActive?.active == true && wtActive?.step == 1 && wtActive?.total == 2 && wtActive?.note == "Open Settings",
+                   "an active walkthrough shows its step and note in the Session panel")
+            hModel.dismiss()
+            let wtReplay = ReviewController.walkthroughSummary(for: hModel)
+            expect(wtReplay?.active == false && wtReplay?.canReplay == true && wtReplay?.total == 2,
+                   "a dismissed walkthrough stays replayable from the Session panel")
+
+            // Per-criterion evidence image encoding (JPEG, PNG, WebP) and persistence.
+            if let ctx = CGContext(data: nil, width: 1200, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                ctx.setFillColor(NSColor.systemTeal.cgColor)
+                ctx.fill(CGRect(x: 0, y: 0, width: 1200, height: 800))
+                if let sampleCG = ctx.makeImage() {
+                    let jpg = EvidenceImageFormat.encode(sampleCG, format: .jpeg, maxSize: 300)
+                    let png = EvidenceImageFormat.encode(sampleCG, format: .png, maxSize: 300)
+                    let webp = EvidenceImageFormat.encode(sampleCG, format: .webp, maxSize: 300)
+                    expect(jpg?.ext == "jpg" && jpg?.data.prefix(2) == Data([0xFF, 0xD8]), "criterion evidence encodes valid JPEG")
+                    expect(png?.ext == "png" && png?.data.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]), "criterion evidence encodes valid PNG")
+                    let webpOK: Bool
+                    if EvidenceImageFormat.cwebpPath() != nil {
+                        webpOK = webp?.ext == "webp" && webp?.data.prefix(4) == Data("RIFF".utf8)
+                    } else {
+                        webpOK = webp?.ext == "png" && webp?.data.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47])
+                    }
+                    expect(webpOK, "criterion evidence encodes valid WebP (or falls back to PNG when cwebp is absent): ext=\(webp?.ext ?? "-")")
+                    if let pngData = png?.data, let rep = NSBitmapImageRep(data: pngData) {
+                        expect(max(rep.pixelsWide, rep.pixelsHigh) == 300, "criterion evidence downscales to maxSize: \(rep.pixelsWide)x\(rep.pixelsHigh)")
+                    }
+                }
+            }
+
             expect(AttentionState.judge(AttentionFacts(working: "Codex", taken: true)) == AttentionState(group: .needs, line: "You have the device: hand it back", tone: .warn),
                    "a session whose device the person took over needs them, to hand it back")
             let tools = AgentTools()
@@ -162,7 +227,7 @@ enum ReviewCheck {
             expect(tools.takenSince("/x/wt") == nil && tools.takeNotice("/x/wt") == nil, "handing back an agent that was never refused tells it nothing")
             func lane(_ name: String?, _ args: [String: Any] = [:], cwd: String = "/x/wt", parent: Int32 = 7) -> String {
                 let m: [String: Any] = name.map { ["method": "tools/call", "params": ["name": $0, "arguments": args]] } ?? ["method": "tools/list"]
-                return AgentServer.laneKey(m, hint: (URL(fileURLWithPath: cwd), parent), tools: tools)
+                return AgentServer.laneKey(m, hint: (URL(fileURLWithPath: cwd), parent, nil), tools: tools)
             }
             expect(lane("tap", ["sim": "s3", "text": "Add"]) == "sim:s3" && lane("screen", ["sim": "s4"]) == "sim:s4", "calls on a simulator run in that simulator's lane, one at a time")
             expect(lane("session") == "agent:7|/x/wt" && lane(nil) == "agent:7|/x/wt" && lane("session", cwd: "/x/other", parent: 9) == "agent:9|/x/other", "an agent's other calls run in its own lane, beside other agents'")
@@ -339,6 +404,16 @@ enum ReviewCheck {
             await settle()
             capture(dir.appendingPathComponent("review-asking.png"))
             review.model.draft = "The nights are missing under the dates"
+            // Hopping from Review to a debugging pane shows "Back to Review" and preserves the comment draft (S4).
+            wb.show(.network)
+            await settle(0.4)
+            expect(wb.showingNetwork && wb.isShowingReviewBackPill && review.model.draft == "The nights are missing under the dates",
+                   "hopping from Review to Network shows the Back to Review pill and keeps the comment draft")
+            capture(dir.appendingPathComponent("review-back-pill.png"))
+            wb.showSession()
+            await settle(0.3)
+            expect(wb.sessionPanelShown && !wb.isShowingReviewBackPill && review.model.draft == "The nights are missing under the dates",
+                   "returning to Review hides the pill and restores the comment draft")
             review.requestChanges()
             await settle()
             var w = store.work(tripPath)

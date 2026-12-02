@@ -34,7 +34,7 @@ final class AgentServer {
     }
 
     /// The lane a message runs in.
-    static func laneKey(_ message: [String: Any], hint: (cwd: URL?, parent: Int32?), tools: AgentTools) -> String {
+    static func laneKey(_ message: [String: Any], hint: (cwd: URL?, parent: Int32?, agentId: String?), tools: AgentTools) -> String {
         let mine = "agent:\(hint.parent.map(String.init) ?? "-")|\(hint.cwd?.path ?? "-")"
         guard message["method"] as? String == "tools/call", let params = message["params"] as? [String: Any], let name = params["name"] as? String else { return mine }
         let args = params["arguments"] as? [String: Any] ?? [:]
@@ -354,14 +354,18 @@ final class AgentServer {
 
     /// What the shim said about itself: its working folder and its parent's process id. Both optional (an older
     /// shim sends neither), and a folder that is not an absolute path to a folder is dropped.
-    static func hint(_ headers: [String: String]) -> (cwd: URL?, parent: Int32?) {
+    static func hint(_ headers: [String: String]) -> (cwd: URL?, parent: Int32?, agentId: String?) {
         var cwd: URL?
         if let raw = headers["x-greenroom-cwd"]?.removingPercentEncoding, raw.hasPrefix("/"), !raw.contains("\0") {
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: raw, isDirectory: &isDir), isDir.boolValue { cwd = URL(fileURLWithPath: raw, isDirectory: true) }
         }
         let parent = headers["x-greenroom-parent"].flatMap { Int32($0) }.flatMap { $0 > 0 ? $0 : nil }
-        return (cwd, parent)
+        let rawId = headers["x-greenroom-agent-id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let agentId = rawId.flatMap { s -> String? in
+            s.range(of: "^[A-Za-z0-9._:-]{1,64}$", options: .regularExpression) != nil ? s : nil
+        }
+        return (cwd, parent, agentId)
     }
 
     /// One shim: found again by its parent process (the agent) and its folder, so several agents in different
@@ -373,18 +377,20 @@ final class AgentServer {
     /// Claude Code's own session files).
     var connections: [AgentTools.Connection] { knownLock.lock(); defer { knownLock.unlock() }; return Array(known.values) }
 
-    private static func key(_ hint: (cwd: URL?, parent: Int32?)) -> String { "\(hint.parent.map(String.init) ?? "-")|\(hint.cwd?.path ?? "-")" }
+    private static func key(_ hint: (cwd: URL?, parent: Int32?, agentId: String?)) -> String {
+        "\(hint.parent.map(String.init) ?? "-")|\(hint.agentId ?? "-")|\(hint.cwd?.path ?? "-")"
+    }
 
     /// The folder a call's `worktree` argument names (a relative one from the caller's own folder); nil: it has none.
-    static func named(_ args: [String: Any], _ hint: (cwd: URL?, parent: Int32?)) -> URL? {
+    static func named(_ args: [String: Any], _ hint: (cwd: URL?, parent: Int32?, agentId: String?)) -> URL? {
         guard let raw = (args["worktree"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, !raw.contains("\0") else { return nil }
         let path = (raw as NSString).expandingTildeInPath
         return (path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true)
                                     : URL(fileURLWithPath: path, isDirectory: true, relativeTo: hint.cwd)).standardizedFileURL
     }
 
-    private func note(_ hint: (cwd: URL?, parent: Int32?)) -> AgentTools.Connection {
-        var c = AgentTools.Connection(cwd: hint.cwd, parent: hint.parent)
+    private func note(_ hint: (cwd: URL?, parent: Int32?, agentId: String?)) -> AgentTools.Connection {
+        var c = AgentTools.Connection(cwd: hint.cwd, parent: hint.parent, agentId: hint.agentId)
         let key = AgentServer.key(hint)
         knownLock.lock(); defer { knownLock.unlock() }
         // Agents that have exited are forgotten.
@@ -420,7 +426,7 @@ final class AgentServer {
     /// The connection of a request, tied to the session of its folder, or for this call alone to the worktree it
     /// names. (Not from then on: subagents share a shim, and one's switch would move the others.) On the tool queue,
     /// never the main thread.
-    private func connect(_ hint: (cwd: URL?, parent: Int32?), worktree: URL?, _ spent: inout Spent) -> AgentTools.Connection {
+    private func connect(_ hint: (cwd: URL?, parent: Int32?, agentId: String?), worktree: URL?, _ spent: inout Spent) -> AgentTools.Connection {
         var c = note(hint)
         c.session = nil
         let key = AgentServer.key(hint)
@@ -844,6 +850,10 @@ enum AgentShim {
             request.setValue(cwd, forHTTPHeaderField: "X-Greenroom-Cwd")
         }
         request.setValue(String(getppid()), forHTTPHeaderField: "X-Greenroom-Parent")
+        let env = ProcessInfo.processInfo.environment
+        if let agentId = env["GREENROOM_AGENT_ID"] ?? env["GREENROOM_AGENT_ROLE"], !agentId.isEmpty {
+            request.setValue(agentId, forHTTPHeaderField: "X-Greenroom-Agent-Id")
+        }
         let done = DispatchSemaphore(value: 0)
         var out = Posted.cut
         let config = URLSessionConfiguration.ephemeral

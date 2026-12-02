@@ -13,6 +13,8 @@ enum SpecFile {
         var text: String
         var criteria: [String]
         var link: String?
+        /// Steps under `## Reproduction` / `## Repro`, when a bug-fix spec includes them.
+        var reproduction: [String] = []
         /// How many criteria the file names, when that is more than a spec holds.
         var named = 0
     }
@@ -90,7 +92,8 @@ enum SpecFile {
     // MARK: Reading the Markdown
 
     private static let criteriaWords = ["criteria", "acceptance", "done when", "definition of done"]
-    private static let linkWords = ["link", "ticket", "issue", "jira", "source", "story"]
+    private static let reproWords = ["reproduction", "steps to reproduce", "repro steps", "repro"]
+    private static let linkWords = ["link", "ticket", "issue", "jira", "source", "story", "prd", "erd"]
 
     /// A heading's words (`## Acceptance criteria`), or those of a line that is only bold (`**Acceptance criteria**`)
     /// or ends in a colon and says criteria ("Acceptance criteria:"), as tickets pasted from a tracker have them.
@@ -160,10 +163,10 @@ enum SpecFile {
             lines.removeFirst(end + 1)
         }
 
-        var intro: [String] = [], firstSection: [String] = [], criteria: [String] = [], boxes: [String] = []
-        // Where the line being read belongs: before any section, in the first one, in the criteria, or elsewhere.
-        enum Place { case intro, first, criteria, other }
-        var place = Place.intro, sections = 0, itemIndent = 0, fenced = false
+        var intro: [String] = [], firstSection: [String] = [], criteria: [String] = [], repro: [String] = [], boxes: [String] = []
+        // Where the line being read belongs: before any section, in the first one, in the criteria, in reproduction, or elsewhere.
+        enum Place { case intro, first, criteria, repro, other }
+        var place = Place.intro, sections = 0, itemIndent = 0, reproIndent = 0, fenced = false
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { fenced.toggle(); continue }
@@ -171,6 +174,7 @@ enum SpecFile {
             if let h = heading(line) {
                 if h.level == 1, title.isEmpty, sections == 0, intro.allSatisfy({ $0.isEmpty }) { title = h.words; continue }
                 if criteriaWords.contains(where: { h.words.lowercased().contains($0) }) { place = .criteria; continue }
+                if reproWords.contains(where: { h.words.lowercased().contains($0) }) { place = .repro; continue }
                 sections += 1
                 place = sections == 1 ? .first : .other
                 continue
@@ -189,12 +193,20 @@ enum SpecFile {
                 } else if !trimmed.isEmpty, !criteria.isEmpty {
                     criteria[criteria.count - 1] += " " + trimmed   // an item's second line
                 }
+            case .repro:
+                if let i = item(line) {
+                    if repro.isEmpty { reproIndent = i.indent }
+                    if i.indent > reproIndent + 1, !repro.isEmpty { repro[repro.count - 1] += " " + i.words } else if !i.words.isEmpty { repro.append(i.words) }
+                } else if !trimmed.isEmpty, !repro.isEmpty {
+                    repro[repro.count - 1] += " " + trimmed
+                }
             }
         }
         // No heading says criteria: a list of boxes to tick is one.
         if criteria.isEmpty { criteria = boxes }
         var seen = Set<String>()
         criteria = criteria.map { String($0.trimmingCharacters(in: .whitespaces).prefix(400)) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+        repro = repro.map { String($0.trimmingCharacters(in: .whitespaces).prefix(400)) }.filter { !$0.isEmpty }
         let named = criteria.count
         if criteria.count > mostCriteria { criteria = Array(criteria.prefix(mostCriteria)) }
 
@@ -207,6 +219,105 @@ enum SpecFile {
         var text = paragraph(intro)
         if text.isEmpty { text = paragraph(firstSection) }
         if title.isEmpty { title = (name as NSString).deletingPathExtension }
-        return Parsed(title: String(title.prefix(200)), text: String(text.prefix(1500)), criteria: criteria, link: link, named: named > mostCriteria ? named : 0)
+        return Parsed(title: String(title.prefix(200)), text: String(text.prefix(1500)), criteria: criteria, link: link, reproduction: Array(repro.prefix(20)), named: named > mostCriteria ? named : 0)
+    }
+
+    // MARK: Auto-discovery & Local 3rd-party Spec Fetch Script (docs/SDLC-PLAN.md, S5)
+
+    /// Fast bounded discovery of candidate spec Markdown files in a worktree (e.g. `specs/*.md`, `docs/*spec*.md`).
+    static func discover(in worktree: URL) -> [String] {
+        let fm = FileManager.default
+        var found: [(path: String, date: Date)] = []
+        let dirs = ["specs", "docs", ""]
+        for dir in dirs {
+            let url = dir.isEmpty ? worktree : worktree.appendingPathComponent(dir, isDirectory: true)
+            guard let items = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey], options: [.skipsHiddenFiles]) else { continue }
+            for item in items {
+                guard item.pathExtension.lowercased() == "md",
+                      (try? item.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                let lower = item.deletingPathExtension().lastPathComponent.lowercased()
+                let matches = dir == "specs" || lower.contains("spec") || lower.contains("prd") || lower.contains("erd")
+                guard matches else { continue }
+                let rel = dir.isEmpty ? item.lastPathComponent : "\(dir)/\(item.lastPathComponent)"
+                let date = (try? item.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                if !found.contains(where: { $0.path == rel }) { found.append((rel, date)) }
+            }
+        }
+        return found.sorted { $0.date > $1.date }.prefix(5).map(\.path)
+    }
+
+    /// Optional user-configured local script to fetch 3rd-party specs (Jira tickets, PRDs, ERDs) using the user's own
+    /// CLI and credentials. Greenroom itself makes no network connection (PRIVACY.md).
+    static let fetchScriptKey = "specFetchScript"
+    static var fetchScript: String {
+        get { CheckedDefault.string(fetchScriptKey) ?? "" }
+        set { CheckedDefault.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), fetchScriptKey) }
+    }
+
+    struct ExternalFetch: Equatable {
+        var parsed: Parsed
+        var source: String?
+        var sourceId: String?
+    }
+
+    /// Runs the user's local Spec Fetch Script off the main thread for `ref` (a Jira key like `PROJ-123` or a PRD/ERD URL).
+    /// Expects Markdown or JSON (`{title, text, criteria, link, source, source_id}`) on stdout.
+    static func fetchExternal(ref: String, worktree: URL, branch: String?) -> Result<ExternalFetch, Failure> {
+        let scriptPath = fetchScript
+        guard !scriptPath.isEmpty else {
+            return .failure(Failure(message: "Set a local Spec Fetch Script in Settings > Agents first (or paste the ticket/PRD text directly)"))
+        }
+        let expanded = (scriptPath as NSString).expandingTildeInPath
+        guard FileManager.default.isExecutableFile(atPath: expanded) else {
+            return .failure(Failure(message: "Spec fetch script is not executable: \(scriptPath)"))
+        }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: expanded)
+        p.currentDirectoryURL = worktree
+        var env = ProcessInfo.processInfo.environment
+        env["GREENROOM_SPEC_REF"] = ref
+        if ref.hasPrefix("http://") || ref.hasPrefix("https://") { env["GREENROOM_SPEC_URL"] = ref }
+        env["GREENROOM_WORKTREE"] = worktree.path
+        if let branch { env["GREENROOM_BRANCH"] = branch }
+        p.environment = env
+        let outPipe = Pipe(), errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+        do { try p.run() } catch { return .failure(Failure(message: error.localizedDescription)) }
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            let err = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return .failure(Failure(message: err.isEmpty ? "Spec fetch script exited \(p.terminationStatus)" : err))
+        }
+        let raw = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else { return .failure(Failure(message: "Spec fetch script produced no output")) }
+        if raw.hasPrefix("{"), let obj = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any] {
+            let title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ref
+            let text = (obj["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let criteria = (obj["criteria"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            let link = (obj["link"] as? String) ?? (ref.hasPrefix("http") ? ref : nil)
+            let source = (obj["source"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sourceId = (obj["source_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? (!ref.hasPrefix("http") ? ref : nil)
+            return .success(ExternalFetch(parsed: Parsed(title: String(title.prefix(200)), text: String(text.prefix(1500)), criteria: Array(criteria.prefix(mostCriteria)), link: link),
+                                          source: source, sourceId: sourceId))
+        }
+        var parsed = parse(raw, name: ref)
+        if parsed.link == nil, ref.hasPrefix("http://") || ref.hasPrefix("https://") { parsed.link = ref }
+        let guessedSource = inferSource(ref: ref, link: parsed.link)
+        let guessedId = !ref.hasPrefix("http") ? ref : nil
+        return .success(ExternalFetch(parsed: parsed, source: guessedSource, sourceId: guessedId))
+    }
+
+    static func inferSource(ref: String, link: String?) -> String? {
+        let lower = (link ?? ref).lowercased()
+        if lower.contains("atlassian.net/browse") || lower.contains("/jira") || ref.range(of: "^[A-Z][A-Z0-9]+-[0-9]+$", options: .regularExpression) != nil { return "jira" }
+        if lower.contains("linear.app") { return "linear" }
+        if lower.contains("notion.so") { return "notion" }
+        if lower.contains("confluence") { return "confluence" }
+        if lower.contains("docs.google.com") { return "prd" }
+        if lower.contains("github.com/") && lower.contains("/issues/") { return "github-issue" }
+        return "external"
     }
 }

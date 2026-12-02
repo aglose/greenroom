@@ -16,7 +16,10 @@ extension AgentTools {
                  "file": ["type": "string", "description": "a Markdown spec in this worktree (specs/HS-12.md), instead of title, text and criteria"],
                  "text": ["type": "string", "description": "the task as you understand it, in a few sentences"],
                  "criteria": ["type": "array", "items": ["type": "string"], "description": "what must be true when you are done, one checkable sentence each"],
-                 "link": ["type": "string", "description": "the issue or pull request it comes from, if any"], "worktree": worktree], sim: false)),
+                 "reproduction": ["type": "array", "items": ["type": "string"], "description": "steps to reproduce the bug before fixing (optional, for bug-fix specs)"],
+                 "source": ["type": "string", "description": "3rd-party spec source when fetched externally: jira, prd, erd, linear, notion, confluence, github-issue, doc"],
+                 "source_id": ["type": "string", "description": "external ticket or doc identifier (e.g. PROJ-1234)"],
+                 "link": ["type": "string", "description": "the issue, PRD/ERD, Jira ticket, or pull request it comes from, if any"], "worktree": worktree], sim: false)),
         ("review", "Say you are done and ask the person to look: Greenroom files the session as ready for review, with the spec, each "
             + "criterion's check and the recording of what you did. Waits for their answer: approved, or changes requested with their "
             + "comments (some pinned to a node of the screen, with a picture). If they have not answered when the wait ends it says so: "
@@ -50,9 +53,12 @@ extension AgentTools {
         let title = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let body = (args["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let criteria = (args["criteria"] as? [String])?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let reproduction = (args["reproduction"] as? [String])?.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let link = (args["link"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = (args["source"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sourceId = (args["source_id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let file = (args["file"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let declares = !title.isEmpty || !body.isEmpty || criteria != nil || link != nil || !file.isEmpty
+        let declares = !title.isEmpty || !body.isEmpty || criteria != nil || reproduction != nil || link != nil || source != nil || sourceId != nil || !file.isEmpty
         var notes: [String] = []
         let old = mainSync { WorkStore.shared.work(path).spec }
         if !file.isEmpty {
@@ -76,7 +82,10 @@ extension AgentTools {
                                          criteria: (criteria ?? old?.criteria.map(\.text) ?? []).map { String($0.prefix(400)) },
                                          link: args["link"] == nil ? old?.link : (link?.isEmpty == true ? nil : link),
                                          // Only the link was given: the file is still where the rest comes from.
-                                         file: title.isEmpty && body.isEmpty && criteria == nil ? kept : nil)
+                                         file: title.isEmpty && body.isEmpty && criteria == nil ? kept : nil,
+                                         source: args["source"] == nil ? old?.source : (source?.isEmpty == true ? nil : String(source!.prefix(40))),
+                                         sourceId: args["source_id"] == nil ? old?.sourceId : (sourceId?.isEmpty == true ? nil : String(sourceId!.prefix(80))),
+                                         reproduction: args["reproduction"] == nil ? old?.reproduction : reproduction?.prefix(20).map { String($0.prefix(400)) })
                 WorkStore.shared.noteAuthor(path, connection.agent)
             }
         } else if let note = refreshSpec(of: s, whole: true) {
@@ -88,6 +97,7 @@ extension AgentTools {
         let build = mainSync { self.workbench?.sessions.currentBuild(of: s)?.key }
         var lines = [(declares ? "the person now sees: " : "") + spec.title]
         if let f = spec.file { lines.append("from \(f)" + (spec.fileState.map { " (\($0.words))" } ?? "")) }
+        else if let ext = spec.externalLabel { lines.append("from \(ext)") }
         if !spec.text.isEmpty { lines.append(spec.text) }
         if let l = spec.link { lines.append("from \(l)") }
         for (i, c) in spec.criteria.enumerated() { lines.append("\(i + 1). \(Self.mark(c, on: build)) \(c.text)" + (c.note.map { " (\($0))" } ?? "")) }
@@ -118,7 +128,8 @@ extension AgentTools {
             let old = WorkStore.shared.work(path).spec
             WorkStore.shared.setSpec(path, title: parsed.title, text: parsed.text, criteria: parsed.criteria,
                                      link: (link?.isEmpty == false ? link : nil) ?? parsed.link ?? (old?.file == read.relative ? old?.link : nil),
-                                     file: SpecFile.Source(relative: read.relative, digest: SpecFile.digest(read.text), state: state))
+                                     file: SpecFile.Source(relative: read.relative, digest: SpecFile.digest(read.text), state: state),
+                                     reproduction: parsed.reproduction)
             if let agent = connection?.agent { WorkStore.shared.noteAuthor(path, agent) }
         }
         return parsed.named > 0 ? ["the file names \(parsed.named) criteria: a spec holds \(SpecFile.mostCriteria), so the first \(SpecFile.mostCriteria) are kept"] : []
@@ -176,6 +187,22 @@ extension AgentTools {
         if named != nil, let target = connection.asked && word ? connection.session : owner ?? connection.session { changed = refreshSpec(of: target, whole: false) }
         let said: String? = word ? String(((args["note"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)) : nil
         let seen = checkSeen ?? Date()   // read here: it is this thread's
+        // Capture a still frame off the main thread when a real screen check names a criterion, so the Session panel
+        // shows instant visual proof even if screen recording is off or mid-segment (docs/SDLC-PLAN.md, S3).
+        var capturedPicture: String?
+        if let named, !named.trimmingCharacters(in: .whitespaces).isEmpty, !word, let sim, sim.state == .running {
+            let targetInfo: (path: String, build: String?, format: EvidenceImageFormat)? = mainSync {
+                guard let sessions = self.workbench?.sessions,
+                      let s = owner ?? connection.session,
+                      owner == nil || owner?.worktree.path == s.worktree.path,
+                      let spec = WorkStore.shared.work(s.worktree.path).spec,
+                      !spec.indices(named).found.isEmpty else { return nil }
+                return (s.worktree.path, sessions.currentBuild(of: s)?.key, EvidenceImageFormat.current)
+            }
+            if let info = targetInfo {
+                capturedPicture = Self.captureCheckPicture(of: sim, worktree: info.path, build: info.build, format: info.format)
+            }
+        }
         return mainSync {
             guard let sessions = self.workbench?.sessions else { return nil }
             guard let s = connection.asked && word ? connection.session : owner ?? connection.session else {
@@ -208,23 +235,107 @@ extension AgentTools {
                     lines.append("criterion: this session has no spec yet (call spec first)")
                 }
             }
+            let isRepro = (args["phase"] as? String)?.lowercased() == "repro"
             let why = passed ? nil : line.split(separator: "|").dropFirst(2).joined(separator: "|").trimmingCharacters(in: .whitespaces)
             // A second agent's verdict: its process is not one that built the app or declared the spec, and one of
             // those still runs (an agent that was restarted has a new process too, and is not a second one).
             let authors = WorkStore.shared.work(path).authors
-            let other = connection.agent.map { me in !authors.contains(me) && authors.contains(where: Self.alive) } ?? false
-            WorkStore.shared.noteCheck(path, passed: passed, summary: line, build: beside == nil ? current : nil, criteria: found,
-                                       why: (why?.isEmpty ?? true) ? nil : why, moment: strange == nil ? sim.flatMap { self.recording.moment(of: $0, at: seen) } : nil,
-                                       said: said, by: connection.agent, other: other, beside: beside)
+            let other = connection.agent.map { me in !authors.contains(me) && (connection.isSubagent || authors.contains(where: Self.alive)) } ?? false
+            if isRepro && !found.isEmpty {
+                if !passed {
+                    WorkStore.shared.noteRepro(path, build: beside == nil ? current : nil, criteria: found,
+                                               why: (why?.isEmpty ?? true) ? nil : why,
+                                               moment: strange == nil ? sim.flatMap { self.recording.moment(of: $0, at: seen) } : nil,
+                                               picture: strange == nil ? capturedPicture : nil)
+                    lines = found.compactMap { i -> String? in
+                        guard let spec = WorkStore.shared.work(path).spec, spec.criteria.indices.contains(i) else { return nil }
+                        return "reproduced bug for criterion \(i + 1) (Red): \(spec.criteria[i].text) — fix and run check again to verify (Green)"
+                    }
+                } else {
+                    lines.append("phase=repro: check passed, so the bug did not reproduce on this build")
+                }
+            } else {
+                WorkStore.shared.noteCheck(path, passed: passed, summary: line, build: beside == nil ? current : nil, criteria: found,
+                                           why: (why?.isEmpty ?? true) ? nil : why, moment: strange == nil ? sim.flatMap { self.recording.moment(of: $0, at: seen) } : nil,
+                                           picture: strange == nil ? capturedPicture : nil,
+                                           said: said, by: connection.agent, other: other, subagent: connection.isSubagent, beside: beside)
+            }
             if let changed { lines.append(changed) }
-            if !found.isEmpty, let spec = WorkStore.shared.work(path).spec {
+            if !isRepro, !found.isEmpty, let spec = WorkStore.shared.work(path).spec {
                 // By their numbers: a count ("2 not checked yet") reads as one.
                 func numbers(_ state: Work.Spec.Criterion.State) -> String { spec.criteria.indices.filter { spec.criteria[$0].state == state }.map { String($0 + 1) }.joined(separator: ", ") }
                 let left = numbers(.none), failed = numbers(.failed)
                 if left.isEmpty, failed.isEmpty { lines.append("every criterion has passed: call review when you are done") }
                 else { lines.append([left.isEmpty ? nil : "not checked yet: " + left, failed.isEmpty ? nil : "failed: " + failed].compactMap { $0 }.joined(separator: "; ")) }
             }
-            return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+        }
+    }
+
+    /// Captures a downscaled still frame of `sim` on the caller's thread and saves it under the build's check evidence folder.
+    private static func captureCheckPicture(of sim: Simulator, worktree: String, build: String?, format: EvidenceImageFormat) -> String? {
+        guard let destDir = DispatchQueue.main.sync(execute: { WorkStore.shared.checkEvidenceFolder(for: worktree, build: build) }) else { return nil }
+        let shotsDir = Engine.shared.screenshots
+        try? FileManager.default.createDirectory(at: shotsDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let tmpName = "chk-\(UUID().uuidString).png"
+        let tmpFile = shotsDir.appendingPathComponent(tmpName)
+        defer { try? FileManager.default.removeItem(at: tmpFile) }
+        guard !sim.sendSync("shot screenshots/\(tmpName)", timeout: 10).hasPrefix("error"),
+              let raw = try? Data(contentsOf: tmpFile),
+              let cg = NSBitmapImageRep(data: raw)?.cgImage,
+              let encoded = EvidenceImageFormat.encode(cg, format: format) else { return nil }
+        let out = destDir.appendingPathComponent("check-\(UUID().uuidString).\(encoded.ext)")
+        guard (try? encoded.data.write(to: out, options: .atomic)) != nil else { return nil }
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: out.path)
+        return out.path
+    }
+
+    /// Ticks spec criteria from a machine-observed debugging/test tool (`network`, `accessibility`, `tests`,
+    /// `snapshots`, `replay`, `changes`) so Greenroom records non-text proof directly instead of falling back to
+    /// "the agent's word" (docs/SDLC-PLAN.md, S7). Returns extra answer lines when `criterion` was given.
+    func noteToolProof(proof: String, passed: Bool, summary: String, why: String? = nil, args: [String: Any], connection: Connection) -> String? {
+        guard let raw = (args["criterion"] as? String) ?? (args["criterion"] as? Int).map(String.init),
+              !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let isRepro = (args["phase"] as? String)?.lowercased() == "repro"
+        let sim = try? pick(args)
+        let owner = sim.flatMap { sessionOf($0) }
+        guard let target = owner ?? connection.session else {
+            return "criterion: this call is not tied to a session (name worktree or run from one)"
+        }
+        let changed = refreshSpec(of: target, whole: false)
+        return mainSync {
+            guard let sessions = self.workbench?.sessions else { return nil }
+            let path = target.worktree.path
+            guard let spec = WorkStore.shared.work(path).spec else {
+                return "criterion: this session has no spec yet (call spec first)"
+            }
+            let r = spec.indices(raw)
+            var lines: [String] = []
+            for u in r.unknown { lines.append("no criterion \(ScreenNode.quote(u)): the spec has \(spec.criteria.count) (call spec)") }
+            guard !r.found.isEmpty else { return lines.isEmpty ? nil : lines.joined(separator: "\n") }
+            let current = sessions.currentBuild(of: target)?.key
+            if isRepro {
+                if !passed {
+                    WorkStore.shared.noteRepro(path, build: current, criteria: r.found, why: why)
+                    for i in r.found { lines.append("reproduced bug for criterion \(i + 1) via \(proof) (Red): \(spec.criteria[i].text)") }
+                } else {
+                    lines.append("phase=repro: \(proof) check passed, so the bug did not reproduce on this build")
+                }
+            } else {
+                let authors = WorkStore.shared.work(path).authors
+                let other = connection.agent.map { me in !authors.contains(me) && (connection.isSubagent || authors.contains(where: Self.alive)) } ?? false
+                WorkStore.shared.noteCheck(path, passed: passed, summary: summary, build: current, criteria: r.found,
+                                           why: passed ? nil : why, proof: proof, by: connection.agent, other: other, subagent: connection.isSubagent)
+                for i in r.found { lines.append("criterion \(i + 1) \(passed ? "passed" : "FAILED") (verified via \(proof)): \(spec.criteria[i].text)") }
+            }
+            if let changed { lines.append(changed) }
+            if !isRepro, let updated = WorkStore.shared.work(path).spec {
+                func numbers(_ state: Work.Spec.Criterion.State) -> String { updated.criteria.indices.filter { updated.criteria[$0].state == state }.map { String($0 + 1) }.joined(separator: ", ") }
+                let left = numbers(.none), failed = numbers(.failed)
+                if left.isEmpty, failed.isEmpty { lines.append("every criterion has passed: call review when you are done") }
+                else { lines.append([left.isEmpty ? nil : "not checked yet: " + left, failed.isEmpty ? nil : "failed: " + failed].compactMap { $0 }.joined(separator: "; ")) }
+            }
+            return lines.joined(separator: "\n")
         }
     }
 
@@ -243,6 +354,8 @@ extension AgentTools {
             let w = WorkStore.shared.work(path)
             if let a = w.answerWaiting, a.head == nil || a.head == s.head { return true }
             WorkStore.shared.askReview(path, summary: summary.map { String($0.prefix(4000)) })
+            // Finalize the session's active recording segment now so criterion play buttons work immediately in review.
+            self.recording.endTakes(forSession: path)
             return false
         }
         if !standing {

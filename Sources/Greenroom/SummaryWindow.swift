@@ -12,6 +12,7 @@ final class SummaryModel: ObservableObject {
     /// Why it could not be asked, in gh's words.
     @Published var problem = ""
     @Published var copied = false
+    @Published var copiedRetro = false
 
     func reload() {
         let store = SummaryStore.shared
@@ -38,6 +39,13 @@ final class SummaryModel: ObservableObject {
         NSPasteboard.general.setString(SummaryStore.shared.markdown(), forType: .string)
         copied = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.copied = false }
+    }
+
+    func copyRetro() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(SummaryStore.shared.retroMarkdown(), forType: .string)
+        copiedRetro = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.copiedRetro = false }
     }
 
     func issues(during e: SummaryEntry) -> Int? { issuesAt == nil ? nil : SummaryStore.shared.issues(during: e).count }
@@ -148,6 +156,10 @@ struct SummaryView: View {
                 Text(since).font(.system(size: 12)).foregroundStyle(SettingsTheme.mute)
             }
             Spacer(minLength: 8)
+            Button(model.copiedRetro ? "Copied Retro" : "Copy Retro for Skills") { model.copyRetro() }
+                .buttonStyle(QuietButton())
+                .disabled(model.entries.isEmpty)
+                .help("Copies a Markdown summary of check escapes and rework-after-green to improve your specs and skills.")
             Button(model.copied ? "Copied" : "Copy as Markdown") { model.copy() }
                 .buttonStyle(QuietButton())
                 .disabled(model.entries.isEmpty)
@@ -177,7 +189,9 @@ struct SummaryView: View {
             Tile(label: "Sessions", value: "\(n)", detail: n == 0 ? "None yet" : "\(e.filter { $0.merged != nil }.count) merged, \(e.filter { $0.merged == nil && $0.approved != nil }.count) approved")
             Tile(label: "Your time in Greenroom", value: SummaryStore.time(time), detail: n == 0 || time <= 0 ? "With a session chosen and Greenroom in front" : "\(SummaryStore.time(time / Double(n))) a session")
             Tile(label: "Rework rounds", value: "\(rework)", detail: rework == 0 ? "Times you asked for changes" : "\(green) after every criterion had passed")
-            Tile(label: "Missed by the checks", value: "\(missed)", detail: "Your own count, set in each row")
+            let topEscape = SummaryStore.shared.escapeCounts().first
+            let missedDetail = topEscape.map { "Top: \($0.reason.rawValue) (\($0.count))" } ?? "Your own count, set in each row"
+            Tile(label: "Missed by the checks", value: "\(missed)", detail: missedDetail)
             Tile(label: "Issues filed about Greenroom", value: model.issuesAt == nil ? "–" : "\(model.issues.count)",
                  detail: model.issuesAt == nil ? "Not asked of GitHub yet" : "\(solved) solved, \(model.issues.count - solved) open")
         }
@@ -227,45 +241,63 @@ struct SummaryView: View {
     }
 
     private func row(_ e: SummaryEntry, longest: TimeInterval) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(e.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(SettingsTheme.ink).lineLimit(1).truncationMode(.tail)
-                Text("\(e.repository) · \(e.branch) · \(Self.day.string(from: e.first))").font(.system(size: 10.5)).foregroundStyle(SettingsTheme.mute).lineLimit(1).truncationMode(.middle)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(e.title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(SettingsTheme.ink).lineLimit(1).truncationMode(.tail)
+                    Text("\(e.repository) · \(e.branch) · \(Self.day.string(from: e.first))").font(.system(size: 10.5)).foregroundStyle(SettingsTheme.mute).lineLimit(1).truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 6) {
+                    Circle().fill(tone(e)).frame(width: 7, height: 7)
+                    Text(e.outcome).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink).lineLimit(1)
+                }
+                .frame(width: Col.outcome, alignment: .leading)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(SummaryStore.time(e.attention)).font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink).lineLimit(1)
+                    // How it compares with the longest: one thin bar, the value beside it in words.
+                    Capsule().fill(SettingsTheme.accent.opacity(0.85))
+                        .frame(width: e.attention <= 0 ? 0 : max(4, (Col.time - 10) * CGFloat(e.attention / longest)), height: 4)
+                }
+                .frame(width: Col.time, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(e.rework)").font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink)
+                    if e.reworkAfterGreen > 0 {
+                        Text("\(e.reworkAfterGreen) after all passed").font(.system(size: 10)).foregroundStyle(SettingsTheme.warning).lineLimit(1)
+                    }
+                }
+                .frame(width: Col.rework, alignment: .leading)
+                HStack(spacing: 5) {
+                    step("minus", "One fewer missed in \(e.title)", disabled: e.missed == 0) { SummaryStore.shared.setMissed(e.id, e.missed - 1) }
+                    Text("\(e.missed)").font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink).frame(minWidth: 18)
+                    step("plus", "One more missed in \(e.title)", disabled: false) { SummaryStore.shared.setMissed(e.id, e.missed + 1) }
+                }
+                .frame(width: Col.missed, alignment: .leading)
+                Text(model.issues(during: e).map(String.init) ?? "–").font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink)
+                    .frame(width: Col.issues, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(e.criteria == 0 ? "–" : "\(e.passed) of \(e.criteria)").font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink)
+                    if e.failed > 0 { Text("\(e.failed) failed").font(.system(size: 10)).foregroundStyle(SettingsTheme.record).lineLimit(1) }
+                    else if e.words > 0 { Text("\(e.words) the agent's word").font(.system(size: 10)).foregroundStyle(SettingsTheme.mute).lineLimit(1) }
+                }
+                .frame(width: Col.criteria, alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 6) {
-                Circle().fill(tone(e)).frame(width: 7, height: 7)
-                Text(e.outcome).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink).lineLimit(1)
-            }
-            .frame(width: Col.outcome, alignment: .leading)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(SummaryStore.time(e.attention)).font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink).lineLimit(1)
-                // How it compares with the longest: one thin bar, the value beside it in words.
-                Capsule().fill(SettingsTheme.accent.opacity(0.85))
-                    .frame(width: e.attention <= 0 ? 0 : max(4, (Col.time - 10) * CGFloat(e.attention / longest)), height: 4)
-            }
-            .frame(width: Col.time, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("\(e.rework)").font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink)
-                if e.reworkAfterGreen > 0 {
-                    Text("\(e.reworkAfterGreen) after all passed").font(.system(size: 10)).foregroundStyle(SettingsTheme.warning).lineLimit(1)
+            if e.missed > 0 || e.reworkAfterGreen > 0 || !e.escapes.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Escape:").font(.system(size: 10, weight: .medium)).foregroundStyle(SettingsTheme.mute)
+                    ForEach(EscapeReason.allCases) { reason in
+                        let on = e.escapes.contains(reason)
+                        Button(reason.rawValue) { SummaryStore.shared.toggleEscape(e.id, reason) }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10, weight: on ? .semibold : .regular))
+                            .foregroundStyle(on ? SettingsTheme.onAccent : SettingsTheme.mute)
+                            .padding(.horizontal, 7)
+                            .frame(height: 18)
+                            .background(Capsule().fill(on ? SettingsTheme.warning : Color.white.opacity(0.06)))
+                    }
+                    Spacer(minLength: 0)
                 }
             }
-            .frame(width: Col.rework, alignment: .leading)
-            HStack(spacing: 5) {
-                step("minus", "One fewer missed in \(e.title)", disabled: e.missed == 0) { SummaryStore.shared.setMissed(e.id, e.missed - 1) }
-                Text("\(e.missed)").font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink).frame(minWidth: 18)
-                step("plus", "One more missed in \(e.title)", disabled: false) { SummaryStore.shared.setMissed(e.id, e.missed + 1) }
-            }
-            .frame(width: Col.missed, alignment: .leading)
-            Text(model.issues(during: e).map(String.init) ?? "–").font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink)
-                .frame(width: Col.issues, alignment: .leading)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(e.criteria == 0 ? "–" : "\(e.passed) of \(e.criteria)").font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.ink)
-                if e.failed > 0 { Text("\(e.failed) failed").font(.system(size: 10)).foregroundStyle(SettingsTheme.record).lineLimit(1) }
-                else if e.words > 0 { Text("\(e.words) the agent's word").font(.system(size: 10)).foregroundStyle(SettingsTheme.mute).lineLimit(1) }
-            }
-            .frame(width: Col.criteria, alignment: .leading)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
