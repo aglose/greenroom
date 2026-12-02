@@ -690,6 +690,12 @@ final class SimulatorView: NSView {
     private func updateChips() {
         let hasSim = simulator != nil
         let arrangeOn = arrangeable && hasSim && (hovering || arranging != nil)
+        // Called from every layout. Giving a chip its image again asks for another layout, so a pass that changed
+        // nothing here must touch nothing: it did, and the view laid itself out without end, 30% to 90% of a core with
+        // the screen still (the inspector's measurement found it).
+        let state = ChipState(label: simulator?.effectiveLabel, arrangeOn: arrangeOn, hovering: hovering, badge: tileBadge)
+        guard state != chipsApplied else { return }
+        chipsApplied = state
         closeChip.toolTip = simulator.map { "Close \($0.effectiveLabel)" }
         gripChip.toolTip = "Drag to resize"
         for chip in [closeChip, gripChip] as [NSView] {
@@ -735,6 +741,14 @@ final class SimulatorView: NSView {
             }
         })
     }
+
+    /// What the chips were last made from.
+    private struct ChipState: Equatable {
+        var label: String?
+        var arrangeOn: Bool, hovering: Bool
+        var badge: TileBadge
+    }
+    private var chipsApplied: ChipState?
 
     @objc private func closeClicked() {
         if let sim = simulator { arranger?.close(sim) }
