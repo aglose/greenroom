@@ -250,7 +250,7 @@ final class AgentTools {
     }
 
     /// The tools that act on a simulator and so are recorded (launch is noted when it has made one).
-    static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "notifications", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
+    static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "notifications", "set", "screen", "check", "wait_for", "screenshot", "qr", "logs", "run_script",
                                        "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "tree", "recompositions", "sequence", "highlight"]
 
     /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
@@ -387,6 +387,7 @@ final class AgentTools {
                  "screen": ["type": "string", "description": "a screen id from the last changes answer (worktree sessions only), or with commit a screen's title or id"],
                  "side": ["type": "string", "enum": ["head", "base", "diff"]],
                  "commit": ["type": "string", "description": "with screen: the stored capture of that screen at this commit (from history)"], "worktree": worktree])),
+        qrTool,
         ("compare", "How two simulators' screens differ (two builds, or two devices): - only on the base, + only on the other, > moved; "
             + "and, for screens of one size, the share of pixels that differ. map adds a picture of where.",
          schema(["base": ["type": "string", "description": "simulator id compared against (default: the first running)"],
@@ -591,6 +592,7 @@ final class AgentTools {
                 throw Failure(message: "screenshot with screen answers the stored capture whole: \(crop) is for the live screen")
             }
             return args["commit"] != nil ? try historyPicture(args, connection) : try changePicture(args, connection)
+        case "qr": return text(try qr(args))
         case "logs": return text(try logs(args))
         case "scripts": return text(scriptsList())
         case "run_script": return text(try runScript(args).answer)
@@ -1401,15 +1403,7 @@ final class AgentTools {
     private func screenshot(_ args: [String: Any]) throws -> [[String: Any]] {
         let s = try sim(args)
         let area = try screenshotArea(s, args)   // where the node is now, before the picture is taken
-        let dir = Engine.shared.screenshots
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let name = "agent-\(UUID().uuidString).png"
-        let file = dir.appendingPathComponent(name)
-        defer { try? FileManager.default.removeItem(at: file) }
-        _ = try command(s, "shot screenshots/\(name)")
-        guard let source = NSBitmapImageRep(data: (try? Data(contentsOf: file)) ?? Data()), let cg = source.cgImage else {
-            throw Failure(message: "the screenshot could not be read")
-        }
+        let cg = try capture(s)
         let annotate = args["annotate"] as? Bool == true
         if annotate { s.tree.update(nodes(s)) }
         // Most pictures an agent asks for are of one control: the whole screen at 1000 px costs far more tokens than
@@ -1461,6 +1455,18 @@ final class AgentTools {
         return [["type": "image", "data": png.base64EncodedString(), "mimeType": "image/png"],
                 ["type": "text", "text": "\(id(s)) \(w)x\(h) (device \(device.width)x\(device.height)"
                     + (crop.map { ", area \(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "") + ") | \(activity(s))\(legend)"]]
+    }
+
+    /// The simulator's screen as the engine draws it, at device size (`screenshot`, `qr`).
+    func capture(_ s: Simulator) throws -> CGImage {
+        let dir = Engine.shared.screenshots
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let name = "agent-\(UUID().uuidString).png"
+        let file = dir.appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at: file) }
+        _ = try command(s, "shot screenshots/\(name)")
+        guard let cg = QRCodes.picture(file) else { throw Failure(message: "the screenshot could not be read") }
+        return cg
     }
 
     /// The part of the screen a screenshot is asked for, in device pixels, before it is clamped to the screen: a

@@ -3886,6 +3886,42 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 }
 
+extension Workbench {
+    /// Device > Open QR Code Link: decodes the QR code on the chosen simulator's screen, one an app shows for a phone to
+    /// scan, and opens its link in the default browser (#215). A code that holds no http(s) link is copied instead.
+    @objc func openQRLink(_ sender: Any?) {
+        guard let sim = live else { toast.show("No simulator is running", problem: true); return }
+        let dir = Engine.shared.screenshots
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let file = dir.appendingPathComponent("qr-\(UUID().uuidString).png")
+        sim.send("shot screenshots/\(file.lastPathComponent)") { [weak self] answer in
+            // Reading the picture takes a few tens of milliseconds: off the main thread.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let codes = QRCodes.picture(file).map(QRCodes.decode)
+                try? FileManager.default.removeItem(at: file)
+                DispatchQueue.main.async { self?.openQRLink(codes, answer: answer) }
+            }
+        }
+    }
+
+    private func openQRLink(_ codes: [QRCodes.Code]?, answer: String) {
+        guard let codes else {
+            toast.show("Could not read the screen" + (answer.hasPrefix("error") ? ": " + answer.replacingOccurrences(of: "error: ", with: "") : ""), problem: true)
+            return
+        }
+        if let url = codes.lazy.compactMap({ QRCodes.link($0.payload) }).first {
+            NSWorkspace.shared.open(url)
+            toast.show("Opened \(url.host ?? url.absoluteString) from the QR code" + (codes.count > 1 ? " (the first link of \(codes.count) codes)" : ""))
+        } else if let code = codes.first {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(code.payload, forType: .string)
+            toast.show(codes.count > 1 ? "No QR code holds a web link: the first one's text was copied" : "The QR code holds no web link: its text was copied")
+        } else {
+            toast.show("No QR code on the screen", problem: true)
+        }
+    }
+}
+
 /// Wraps the simulator view so an APK dropped on it opens.
 private final class DropTarget: NSView {
     private let open: (URL) -> Void

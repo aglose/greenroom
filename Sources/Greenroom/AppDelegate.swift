@@ -859,6 +859,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         device.addItem(checkpoints)
         device.addItem(.separator())
         device.addItem(to(workbench: #selector(Workbench.screenshot(_:)), "Save Screenshot", "s"))
+        device.addItem(to(workbench: #selector(Workbench.openQRLink(_:)), "Open QR Code Link", ""))
         device.addItem(to(workbench: #selector(Workbench.restart(_:)), "Restart App", "R", [.command, .shift]))
         device.addItem(to(workbench: #selector(Workbench.closeSelected(_:)), "Close Simulator", "W", [.command, .shift]))
         main.addItem(submenu(device, title: "Device"))

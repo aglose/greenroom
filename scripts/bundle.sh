@@ -164,6 +164,8 @@ if [[ -n "$CHECK" ]]; then
   "$C/MacOS/Greenroom" --tree-check | tail -1
   # What the logs tool answers: a tag, a minimum level, a regex or only its capture group, long lines cut, from made-up lines.
   "$C/MacOS/Greenroom" --logs-check | tail -1
+  # QR codes on made-up screens: decoded where they are drawn, in reading order; only an http(s) link goes to the browser.
+  "$C/MacOS/Greenroom" --qr-check | tail -1
   # The inspector's rows: keys, filters and the differences it applies to its outline, from made-up answers.
   "$C/MacOS/Greenroom" --inspector-check | tail -1
   # What an agent points out on a screen: a mark follows its node, and a path of steps goes on as the person does them.
