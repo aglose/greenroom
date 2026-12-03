@@ -140,6 +140,9 @@ final class ScriptProposals {
         }
         let old = list.first { !$0.declined && $0.name == name }
         if let old, let other = old.worktree, other != worktree { throw Problem(message: "another session's agent has proposed a \(name), which waits for the owner: choose another name") }
+        // The same again (an agent asking twice) is the one that waits: nothing replaced, and the id an open review
+        // window approves stays the one in the list.
+        if let old, old.digest == new.digest, Set(old.variables) == Set(variables), Set(old.reads) == Set(reads) { return .waiting(replaced: false) }
         if old == nil, list.filter({ !$0.declined }).count >= Self.pendingLimit { throw Problem(message: "\(Self.pendingLimit) scripts wait for the owner already") }
         list.removeAll { !$0.declined && $0.name == name }
         new.replaced = old != nil
@@ -164,7 +167,8 @@ final class ScriptProposals {
         try Data(p.body.utf8).write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         lock.lock(); defer { lock.unlock() }
-        save(all().filter { $0.id != p.id })
+        // A newer one of the name that waits replaces nothing that waits any more.
+        save(all().filter { $0.id != p.id }.map { var q = $0; if q.name == p.name { q.replaced = false }; return q })
     }
 
     func decline(_ p: ScriptProposal) {
@@ -179,7 +183,11 @@ final class ScriptProposals {
     }
 
     /// For a check: as if nothing was ever proposed, or read again from the file.
-    func reset(forget: Bool) { lock.lock(); defer { lock.unlock() }; loaded = nil; if forget { save([]) } }
+    func reset(forget: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        loaded = nil
+        if forget { save([]) } else { DispatchQueue.main.async { NotificationCenter.default.post(name: Self.changed, object: nil) } }
+    }
 }
 
 /// The control channel a proposed script gets in place of the engine's: the commands that act on and read the

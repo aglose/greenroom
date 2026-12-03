@@ -308,8 +308,12 @@ enum ScriptsCheck {
             (NSApp.delegate as? AppDelegate)?.captureWindow(to: dir.appendingPathComponent("scripts-chip-two.png"))
             if let second = store.pending.first(where: { $0.name == "second.sh" }) { store.decline(second) }
             expect("... and one answered leaves the other", await wait("the count", 10, { wb.scriptsText == "proposed.sh to approve" }), wb.scriptsText ?? "no chip")
+            let threeID = store.pending.first?.id
+            r = await propose("proposed.sh", head + "echo three\n")
+            expect("the same proposal again replaces nothing", !r.failed && !r.text.contains("in place of") && store.pending.map(\.id) == [threeID].compactMap { $0 } && store.pending.first?.replaced == true, r.text)
             if let shownTwo {
                 try? store.accept(shownTwo, variables: ["GR_CHECK_OTHER"])
+                expect("... and once what it replaced is approved, it replaces nothing", store.pending.first?.replaced == false)
                 expect("approving writes what was shown, not what came since", (try? String(contentsOf: proposed.url, encoding: .utf8)) == shownTwo.body && store.pending.first?.body.contains("three") == true)
                 expect("... and a variable it did not name is not given", (try? Scripts.grant("proposed.sh"))??.variables == [])
             } else { expect("the edit waits", false) }
