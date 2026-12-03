@@ -16,6 +16,10 @@ engine's test app asks more of it, copy the fixture again: the two must agree, t
 - **PeerProvider**, exported, authority `dev.apksim.peer.notes`; **SecretProvider**, neither exported nor granting.
 - **PingReceiver**, exported: answers `dev.apksim.peer.PING` with `dev.apksim.peer.PONG`.
 
+`build.sh` also makes `quiet-app.apk` beside it: the package `dev.apksim.quiet`, whose manifest
+(`AndroidManifest-quiet.xml`) has **PeerService** and nothing else, so no launcher activity. `--shared-check` takes
+it from the peer's folder for what `apps` says of an app with no screen.
+
 ```bash
 testapps/peerapp/build.sh /tmp/peerapp          # prints /tmp/peerapp/peer-app.apk
 .build/debug/Greenroom --background --shared-check "$(mktemp -d)" "$GREENROOM_APK" /tmp/peerapp/peer-app.apk

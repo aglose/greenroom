@@ -150,7 +150,8 @@ final class SharedDevice {
     /// The simulators of its apps that have one, in the apps' order.
     var simulators: [Simulator] { apps.compactMap(\.simulator) }
 
-    /// An app by what an agent or a person calls it: its label, its APK's name with or without `.apk`, or its package.
+    /// An app by what an agent or a person calls it: its label, its APK's name with or without `.apk`, or its package,
+    /// which only an app that has started says here (the agents' `apps` reads the others' from their APKs).
     func app(named name: String) -> App? {
         let want = name.lowercased()
         return apps.first { $0.label.lowercased() == want }

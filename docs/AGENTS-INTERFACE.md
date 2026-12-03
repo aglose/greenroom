@@ -575,6 +575,10 @@ it by.
 - **Back on an app's last screen leaves it**: the app that opened it comes back, or the home screen. `set` with
   `home` shows the home screen, `set` with `resume` on an app brings it to the front, and `close` stops one app; the
   person's close button on the tile stops all of them.
+- **`apps` with `open` takes an app by its label, its APK's file name, its package or its simulator's id**, whether
+  it has run yet or not. An app with no launcher activity (services, content providers and receivers alone) has no
+  screen to open: `open` says so, and `apps` lists it as `not started (no launcher activity: it has no screen to
+  open)`. The engine starts an app on its launcher activity alone, so such an app does not run for a bind either.
 - **A new build of the session's app takes the old one's place** on the device when it is launched again; the other
   apps run on. A device keeps the apps it was started with.
 - **A simulator alone has the home screen too, when the person presses Home**: its app goes to the background and the
