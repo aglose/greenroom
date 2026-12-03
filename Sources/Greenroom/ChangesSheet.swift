@@ -604,6 +604,7 @@ final class ChangesSheet: NSView, NSCollectionViewDataSource, NSCollectionViewDe
         self.session = session
         if changed || stale || run == nil {
             run?.cancel()
+            run?.onState = nil   // a run replaced here says nothing more to the sheet: its result is another session's
             tourRunner?.cancel()
             resetResult()
             if let c = controller { run = ChangesRun(session: session, controller: c); run?.onState = { [weak self] s in self?.stateChanged(s) } }
@@ -1329,6 +1330,8 @@ final class ChangesSheet: NSView, NSCollectionViewDataSource, NSCollectionViewDe
         Task { @MainActor [weak self] in
             guard let self else { return }
             if let b = await run.resolveBaseBuild() {
+                // The base can take minutes (a CI download): the sheet may be on another comparison by now.
+                guard self.run === run else { return }
                 self.refreshHeader()
                 self.fillLive()
                 self.close()
@@ -1366,6 +1369,7 @@ final class ChangesSheet: NSView, NSCollectionViewDataSource, NSCollectionViewDe
         Task { @MainActor [weak self] in
             guard let self, self.changeSet?.folder == set.folder, self.tourRunner == nil else { return }
             if let base = await run.resolveBaseBuild() {
+                guard self.run === run, self.changeSet?.folder == set.folder else { return }
                 self.refreshHeader()
                 self.fillLive()
                 self.launchTour(set: set, head: head, base: base)

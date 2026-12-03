@@ -860,6 +860,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     private func reloadSidebar() {
         sidebarPending = false
         if sidebarMoving != 0 { sidebarWaiting = true; return }
+        sessions.forgetShortcuts()
         let sims = Engine.shared.simulators
         // Built aside and swapped in at once: groups() can run the run loop (Git.available waits for xcode-select), and
         // the table laying out there would read rows it was never told about.

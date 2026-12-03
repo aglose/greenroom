@@ -546,7 +546,8 @@ final class ChangesRun {
         case .success:
             await evidence.awaitFiling(head)
             guard gen == generation else { return true }
-            if let set = await attempt() { state = .done(set); return true }
+            // Checked again after each wait: a comparison stopped or replaced meanwhile published its result anyway.
+            if let set = await attempt() { if gen == generation { state = .done(set) }; return true }
             return false
         }
     }
@@ -648,6 +649,7 @@ final class ChangesRun {
             mine = await snapshot()
         }
         // Walked, and not filed under the base's settings (signed in on one side only): compared as before.
+        guard gen == generation else { return true }
         guard let mine else { return false }
 
         let folder = evidence.changesFolder(head: head.key, base: "map-" + String(base.snapshot.commit.prefix(12)))

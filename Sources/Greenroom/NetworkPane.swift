@@ -258,6 +258,12 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         atPlayhead = nil
         selectedEvent = nil
         rules = []
+        // Each simulator numbers its requests from 1: the last one's #12 selected was this one's #12, showing the
+        // last one's headers and bodies.
+        revealing = true
+        table.deselectAll(nil)
+        shown = []
+        revealing = false
         reload()
         showDetail()
         refreshRules()
@@ -292,8 +298,17 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         empty.isHidden = !all.isEmpty
         revealing = true
         table.reloadData()
+        var lost = false
         if let id = selectedID, let i = shown.firstIndex(where: { $0.id == id }) { table.selectRowIndexes([i], byExtendingSelection: false) }
+        else if selectedID != nil {
+            // A filter hid it: the row left selected would be another request, which Mock and Fail would act on.
+            table.deselectAll(nil)
+            selectedEvent = nil
+            detail = nil
+            lost = true
+        }
         revealing = false
+        if lost { showDetail() }
         if atEnd, selectedID == nil, !shown.isEmpty { table.scrollRowToVisible(shown.count - 1) }
     }
 
@@ -440,7 +455,8 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
             return
         }
         sim.send("network detail \(its)") { [weak self] answer in
-            guard let self else { return }
+            // An answer for a request no longer shown (another device, another row) is not this one's.
+            guard let self, sim === self.simulator, self.selectedEvent?.id == e.id else { return }
             if answer.hasPrefix("error") { self.detailText.string = answer.replacingOccurrences(of: "error: ", with: ""); return }
             self.detail = (try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? [String: Any]
             self.showDetail()

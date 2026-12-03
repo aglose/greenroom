@@ -1788,9 +1788,20 @@ final class SessionsController {
     }
 
     func shortcutIndex(for s: Session) -> Int? {
-        guard let idx = orderedSessions().firstIndex(where: { $0.worktree.path == s.worktree.path }), idx < 9 else { return nil }
-        return idx + 1
+        if shortcuts == nil {
+            // Worked out once a turn of the run loop: every row's key, cell and tile asked for it, and each answer put
+            // every session in its group again, so a sidebar reload cost rows × sessions (and a column resize the same
+            // at each step). A reload starts afresh (`forgetShortcuts`).
+            var found: [String: Int] = [:]
+            for (i, o) in orderedSessions().prefix(9).enumerated() { found[o.worktree.path] = i + 1 }
+            shortcuts = found
+            DispatchQueue.main.async { [weak self] in self?.shortcuts = nil }
+        }
+        return shortcuts?[s.worktree.path]
     }
+
+    private var shortcuts: [String: Int]?
+    func forgetShortcuts() { shortcuts = nil }
 
     /// Everything a session's row shows, as one string: the sidebar rebuilds a row only when this changed.
     func rowKey(for s: Session) -> String {
