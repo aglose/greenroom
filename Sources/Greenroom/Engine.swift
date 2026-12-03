@@ -84,7 +84,7 @@ final class Engine {
         "--recipes-check", "--claude-check", "--recorder-check", "--replay-check", "--snapshots-check", "--tests-check",
         "--devhooks-check", "--arrange-check", "--resize-check", "--matrix-check", "--extras-check", "--mock-check",
         "--palette-check", "--motion-check", "--network-check", "--stage-check", "--visual-check", "--compare-check",
-        "--inspect-check", "--record-check", "--highlight-dialog-check",
+        "--inspect-check", "--record-check", "--highlight-dialog-check", "--bars-check",
     ]
 
     /// The `--<name>-check` on the command line, if this run is one. Not `--agent-check`, which only says the run is a
