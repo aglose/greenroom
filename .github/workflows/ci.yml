@@ -71,11 +71,9 @@ jobs:
       DEVELOPER_DIR: ${{ needs.changes.outputs.xcode || '/Applications/Xcode_26.3.app' }}/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Engine cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: build/engine-cache
-          key: engine-${{ hashFiles('engine.lock') }}
+      # No engine cache: bundle.sh fetches the engine while the app compiles, where it holds nothing up. In main's last
+      # eight runs, all in the Mac runner's VM, the cache took 29 to 61 s to restore before the build, or 15 to 71 s to
+      # save after the job.
       - name: Build, sign ad hoc, run the bundled test app
         env:
           GREENROOM_SWIFT_FLAGS: -Xswiftc -no-whole-module-optimization  # faster on the runner's 3 cores (bundle.sh)
