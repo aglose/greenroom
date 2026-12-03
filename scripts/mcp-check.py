@@ -1148,7 +1148,8 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
            and r["content"][0]["text"].startswith("FAIL"), json.dumps(r)[:400])
     r = a.rpc("tools/call", {"name": "network", "arguments": {"sim": sim}})["result"]
     expect("network answers its requests as data", isinstance(r.get("structuredContent", {}).get("requests"), list) and "total" in r["structuredContent"], json.dumps(r)[:300])
-    t, err = a.call("help", tool="check")
+    r = a.rpc("tools/call", {"name": "help", "arguments": {"tool": "check"}})["result"]
+    t, err = "\n".join(c["text"] for c in r.get("content", []) if c["type"] == "text"), bool(r.get("isError"))
     expect("help answers a tool in full: its whole description and its arguments' fields", not err and "criterion says which of the spec's criteria" in t and "    - modifier (string)" in t, t[:300])
 
     # A tool that proves a criterion decides from what it found, not from the words of its answer: every answer of

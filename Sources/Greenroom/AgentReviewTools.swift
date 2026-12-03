@@ -380,7 +380,8 @@ extension AgentTools {
         // (docs/AGENTS-INTERFACE.md, "What an agent cannot do"), and an absolute folder anywhere was taken, its files
         // of these names replaced.
         let realRoot = s.worktree.resolvingSymlinksInPath().standardizedFileURL.path
-        let inside = folder.path.hasPrefix(root + "/") && folder.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(realRoot + "/")
+        let real = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        let inside = real.hasPrefix(realRoot + "/")
         guard inside else {
             throw Failure(message: "folder \(ScreenNode.quote(given)) is outside the worktree: evidence is written only in it (default greenroom-evidence); copy the files elsewhere yourself")
         }
@@ -394,7 +395,7 @@ extension AgentTools {
             }
             result = try EvidenceExport.export(spec, build: build, criteria: indices, to: folder, crop: args["crop"] as? Bool == true)
         } catch { throw Failure(message: "the folder \(folder.path) could not be written: \(error.localizedDescription)") }
-        let shown = inside ? String(folder.path.dropFirst(root.count + 1)) : folder.path
+        let shown = folder.path.hasPrefix(root + "/") ? String(folder.path.dropFirst(root.count + 1)) : inside ? String(real.dropFirst(realRoot.count + 1)) : folder.path
         var lines = [result.files.isEmpty ? "no pictures to write: wrote only \(shown)/\(EvidenceExport.tableName)"
                                           : "wrote \(result.files.count) picture\(result.files.count == 1 ? "" : "s") and \(EvidenceExport.tableName) to \(shown) (links in the table are relative to it):"]
         lines.append(result.table)
