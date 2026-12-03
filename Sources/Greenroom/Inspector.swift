@@ -30,7 +30,7 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     private let composeRow = NSStackView()
     private let banner = NSTextField(wrappingLabelWithString: "")
     /// Whether each simulator's engine answers `ui` (apksim 0.77.0 and later), asked once when it is first followed.
-    private var uiSupport: [ObjectIdentifier: Bool] = [:]
+    private var uiSupport: [Int: Bool] = [:]
 
     private var feed: InspectorFeed?
     private var top: [Node] = []
@@ -270,17 +270,17 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     /// Asks the engine once whether it has the `ui` commands; the Compose layer is offered only where it does. An
     /// older engine answers `unknown command`.
     private func probeUI(_ sim: Simulator) {
-        let id = ObjectIdentifier(sim)
+        let id = sim.serial
         guard uiSupport[id] == nil else { return refreshLayers() }
         uiSupport[id] = false
         sim.send("ui rev") { [weak self, weak sim] answer in
             guard let self, let sim else { return }
-            self.uiSupport[ObjectIdentifier(sim)] = answer.hasPrefix("{")
+            self.uiSupport[sim.serial] = answer.hasPrefix("{")
             self.refreshLayers()
         }
     }
 
-    private var composeAvailable: Bool { simulator.map { uiSupport[ObjectIdentifier($0)] == true } ?? false }
+    private var composeAvailable: Bool { simulator.map { uiSupport[$0.serial] == true } ?? false }
 
     private func refreshLayers() {
         guard isViewLoaded else { return }
@@ -527,7 +527,7 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
             else if ui.names == "on", !named, !s.isEmpty { notes.append("Names reach what composes from now on: Recreate composes this screen again.") }
         }
         let composeKey = compose ? [ui.names, ui.recompositions, named ? "named" : "", notes.joined(separator: "\n")].joined(separator: "|") : ""
-        let state = ChromeState(sim: simulator.map(ObjectIdentifier.init), nodes: nodes, windows: windows, matches: d.matchCount, filter: filter,
+        let state = ChromeState(sim: simulator.map(\.serial), nodes: nodes, windows: windows, matches: d.matchCount, filter: filter,
                                 problems: s.problemCount, bounds: showsAllBounds, empty: top.isEmpty, reading: feed?.isReading ?? true, hasTree: !s.isEmpty,
                                 compose: composeKey, layer: layer)
         guard state != chromeShown else { return }
@@ -573,7 +573,7 @@ final class Inspector: NSViewController, NSOutlineViewDataSource, NSOutlineViewD
     }
 
     private struct ChromeState: Equatable {
-        var sim: ObjectIdentifier?
+        var sim: Int?
         var nodes, windows, matches: Int
         var filter: InspectorFilter
         var problems: Int

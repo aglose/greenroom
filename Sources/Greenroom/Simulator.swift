@@ -30,6 +30,12 @@ final class Simulator {
 
     let apk: URL
     let log: URL
+    /// A number of its own, never given again. An ObjectIdentifier is an address, which a simulator opened later can
+    /// get once a closed one is gone: panes kept by it gave the new simulator the old one's Offline or dark mode.
+    let serial = Simulator.nextSerial()
+    private static let serialLock = NSLock()
+    private static var lastSerial = 0
+    private static func nextSerial() -> Int { serialLock.lock(); defer { serialLock.unlock() }; lastSerial += 1; return lastSerial }
     private(set) var state: State = .starting { didSet { if state != oldValue { onState?(state); NotificationCenter.default.post(name: Self.stateChanged, object: self) } } }
     private(set) var control: ControlChannel?
     /// The picture's size, set on the frame reader's thread when a frame of another size arrives.
