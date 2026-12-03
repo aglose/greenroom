@@ -768,6 +768,13 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
   agent that neither built the session's app (`build`) nor declared its spec, while one that did still runs, is
   shown as checked "by a second agent". So a verifier that is to count as one runs as a session of its own and
   only launches, drives and checks.
+- **Tools that prove a criterion themselves.** `network` (with `expect_status`: a status a matching request must
+  have had, or `0` for none to have failed; without it, a 2xx and no failure), `accessibility` (`max_issues`,
+  default 0), `tests`, `snapshots`, `replay` and `changes` (`expect_unchanged`: no screen new, changed or gone) take
+  `criterion`, and `phase: "repro"`, too. They tick it from what they found, never from the words of their answer:
+  the requests the list matched, the run's results, the replay's outcome, the comparison's crashes and differences.
+  One still running, or a comparison that offered a base instead, ticks nothing and says so. `tests`, `snapshots`,
+  `replay` and `changes`, which name no simulator, tick only the calling session's criteria.
 - **`review`** (`summary`, `timeout_s` 10 to 1800, default 200) says the agent is done. The session is filed as
   Ready for review at once, whatever else is true of it, and the call waits. It answers `approved`, or
   `changes requested:` followed by the person's comments, one a line; a pinned comment adds
@@ -878,7 +885,9 @@ workflow, and the recipe it runs is told not to. The person can turn it off (Set
 **Calls on different simulators run at the same time.** Each simulator has a lane of its own, each `launch` waits
 in its target's, and an agent's other calls run in that agent's: an agent waiting in `wait_for` or `launch` does
 not hold up another agent's device. Two calls on one simulator still take turns, in the order they arrived.
-`build`, `changes`, `review`, `tests`, `snapshots` and `replay` wait beside everything, as before.
+`build`, `changes`, `review`, `tests`, `snapshots`, `replay` and `highlight` with `wait` wait beside everything, as
+before. One agent's own calls reach Greenroom one after another, through its `greenroom --mcp` helper: an agent
+holding a `build` or `review` call open waits for it before its next call starts.
 
 **A slow call says where its time went.** A call that waited more than 2 s before its tool began (for its turn, for
 git, for the app's main thread, or for its repository to be added), or took more than 30 s in all, leaves one line
