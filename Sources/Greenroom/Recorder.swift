@@ -400,16 +400,22 @@ final class ScreenRecording {
     }
 
     /// Finishes a simulator's recording and waits for the file (the simulator is being closed).
+    /// The simulator is closing: its recording is finished on the recorder's queue, not waited for. Waited for here,
+    /// on the main thread, a slow disk held the window up to 25 s (5 s of backlog and 20 s for the writer to finish).
     func finishSync(_ sim: Simulator) {
         guard let r = running.removeValue(forKey: ObjectIdentifier(sim)) else { return }
-        r.stopAndWait()
+        DispatchQueue.global(qos: .userInitiated).async(group: closing) { r.stopAndWait() }
     }
+
+    /// Recordings of closed simulators still being finished: the app quitting waits for them as for the rest.
+    private let closing = DispatchGroup()
 
     /// Finishes every recording and waits (the app is quitting). Never waits on the main queue.
     func stopAll() {
         let all = Array(running.values)
         running.removeAll()
         for r in all { r.stopAndWait() }
+        _ = closing.wait(timeout: .now() + 25)
     }
 }
 
