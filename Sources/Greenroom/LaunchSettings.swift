@@ -19,6 +19,8 @@ enum LaunchSettings {
     /// since the simulator would not show in Greenroom (or would hold another session's data) with them changed.
     static let reserved: [String: Int] = [
         "--headless": 0, "--window": 1, "--control": 1, "--control-token-file": 1, "--data-slots": 1, "--instrument": 1,
+        // A device's own: which apps share it, and which of them has no activity to start on (SharedDevice).
+        "--peer": 1, "--no-activity": 0,
     ]
 
     // MARK: Moving shared data

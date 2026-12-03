@@ -9,8 +9,9 @@ import AppKit
 /// service, uses its content provider and pings its receiver, with the peer in the background; the peer opened for no
 /// result is left with Back; Home shows the home screen with both apps' own icons, and an icon opens its app; then the same
 /// through the agent tools: `launch` with `with`, a `tap` whose answer says the other app came to the front, `apps`;
-/// and, with `quiet-app.apk` beside PEER (an app with no launcher activity, which `testapps/peerapp/build.sh` makes
-/// too), `apps open` by the package of an app that has not run, and on the app that has no screen (issue 220).
+/// and, with `quiet-app.apk` and `host-app.apk` beside PEER (an app with no launcher activity and one that binds its
+/// service in its first line, which `testapps/peerapp/build.sh` makes too), `apps open` by the package of an app that
+/// has not run and on the app with no screen (issue 220), and that app found and bound at the host's start (issue 219).
 /// One `[greenroom] shared: ok|FAIL ...` line a step, the window captured where there is something to see.
 enum SharedCheck {
     static func run(workbench wb: Workbench, dir: URL, apk: URL, peer: URL, capture: @escaping (URL) -> Void) {
@@ -230,21 +231,33 @@ enum SharedCheck {
             try? await Task.sleep(nanoseconds: 400_000_000)
             capture(dir.appendingPathComponent("3-agent.png"))
 
-            // 8. `apps open` by package for an app that has not run, and on an app with no screen (issue 220): the
-            // first answered "no app dev.apksim.peer on this device", the second ended while starting, exit 2.
-            guard hasQuiet else { finish() }
+            // 8. `apps open` by package for an app that has not run, and on an app with no launcher activity (issues
+            // 219, 220): the first answered "no app dev.apksim.peer on this device", the second ended while starting.
+            guard hasQuiet, Engine.shared.namesPeersAtLaunch else {
+                say("note: no quiet-app.apk, or an engine before 0.81.0 (\(Engine.shared.version)): the steps for an app with no launcher activity are left out")
+                finish()
+            }
             if let shown = SharedDevice.all.first?.shown { wb.close(device: shown) }
             expect(await wait("the device to close", 30, { Engine.shared.simulators.isEmpty && SharedDevice.all.isEmpty }), "the agent's device is closed")
             let three = await tool("launch", ["apk": apk.path, "with": [peer.path, quiet.path]])
             expect(three.contains("shares its device with"), "launch with two other apps: \(three.split(separator: "\n").first ?? "")")
+            let named = Engine.shared.simulators.first?.options ?? []
+            expect(named.contains("--peer") && named.contains(peer.path) && named.contains(quiet.path), "the launched app was told of the other two at its launch (--peer)")
             let waiting = await tool("apps", [:])
             expect(waiting.contains("device of 3 apps") && waiting.contains("Peer | not started (apps open starts it)")
-                   && waiting.contains("quiet-app | not started (no launcher activity: it has no screen to open)"),
-                   "apps lists the app with no launcher activity as one with no screen: \(waiting.replacingOccurrences(of: "\n", with: " / "))")
+                   && waiting.contains("quiet-app | not started (no launcher activity: another app's bind, or apps open, starts it in the background)"),
+                   "apps lists the app with no launcher activity as one that starts in the background: \(waiting.replacingOccurrences(of: "\n", with: " / "))")
             let noScreen = await tool("apps", ["action": "open", "app": "dev.apksim.quiet"])
-            expect(noScreen.hasPrefix("FAILED: quiet-app has no screen to open") && noScreen.contains("no launcher activity"),
-                   "apps open on it, by its package, says it has no screen: \(noScreen)")
-            expect(Engine.shared.simulators.count == 1 && SharedDevice.all.first?.front?.apk == apk, "and nothing was started for it: the test app is in front still")
+            expect(noScreen.contains("runs in the background: it has no launcher activity") && !noScreen.hasPrefix("FAILED"),
+                   "apps open on it, by its package, starts it in the background and says it has no screen: \(noScreen.split(separator: "\n").first ?? "")")
+            let quietSim = SharedDevice.all.first?.apps.last?.simulator
+            expect(Engine.shared.simulators.count == 2 && quietSim?.state == .running && quietSim?.options.contains("--no-activity") == true
+                   && SharedDevice.all.first?.front?.apk == apk, "it runs with no activity, and the test app is in front still")
+            expect((await ask(quietSim ?? first, "activity")) == "none", "its engine has no activity, and stays")
+            _ = await tool("apps", ["action": "home"])
+            wb.stage.layoutSubtreeIfNeeded()
+            expect(await wait("the home screen", 15, { tile()?.homeShown?.shownIcons.map(\.label) == ["ComposeApp", "Peer"] }),
+                   "the home screen has no icon for it, as a device's has none: \(tile()?.homeShown?.shownIcons.map(\.label) ?? [])")
             let byPackage = await tool("apps", ["action": "open", "app": "dev.apksim.peer"])
             expect(byPackage.contains("is in front") && byPackage.contains("sees the test app: no") && SharedDevice.all.first?.front?.apk == peer,
                    "apps open by the package of an app that has not run starts it in front: \(byPackage.split(separator: "\n").first ?? "")")
@@ -252,6 +265,29 @@ enum SharedCheck {
             expect(unknown.hasPrefix("FAILED: no app dev.apksim.nobody on this device"), "a package no app here has is still refused: \(unknown)")
             try? await Task.sleep(nanoseconds: 400_000_000)
             capture(dir.appendingPathComponent("4-agent-by-package.png"))
+
+            // 9. Issue 219: an app that targets 28, names nobody in <queries>, and looks for its companion app and
+            // binds its service in its first line. It was told of the others only once it ran, so that line found
+            // nothing ("installed no, bind false"), and the companion, which has no launcher activity, could not start.
+            let host = peer.deletingLastPathComponent().appendingPathComponent("host-app.apk")
+            guard fm.isReadableFile(atPath: host.path) else {
+                say("note: no host-app.apk beside the peer (testapps/peerapp/build.sh makes it): the app that binds at its start is left out")
+                finish()
+            }
+            if let shown = SharedDevice.all.first?.shown { wb.close(device: shown) }
+            expect(await wait("the device to close", 30, { Engine.shared.simulators.isEmpty && SharedDevice.all.isEmpty }), "the device of three is closed")
+            let hosted = await tool("launch", ["apk": host.path, "with": [quiet.path]])
+            expect(hosted.contains("shares its device with"), "the host app is launched with its companion: \(hosted.split(separator: "\n").first ?? "")")
+            let hostSim = SharedDevice.all.first?.apps.first?.simulator
+            expect(await wait("the host's first line", 30, { await on(hostSim, "at start: installed yes, bind true") }),
+                   "in its first activity's onCreate the host app saw its companion and its bind was taken")
+            expect(await wait("the service", 120, { await on(hostSim, "at start connected: dev.apksim.peer.PeerService") }),
+                   "and the companion's service connected: it was started for the bind, with no activity")
+            let companions = await tool("apps", [:])
+            expect(companions.contains("in front: Host") && companions.range(of: #"\| s\d+ in the background \| .*quiet-app\.apk"#, options: .regularExpression) != nil,
+                   "apps lists the companion as running in the background: \(companions.replacingOccurrences(of: "\n", with: " / "))")
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            capture(dir.appendingPathComponent("5-bound-at-start.png"))
             finish()
         }
     }

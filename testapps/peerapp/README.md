@@ -20,6 +20,11 @@ engine's test app asks more of it, copy the fixture again: the two must agree, t
 (`AndroidManifest-quiet.xml`) has **PeerService** and nothing else, so no launcher activity. `--shared-check` takes
 it from the peer's folder for what `apps` says of an app with no screen.
 
+And `host-app.apk`: the package `dev.apksim.host` (`AndroidManifest-host.xml`, `src-host`), which targets 28, names
+no app in `<queries>`, and in its first activity's `onCreate` looks for `dev.apksim.quiet` and binds its service, as
+an app that depends on a companion app does. Its screen says what that first line saw (`at start: installed yes,
+bind true`) and whether the service connected. `--shared-check` launches it with the quiet app (issue 219).
+
 ```bash
 testapps/peerapp/build.sh /tmp/peerapp          # prints /tmp/peerapp/peer-app.apk
 .build/debug/Greenroom --background --shared-check "$(mktemp -d)" "$GREENROOM_APK" /tmp/peerapp/peer-app.apk

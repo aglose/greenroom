@@ -37,6 +37,10 @@ final class SharedDevice {
         fileprivate(set) var icon: NSImage?
         /// The icon's bytes, to tell a picture that is the app's own from one every app is given (`ownIcon`).
         fileprivate var iconBytes: Data?
+        /// Whether its APK has a launcher activity, read from the file off the main thread when the device is made;
+        /// nil until then, and when it cannot be told. An app without one (services, providers and receivers alone)
+        /// has no screen to open: it is not on the home screen, and it is started with no activity (issue 219).
+        fileprivate(set) var hasLauncher: Bool?
         var isRunning: Bool { simulator?.state == .running }
         var isAlive: Bool { simulator?.isAlive == true }
 
@@ -126,7 +130,38 @@ final class SharedDevice {
         options = alone ? first.options : Self.deviceOptions(first.options)
         self.start = start
         for app in apps { loadKept(app) }
+        // The first app runs, so it has an activity to start on. The others' manifests are read aside.
+        mine.hasLauncher = true
+        for app in apps where app !== mine {
+            let apk = app.apk
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak app] in
+                let has = APKIdentity.hasLauncher(of: apk)
+                DispatchQueue.main.async {
+                    guard let self, let app, app.apk == apk, app.hasLauncher == nil else { return }
+                    app.hasLauncher = has
+                    if has == false { self.changedNow() }   // the home screen leaves it out
+                }
+            }
+        }
         attach(mine, first)
+    }
+
+    /// The launch options that name a device's other apps to one of them (`--peer`), so its PackageManager has them
+    /// from its first line; none for an engine that has no such option.
+    static func peerOptions(_ others: [URL]) -> [String] {
+        Engine.shared.namesPeersAtLaunch ? others.flatMap { ["--peer", $0.path] } : []
+    }
+
+    /// The same for one of this device's apps: the others, as they are now.
+    func peerOptions(for app: App) -> [String] {
+        Self.peerOptions(apps.filter { $0 !== app }.map(\.apk))
+    }
+
+    /// Whether an app has no launcher activity. Read here, once, when it was not yet read aside: an app is started a
+    /// moment after its device is made only by another app that binds it in its first line.
+    func hasNoLauncher(_ app: App) -> Bool {
+        if app.hasLauncher == nil { app.hasLauncher = APKIdentity.hasLauncher(of: app.apk) }
+        return app.hasLauncher == false
     }
 
     /// Of a simulator's launch options, the ones that make the device what it is: the others (its data, its recorder,
@@ -165,11 +200,24 @@ final class SharedDevice {
     @discardableResult
     func open(_ app: App) -> Bool { bring(app, by: nil) }
 
+    /// Starts an app where it is not in front, as a bind of its service does: for an app with no launcher activity,
+    /// which has no screen to bring there. Says whether it runs, or is on its way.
+    @discardableResult
+    func startBehind(_ app: App) -> Bool {
+        guard launch(app) else { return false }
+        changedNow()
+        return true
+    }
+
     /// Starts an app's simulator when it has none that runs or is on its way. It is not brought to the front by this:
     /// once it is up it is sent `home` unless it is the front app by then (`ready`).
     private func launch(_ app: App) -> Bool {
         if app.isAlive { return true }
         let old = app.simulator
+        // The other apps are named at the launch, and an app with no launcher activity starts with none: the engine
+        // refused to start one otherwise (issue 219).
+        var options = options + peerOptions(for: app)
+        if Engine.shared.namesPeersAtLaunch, hasNoLauncher(app) { options.append("--no-activity") }
         guard let sim = start(app.apk, options) else { return false }
         app.simulator = sim
         if let old {   // one that ended: the new one takes its place in the list, and its tile

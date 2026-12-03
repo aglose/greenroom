@@ -59,7 +59,8 @@ final class HomeScreenView: NSView {
 
     /// Shows a device's apps: the views of the ones already shown are kept.
     func show(_ device: SharedDevice) {
-        let list = device.apps
+        // An app with no launcher activity has no icon, as on a device's home screen: there is no screen to open.
+        let list = device.apps.filter { $0.hasLauncher != false }
         if list.count != apps.count || zip(list, apps).contains(where: { $0 !== $1 }) {
             buttons.forEach { $0.removeFromSuperview() }
             buttons = list.map { app in

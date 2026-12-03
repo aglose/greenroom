@@ -589,8 +589,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     /// under it, so the device has its size and shape at once; the others start when their icons are clicked.
     @discardableResult
     func openTogether(_ apks: [URL], options: [String] = []) -> SharedDevice? {
-        guard let first = apks.first, let sim = open(first, remember: true, options: options) else { return nil }
-        let device = share(sim, with: Array(apks.dropFirst()))
+        let others = Array(apks.dropFirst())
+        guard let first = apks.first, let sim = open(first, remember: true, options: options + SharedDevice.peerOptions(others)) else { return nil }
+        let device = share(sim, with: others)
         device.home()
         return device
     }

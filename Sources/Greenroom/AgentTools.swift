@@ -863,6 +863,8 @@ final class AgentTools {
 
         if data != nil, fresh || options.contains("--fresh") { throw Failure(message: "data and fresh do not go together: one starts on saved data, the other on none") }
         let others = try together(args)
+        // The apps it shares its device with are named to it at its launch: it has them from its first line (issue 219).
+        options += SharedDevice.peerOptions(others)
 
         // The session this connection is tied to, as it is now (its build may be newer than when it was tied).
         let session: Session? = connection.session.flatMap { s in DispatchQueue.main.sync { self.workbench?.sessions.session(atWorktree: s.worktree) } }
@@ -938,7 +940,10 @@ final class AgentTools {
                 DispatchQueue.main.sync {
                     if let old = self.workbench?.sessions.simulator(for: session) {
                         // On a device it shares with other apps, the new build takes the old one's place among them.
-                        if let device = SharedDevice.of(old), let app = device.app(of: old) { device.replacing(app); shared = (device, app) }
+                        if let device = SharedDevice.of(old), let app = device.app(of: old) {
+                            device.replacing(app); shared = (device, app)
+                            if !options.contains("--peer") { options += device.peerOptions(for: app) }   // the device's apps, when `with` names none again
+                        }
                         Engine.shared.close(old); replaced = old; note = " (replaced the session's running simulator; its data is kept)"
                     }
                 }

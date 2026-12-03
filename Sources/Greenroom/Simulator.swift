@@ -103,8 +103,24 @@ final class Simulator {
     var onPerform: ((SimulatorInput) -> Void)?
     /// What the engine prints for the system of a device several apps share, less its mark (`start ID INTENT APK`, an
     /// intent of the app's for another app; `result TOKEN CODE DATA`, its answer to one handed to it): SharedDevice
-    /// passes it on. Main thread, in the order printed.
-    var onSystem: ((String) -> Void)?
+    /// passes it on. Main thread, in the order printed. What was printed before anything listened is handed over when
+    /// something does: an app launched with the other apps named (`--peer`) can bind one's service in its first
+    /// line, before the device that carries the bind is made of its simulator (issue 219).
+    var onSystem: ((String) -> Void)? {
+        didSet {
+            guard onSystem != nil, !unheard.isEmpty else { return }
+            let lines = unheard
+            unheard = []
+            // In its turn, not inside the assignment: the device is not whole yet while it attaches itself, and a
+            // line printed from now on is queued behind this.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let heard = self.onSystem else { return }
+                lines.forEach(heard)
+            }
+        }
+    }
+    /// System lines nothing listened to yet (main thread). An app alone prints none, so this stays empty for it.
+    private var unheard: [String] = []
     /// Each command as it is sent to the engine (main thread): a device several apps share follows by it which of them
     /// went to the background, came back, or may have left its last screen.
     var onSent: ((String) -> Void)?
@@ -414,7 +430,10 @@ final class Simulator {
             // What the app shows in its notifications changed (`notifications watch`): every simulator's, not only one
             // of a device several apps share.
             if said == "notifications" { DispatchQueue.main.async { [weak self] in self?.readNotifications() }; return }
-            DispatchQueue.main.async { [weak self] in self?.onSystem?(said) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if let heard = self.onSystem { heard(said) } else if self.unheard.count < 64 { self.unheard.append(said) }
+            }
         } else if let restart = Self.restart(line) {
             switch restart {
             case .launchedAgain:

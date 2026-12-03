@@ -9,7 +9,7 @@ extension AgentTools {
             + "An intent of one app for another's exported activity (startActivity, startActivityForResult) opens that app in front, and its "
             + "result goes back to the app that asked; a bind of another app's service, a use of its content provider or a broadcast for it "
             + "reaches it in the background, started for it when it does not run. action list (default); open brings app to the front, starting it when it does not run, "
-            + "and answers with its screen (an app with no launcher activity has none, and open says so); home shows the home screen, where the person opens an app by its icon.", schema([
+            + "and answers with its screen (an app with no launcher activity has none: open starts it in the background); home shows the home screen, where the person opens an app by its icon.", schema([
             "action": ["type": "string", "enum": ["list", "open", "home"]],
             "app": ["type": "string", "description": "for open: the app's label, its APK's file name, its package, or its simulator's id (s2)"],
         ])),
@@ -51,12 +51,28 @@ extension AgentTools {
                 device.app(named: want) ?? device.apps.first { app in app.simulator.map { self.id($0) == want } ?? false }
             } ?? self.app(packaged: want, on: device)
             guard let app = found else { throw Failure(message: "no app \(want) on this device: " + names(device)) }
-            // The engine starts an app on its launcher activity and on no other: one without (services, providers and
-            // receivers alone) ended while starting, exit 2, which read as a crash (issue 220). Said before it is started.
-            let waits: (apk: URL, label: String)? = DispatchQueue.main.sync { app.isAlive ? nil : (app.apk, app.label) }
-            if let waits, APKIdentity.hasLauncher(of: waits.apk) == false {
-                throw Failure(message: "\(waits.label) has no screen to open: \(waits.apk.lastPathComponent) has no launcher activity. "
-                    + "The engine (\(Engine.shared.version)) starts an app on that activity alone, so it cannot run this one, for another app's bind either")
+            // An app with no launcher activity (services, providers and receivers alone) has no screen to bring to
+            // the front: it is started in the background, as a bind of its service starts it (issues 219, 220). An
+            // engine before 0.81.0 could not start one at all: it ended while starting, exit 2, which read as a crash.
+            let its: (apk: URL, label: String) = DispatchQueue.main.sync { (app.apk, app.label) }
+            if APKIdentity.hasLauncher(of: its.apk) == false {
+                guard Engine.shared.namesPeersAtLaunch else {
+                    throw Failure(message: "\(its.label) has no screen to open: \(its.apk.lastPathComponent) has no launcher activity. "
+                        + "The engine (\(Engine.shared.version)) starts an app on that activity alone, so it cannot run this one, for another app's bind either")
+                }
+                let behind: Simulator? = DispatchQueue.main.sync {
+                    guard device.startBehind(app) else { return nil }
+                    device.forgetNews()
+                    return app.simulator
+                }
+                guard let behind else { throw Failure(message: "Greenroom could not start \(its.apk.lastPathComponent)") }
+                try waitUntilRuns(behind, name: its.apk.lastPathComponent)
+                // It may show an activity all the same, one another app's intent started: then it opens as any app.
+                if behind.sendSync("activity", timeout: 60) == "none" {
+                    let label = DispatchQueue.main.sync { app.label }
+                    return "\(id(behind)) \(label) runs in the background: it has no launcher activity, so no screen to bring to the front. "
+                        + "The other apps' binds, content providers and broadcasts reach it\n" + listing(device)
+                }
             }
             let opened: Simulator? = DispatchQueue.main.sync {
                 guard device.open(app) else { return nil }
@@ -103,7 +119,7 @@ extension AgentTools {
     /// A device's apps, a line each: its label, its simulator, where it stands, its APK.
     private func listing(_ device: SharedDevice) -> String {
         // The apps that wait to be opened and have no launcher activity, from their APKs' manifests, read before the
-        // main thread is asked: `open` refuses them, so the list does not offer it.
+        // main thread is asked: `open` has no screen of theirs to bring to the front, and the list says so.
         let waiting = DispatchQueue.main.sync { device.apps.filter { $0.simulator == nil }.map(\.apk) }
         let screenless = Set(waiting.filter { APKIdentity.hasLauncher(of: $0) == false }.map(\.path))
         return DispatchQueue.main.sync {
@@ -117,7 +133,9 @@ extension AgentTools {
                     default: where_ = "\(self.id(sim)) " + (device.front === app ? "in front" : "in the background")
                     }
                 } else {
-                    where_ = screenless.contains(app.apk.path) ? "not started (no launcher activity: it has no screen to open)" : "not started (apps open starts it)"
+                    where_ = !screenless.contains(app.apk.path) ? "not started (apps open starts it)"
+                        : Engine.shared.namesPeersAtLaunch ? "not started (no launcher activity: another app's bind, or apps open, starts it in the background)"
+                        : "not started (no launcher activity: it has no screen to open)"
                 }
                 return "\(app.label) | \(where_) | \(app.apk.path)"
             }).joined(separator: "\n")
@@ -158,7 +176,11 @@ extension AgentTools {
             guard let workbench = self.workbench else { return "" }
             let device = workbench.share(sim, with: others)
             device.forgetNews()
-            let with = " | shares its device with \(device.apps.dropFirst().map(\.label).joined(separator: ", "))"
+            var with = " | shares its device with \(device.apps.dropFirst().map(\.label).joined(separator: ", "))"
+            // It ran before it had a device to share: the others are told to it now, not at its launch.
+            if Engine.shared.namesPeersAtLaunch, !sim.options.contains("--peer") {
+                with += " (it was running already, so it knows them from now on and not from its start: launch it again for that)"
+            }
             guard Engine.shared.passesIntents else {
                 return with + " (apps lists and opens them; this engine, \(Engine.shared.version), passes no intents between apps: apksim 0.78.0 and later does)"
             }
