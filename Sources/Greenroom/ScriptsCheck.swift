@@ -252,6 +252,10 @@ enum ScriptsCheck {
                 """
             r = await propose("proposed.sh", body1, ["GR_CHECK_SECRET", "GR_CHECK_OTHER"])
             expect("a proposal waits for the owner", !r.failed && r.text.contains("waits for the owner") && store.pending.map(\.name) == ["proposed.sh"], r.text)
+            // The person is told in the window, and stays told until they answer (#224).
+            expect("the top bar says it waits, and the toast what for", await wait("the scripts chip", 10, {
+                wb.scriptsText == "proposed.sh to approve" && wb.toast.text.contains("An agent proposed the script proposed.sh: to check")
+            }), "\(wb.scriptsText ?? "no chip") | \(wb.toast.text)")
             expect("... and is no script yet", !fm.fileExists(atPath: Scripts.folder.appendingPathComponent("proposed.sh").path))
             r = await call("run_script", ["name": "proposed.sh"])
             expect("... that run_script refuses", r.failed && r.text.contains("no script proposed.sh"), r.text)
@@ -275,6 +279,7 @@ enum ScriptsCheck {
                 model.ticked = ["GR_CHECK_SECRET"]
                 model.approve()
                 expect("approving takes it out of what waits", model.problem == nil && store.pending.isEmpty, model.problem ?? "")
+                expect("... and out of the top bar", await wait("the chip to go", 10, { wb.scriptsText == nil }), wb.scriptsText ?? "")
             }
             let proposed = Scripts.Script(url: Scripts.folder.appendingPathComponent("proposed.sh"), fromWorktree: false)
             expect("an approved proposal may be run by agents", Scripts.approval(proposed) == .yes)
@@ -293,8 +298,22 @@ enum ScriptsCheck {
             let shownTwo = store.pending.first
             r = await propose("proposed.sh", head + "echo three\n")
             expect("an edited proposal waits again, the approved one as it was", r.text.contains("in place of") && Scripts.approval(proposed) == .yes && ((try? String(contentsOf: proposed.url, encoding: .utf8)) == body1), r.text)
+            let toldReplaced = await wait("the toast", 10, { wb.toast.text.contains("An agent replaced the script proposed.sh that waits: to check") })
+            expect("... which the person is told replaced the one that waited", toldReplaced && store.pending.first?.replaced == true && shownTwo?.replaced == false
+                && store.pending.first.map(ScriptsChip.line)?.hasSuffix("(replaces the one that waited)") == true, wb.toast.text)
+            (NSApp.delegate as? AppDelegate)?.captureWindow(to: dir.appendingPathComponent("scripts-chip-replaced.png"))
+            r = await propose("second.sh", head + "echo second\n")
+            expect("two that wait are counted in the top bar", await wait("the count", 10, { wb.scriptsText == "2 scripts to approve" }), wb.scriptsText ?? "no chip")
+            // The window as the person sees it, for whoever looks at this check's pictures.
+            (NSApp.delegate as? AppDelegate)?.captureWindow(to: dir.appendingPathComponent("scripts-chip-two.png"))
+            if let second = store.pending.first(where: { $0.name == "second.sh" }) { store.decline(second) }
+            expect("... and one answered leaves the other", await wait("the count", 10, { wb.scriptsText == "proposed.sh to approve" }), wb.scriptsText ?? "no chip")
+            let threeID = store.pending.first?.id
+            r = await propose("proposed.sh", head + "echo three\n")
+            expect("the same proposal again replaces nothing", !r.failed && !r.text.contains("in place of") && store.pending.map(\.id) == [threeID].compactMap { $0 } && store.pending.first?.replaced == true, r.text)
             if let shownTwo {
                 try? store.accept(shownTwo, variables: ["GR_CHECK_OTHER"])
+                expect("... and once what it replaced is approved, it replaces nothing", store.pending.first?.replaced == false)
                 expect("approving writes what was shown, not what came since", (try? String(contentsOf: proposed.url, encoding: .utf8)) == shownTwo.body && store.pending.first?.body.contains("three") == true)
                 expect("... and a variable it did not name is not given", (try? Scripts.grant("proposed.sh"))??.variables == [])
             } else { expect("the edit waits", false) }

@@ -972,8 +972,9 @@ in a worktree's `.greenroom/scripts` are the person's to run, never an agent's.
 ### Proposing a script
 
 Where no script does what is needed, an agent may propose one: `propose_script` (`name`, `body`, `variables`, `reads`,
-`why`). It is kept apart from the scripts that can run, its session is filed under **Needs you**, and Settings >
-Scripts lists it. The person reads the whole of it in one window, opened from either place, ticks which of the named
+`why`). It is kept apart from the scripts that can run, its session is filed under **Needs you**, a toast gives its
+name and `why` (and says when it replaced one that waited), the top bar shows what waits until each is answered, and
+Settings > Scripts lists it. The person reads the whole of it in one window, opened from any of these, ticks which of the named
 variables it gets (a secret one is never ticked for them) and which of the named fields of the app's traffic it reads
 (none is ticked for them), and approves or declines. The agent hears which with its next answer,
 and `scripts` says what still waits. The same proposal is not asked again once declined.
