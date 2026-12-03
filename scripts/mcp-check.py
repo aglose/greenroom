@@ -2381,6 +2381,10 @@ def history_mode():
     print(f"mcp-check --history: {len(failures)} failed" if failures else "mcp-check --history: all passed")
     sys.exit(1 if failures else 0)
 
+# Stopped from outside: scripts/bundle.sh runs --sessions beside its other checks and stops it when one of them fails.
+# End as an interruption does, through the mode's finally, which quits the app it started and removes its folder.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
 if "--restart" in sys.argv:
     restart_mode()
 if "--history" in sys.argv:

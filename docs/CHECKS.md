@@ -56,7 +56,8 @@ GREENROOM_STATE=DIR/state EXE --background --agent-check --<name>-check DIR   # 
 - A check with a window shows it on this Mac. With the screen locked the pictures it saves are Core Animation's
   drawing, without the video.
 - One at a time, and not beside another Greenroom that is walking: the checks that only look wait a fixed time
-  for a simulator, and a walk shares the Mac's simulators with every other walk on it.
+  for a simulator, and a walk shares the Mac's simulators with every other walk on it. `scripts/bundle.sh --check`
+  runs `mcp-check.py --sessions`, which walks, beside its other checks: none of them walks or only looks.
 
 ## The checks
 

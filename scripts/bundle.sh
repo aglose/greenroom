@@ -162,21 +162,8 @@ if [[ -n "$CHECK" ]]; then
   # The signatures, and the training app run through the app twice.
   "$ROOT/scripts/smoke.sh" "$APP"
   if [[ "$CHECK" == smoke ]]; then echo "smoke: ok (the rest of --check was not run)"; exit 0; fi
-  # The agent interface, as an agent uses it.
-  CONNECT_DIR=; PLAIN_STATE=; SCRIPTS_DIR=; WAITING_DIR=; ATTENTION_DIR=; REVIEW_DIR=
-  trap 'rm -rf "$CONNECT_DIR" "$PLAIN_STATE" "$SCRIPTS_DIR" "$WAITING_DIR" "$ATTENTION_DIR" "$REVIEW_DIR"' EXIT   # the temporary folders go on failure too
-  # Per-device app data, variables (in memory) and scripts with gr, against real simulators, in a state folder of its own.
-  SCRIPTS_DIR=$(mktemp -d /tmp/grscripts.XXXXXX)
-  scripts_out=$("$C/MacOS/Greenroom" --background --scripts-check "$SCRIPTS_DIR" "$C/Resources/engine-testapp.apk" | grep '^\[greenroom\] scripts:' || true)
-  echo "$scripts_out" | grep -E 'FAIL|done|failed' || true
-  grep -q 'scripts: done' <<< "$scripts_out" || { echo "error: the scripts check failed"; echo "$scripts_out"; exit 1; }
-  APKSIM_HOME="$SCRIPTS_DIR/scripts-check/engine-state/engine" "$C/Resources/engine/apksim" --stop-standbys >/dev/null 2>&1 || true
-  # (A state folder of its own: another copy of the app on this Mac must not be met halfway through.)
-  PLAIN_STATE=$(mktemp -d /tmp/grplain.XXXXXX)
-  GREENROOM_STATE="$PLAIN_STATE" "$ROOT/scripts/mcp-check.py" "$C/MacOS/Greenroom" "$C/Resources/engine-testapp.apk"
-  # Connect Claude Code, against a stand-in claude (the real one is never run).
-  CONNECT_DIR=$(mktemp -d /tmp/grconnect.XXXXXX)
-  "$C/MacOS/Greenroom" --connect-check "$CONNECT_DIR" | tail -3
+  # The checks from made-up answers first, seconds in all, with nothing beside them: git's and Claude Code's
+  # sessions' time themselves.
   # The stage's "Can't reach" notice: which addresses it names and why, from made-up network rows.
   "$C/MacOS/Greenroom" --unreachable-check | tail -1
   # The body a screen is drawn in: fixed landscape displays keep their corners, a turned phone stays a phone.
@@ -197,6 +184,31 @@ if [[ -n "$CHECK" ]]; then
   "$C/MacOS/Greenroom" --git-check | tail -1
   # Claude Code's sessions, thousands of them: joining them and reading them again cost in step with their number.
   "$C/MacOS/Greenroom" --claude-scale-check | tail -1
+  # The agent interface, as an agent uses it.
+  CONNECT_DIR=; PLAIN_STATE=; SCRIPTS_DIR=; WAITING_DIR=; ATTENTION_DIR=; REVIEW_DIR=; SUMMARY_DIR=; SESSIONS_LOG=; SESSIONS=
+  # The temporary folders go on failure too. A sessions check still running is stopped, and waited for while its own
+  # cleanup quits its app and removes its folder.
+  trap 'if [[ -n "$SESSIONS" ]]; then kill "$SESSIONS" 2>/dev/null || true; wait "$SESSIONS" 2>/dev/null || true; fi
+        rm -rf "$CONNECT_DIR" "$PLAIN_STATE" "$SCRIPTS_DIR" "$WAITING_DIR" "$ATTENTION_DIR" "$REVIEW_DIR" "$SUMMARY_DIR" "$SESSIONS_LOG"' EXIT
+  # The agent tied to its worktree's session: two worktrees, a state folder of its own. In main's build job on GitHub's
+  # Macs it took 10:50 of 21 minutes, after 4:05 of the checks below. It runs beside them, and its lines are printed
+  # when it is over. It walks, and none of them walks or only looks (docs/CHECKS.md): a check that does goes after the
+  # wait for it.
+  SESSIONS_LOG=$(mktemp /tmp/grsessions.XXXXXX)
+  "$ROOT/scripts/mcp-check.py" "$C/MacOS/Greenroom" "$C/Resources/engine-testapp.apk" --sessions > "$SESSIONS_LOG" 2>&1 &
+  SESSIONS=$!
+  # Per-device app data, variables (in memory) and scripts with gr, against real simulators, in a state folder of its own.
+  SCRIPTS_DIR=$(mktemp -d /tmp/grscripts.XXXXXX)
+  scripts_out=$("$C/MacOS/Greenroom" --background --scripts-check "$SCRIPTS_DIR" "$C/Resources/engine-testapp.apk" | grep '^\[greenroom\] scripts:' || true)
+  echo "$scripts_out" | grep -E 'FAIL|done|failed' || true
+  grep -q 'scripts: done' <<< "$scripts_out" || { echo "error: the scripts check failed"; echo "$scripts_out"; exit 1; }
+  APKSIM_HOME="$SCRIPTS_DIR/scripts-check/engine-state/engine" "$C/Resources/engine/apksim" --stop-standbys >/dev/null 2>&1 || true
+  # (A state folder of its own: another copy of the app on this Mac must not be met halfway through.)
+  PLAIN_STATE=$(mktemp -d /tmp/grplain.XXXXXX)
+  GREENROOM_STATE="$PLAIN_STATE" "$ROOT/scripts/mcp-check.py" "$C/MacOS/Greenroom" "$C/Resources/engine-testapp.apk"
+  # Connect Claude Code, against a stand-in claude (the real one is never run).
+  CONNECT_DIR=$(mktemp -d /tmp/grconnect.XXXXXX)
+  "$C/MacOS/Greenroom" --connect-check "$CONNECT_DIR" | tail -3
   # The window's checks below print their failing steps too (a lone "FAIL" said nothing of which), and their verdict.
   # The stage with no device on it: it waits for an agent, and File > Run an APK… is the only drop target.
   WAITING_DIR=$(mktemp -d /tmp/grwaiting.XXXXXX)
@@ -210,8 +222,10 @@ if [[ -n "$CHECK" ]]; then
   # The Summary window's record: what a session took, the person's time by a clock the check moves, issues from a stand-in gh.
   SUMMARY_DIR=$(mktemp -d /tmp/grsummary.XXXXXX)
   GREENROOM_STATE="$SUMMARY_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --summary-check "$SUMMARY_DIR" | awk '/FAIL|timed out/ || /check: PASS/'
-  # The agent tied to its worktree's session: two worktrees, a state folder of its own.
-  "$ROOT/scripts/mcp-check.py" "$C/MacOS/Greenroom" "$C/Resources/engine-testapp.apk" --sessions
   # The Claude Code plugin: its manifests, and its launcher script serving MCP through this app.
   "$ROOT/scripts/plugin-check.py" "$APP"
+  sessions_exit=0; wait "$SESSIONS" || sessions_exit=$?
+  SESSIONS=
+  cat "$SESSIONS_LOG"
+  [[ $sessions_exit == 0 ]] || { echo "error: mcp-check --sessions failed"; exit 1; }
 fi
