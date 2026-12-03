@@ -60,7 +60,9 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}  # also when `changes` failed
     runs-on: ${{ fromJSON(needs.changes.outputs.runner || '"macos-15"') }}  # the owner's Mac when it is free
-    timeout-minutes: 30
+    # 30 was too few from #210 on: every check passed and the job was cancelled in its last step, the privacy check,
+    # at 30 min (pull requests 210, 213 and 214, and main at 0e4a70e). The agent check alone took 15 min there.
+    timeout-minutes: 45
     # The image's default Xcode is 16.4 (Swift 6.1, the macOS 15 SDK). The app is written and tried against Xcode 26
     # (README: Building), and a release built with the older one is another app: other system controls, another
     # compiler. A version the image no longer has fails the first step that needs a compiler, by name. The owner's
