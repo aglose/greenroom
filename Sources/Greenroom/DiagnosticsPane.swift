@@ -141,11 +141,16 @@ final class DiagnosticsPane: NSView {
     func follow(_ sim: Simulator?) {
         if sim !== simulator, let old = auditSimulator { clearAudit(on: old, message: "Not run yet.") }
         simulator = sim
+        // Nothing to audit with no device: the button stayed lit and did nothing, beside the last device's figures.
+        auditButton.isEnabled = sim != nil
         guard let sim else {
             stopSampling()
             for s in devices() { onChip?(s, nil) }
+            render(History())
+            if auditSimulator == nil { auditSummary.stringValue = "No app is running." }
             return
         }
+        if auditSimulator == nil, auditSummary.stringValue == "No app is running." { auditSummary.stringValue = "Not run yet." }
         if histories[sim.serial] == nil { histories[sim.serial] = History() }
         render(histories[sim.serial]!)
         startSampling()
