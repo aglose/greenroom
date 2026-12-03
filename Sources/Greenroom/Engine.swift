@@ -84,7 +84,7 @@ final class Engine {
         "--recipes-check", "--claude-check", "--recorder-check", "--replay-check", "--snapshots-check", "--tests-check",
         "--devhooks-check", "--arrange-check", "--resize-check", "--matrix-check", "--extras-check", "--mock-check",
         "--palette-check", "--motion-check", "--network-check", "--stage-check", "--visual-check", "--compare-check",
-        "--inspect-check", "--record-check", "--highlight-dialog-check", "--bars-check",
+        "--inspect-check", "--record-check", "--shared-check", "--highlight-dialog-check", "--bars-check",
     ]
 
     /// The `--<name>-check` on the command line, if this run is one. Not `--agent-check`, which only says the run is a
@@ -159,6 +159,21 @@ final class Engine {
     /// stage follow it.
     var endOnRestart: [String] { supportsNoRelaunch ? ["--no-relaunch-on-exit"] : [] }
 
+    /// Whether this engine passes intents between the apps of a device they share (`system peer`, `deliver` and
+    /// `result`: apksim 0.78.0 and later). With an older one the apps still share the device and its home screen, and
+    /// an intent for another app goes nowhere, as it does with one app alone.
+    private(set) lazy var passesIntents: Bool = atLeast(minor: 78)
+    /// Whether it also carries binds, content providers and broadcasts between them (`system bind`, `bound`,
+    /// `broadcast`: apksim 0.79.0 and later). Only what agents are told depends on it: an older engine prints none of
+    /// the lines that ask for them.
+    private(set) lazy var passesBinders: Bool = atLeast(minor: 79)
+
+    private func atLeast(minor: Int) -> Bool {
+        let parts = version.split(separator: ".").compactMap { Int($0) }
+        guard parts.count >= 2 else { return true }   // a source checkout says no version: taken for a new one
+        return parts[0] > 0 || parts[1] >= minor
+    }
+
     private lazy var launcherText = (try? String(contentsOf: launcher, encoding: .utf8)) ?? ""
 
     var engineState: URL { state.appendingPathComponent("engine", isDirectory: true) }
@@ -219,6 +234,7 @@ final class Engine {
 
     /// Puts `new` where `old` stood in the list and drops `old` (a relaunch keeps its place on the stage).
     func replace(_ old: Simulator, with new: Simulator) {
+        SharedDevice.replaced(old, with: new)   // on a device several apps share, the app is the new one's now
         if let at = simulators.firstIndex(where: { $0 === old }) {
             simulators.removeAll { $0 === new }
             simulators.insert(new, at: min(at, simulators.count))
@@ -235,6 +251,7 @@ final class Engine {
         ScreenRecording.shared.finishSync(sim)   // a recording of it ends here, as a finished file
         sim.quit()
         simulators.removeAll { $0 === sim }
+        SharedDevice.closed(sim)   // an app of a device several share: the device goes with its last one
         closing.append(sim)
         DispatchQueue.global(qos: .utility).async { [weak self] in
             Checkpoints.waitUntilReleased(by: sim)

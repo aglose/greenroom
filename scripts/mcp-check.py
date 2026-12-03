@@ -1194,7 +1194,7 @@ def more_tools(a, away, trees, state_dir, apk, expect):
     sessions, jobs, pull requests and agent activity; and which of them answer while the agent is paused."""
     listed = {t["name"] for t in a.rpc("tools/list")["result"]["tools"]}
     want = {"network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "devtools", "recorder", "replay",
-            "tests", "snapshots", "app", "workspace", "sessions", "session_action", "jobs", "pull_requests", "matrix", "agent_activity", "launch_settings", "checkpoint", "highlight", "tree", "recompositions"}
+            "tests", "snapshots", "app", "workspace", "sessions", "session_action", "jobs", "pull_requests", "matrix", "agent_activity", "launch_settings", "checkpoint", "highlight", "tree", "recompositions", "apps"}
     expect("tools/list has the tools for the rest of Greenroom", want <= listed, sorted(want - listed))
     t, err = a.call("launch")
     sim = re.match(r"(s\d+)", t).group(1) if not err and re.match(r"s\d+", t) else None

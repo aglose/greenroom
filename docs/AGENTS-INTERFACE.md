@@ -270,8 +270,9 @@ The answers are built to be cheap to read:
 
 | Tool | |
 | --- | --- |
-| `launch` | start an APK: `apk` (a path, or `sample` for the sample app that comes with Greenroom; left out inside a worktree of a repository added to Greenroom: see below), and optionally `device`, `appearance`, `locale`, `font_scale`, `fresh`, `data` (start on a checkpoint's app data: see Checkpoints below), `skin` (a stored device skin), `profile` (a launch profile saved with `launch_settings`) and `options` (further apksim options as one line; Greenroom's own `--headless`, `--window`, `--control`, `--data-slots` are left out). In a worktree the repository's own skin and options come first, then its default launch profile's (`launch_settings`), then the profile's, then the call's own. The session's simulator that is already running is selected as it is: nothing is applied |
+| `launch` | start an APK: `apk` (a path, or `sample` for the sample app that comes with Greenroom; left out inside a worktree of a repository added to Greenroom: see below), and optionally `device`, `appearance`, `locale`, `font_scale`, `fresh`, `data` (start on a checkpoint's app data: see Checkpoints below), `skin` (a stored device skin), `profile` (a launch profile saved with `launch_settings`) and `options` (further apksim options as one line; Greenroom's own `--headless`, `--window`, `--control`, `--data-slots` are left out). In a worktree the repository's own skin and options come first, then its default launch profile's (`launch_settings`), then the profile's, then the call's own. The session's simulator that is already running is selected as it is: nothing is applied. `with` (a list of `.apk` paths, or `sample`) makes the launched app share its device with those apps: see "Several apps on one device" below |
 | `simulators`, `close` | what is running; stop one |
+| `apps` | the apps of a device several share: which is in front, which run and as which simulators; `action` `open` with `app` (its label, its APK's name, its package or its simulator's id) brings one to the front, starting it when it does not run, and answers with its screen; `home` shows the device's home screen |
 | `label` | a name and a status for a simulator, shown under it to the person (below) |
 | `checkpoint` | app data kept under a name, to start later launches from: `save` (`name`, `sim`, `overwrite`), `list`, `delete` (`name`, `package`); see Checkpoints below |
 | `tap` | by `ref`, by `text`, or at `x`,`y` |
@@ -517,6 +518,69 @@ conditions, device settings changed since the launch, the clock, the flight reco
 has another port (`devtools` answers it). Sound that was muted or unmuted stays so once Greenroom is connected to
 the new process. The exchanges `network` lists from before are `(dropped)`, and the new
 ones are numbered on. A recording of the screen goes on.
+
+### Several apps on one device
+
+`launch` with `with` starts an app on a device it shares with other apps, as apps installed together are on a tablet
+or a phone: a launcher and the app it starts, an app and the one it hands a screen to, the parts of one product that
+ship as separate APKs. Each app runs in a simulator of its own (`s1`, `s2`), as an Android app has a process of its
+own, so every tool works on each of them by its id: its screen, its log, its network traffic. The device has one
+screen. The window shows one tile for it: the app in front, or the device's home screen, with each app's icon to open
+it by.
+
+- **The launched app is in front. The others start when they are first opened**: by an intent, by `apps` with
+  `open`, or by the person from the home screen. An app that leaves the front goes to the background as on a device
+  (onPause, onStop) and draws nothing; coming back is a resume, not a launch, and its state is kept.
+- **An intent for another app's exported activity opens that app**, explicit or implicit (`startActivity`,
+  `startActivityForResult`, the Activity Result APIs): it comes to the front as a simulator of its own, and when it
+  finishes with a result, the result reaches the app that asked and that app comes back. An activity that is not
+  exported is refused: the asker gets `RESULT_CANCELED`. Each app's PackageManager shows the others as its manifest's
+  `<queries>` allow (all of them below target 30, or with `QUERY_ALL_PACKAGES`).
+- **A service, a content provider or a broadcast of another app reaches it in the background** (apksim 0.79.0 and
+  later): `bindService` for another app's exported service and AIDL calls on it, binders and
+  ParcelFileDescriptors passed either way; a ContentResolver's query, insert, update, delete, `call` and file opens
+  on another app's provider, with URI grants and the caller's identity; explicit broadcasts, and implicit ones for
+  the apps that run. Nothing comes to the front for these. An app that does not run is started for a bind, a
+  provider or an explicit broadcast, in the background, as a simulator of its own; an implicit broadcast starts
+  nothing, as on a device. What is not exported is refused as a device refuses it.
+- **The answer of an action says when the front changed, or an app was started**, after a line that begins `---`:
+  `--- Peer (s2) is in front on this device now: ComposeApp (s1) started one of its activities and waits in the
+  background`, later `--- ComposeApp (s1) is in front again: Peer (s2) answered and went to the background`, and
+  `--- Peer (s2) was started in the background on this device: ComposeApp (s1) bound its service`.
+  Read the other app's screen with its id (`screen` with `sim: s2`).
+- **A call that names no simulator is the app in front's**, when the device is all that runs. On the home screen
+  there is none, and such a call says so: `apps` with `open` brings one to the front. A call that names a simulator
+  in the background is answered by it as it is: an app there has stopped drawing.
+- **Back on an app's last screen leaves it**: the app that opened it comes back, or the home screen. `set` with
+  `home` shows the home screen, `set` with `resume` on an app brings it to the front, and `close` stops one app; the
+  person's close button on the tile stops all of them.
+- **A new build of the session's app takes the old one's place** on the device when it is launched again; the other
+  apps run on. A device keeps the apps it was started with.
+- **A simulator alone has the home screen too, when the person presses Home**: its app goes to the background and the
+  tile shows the home screen with its one icon. `simulators` says so (`under its device's home screen`), an action's
+  answer on it ends with `--- the device shows its home screen: App (s1) is in the background (set with resume
+  brings it to the front)`, and the person's click on the icon or `set` with `resume` brings it back. It is no shared
+  device: `apps` does not list it, and a call still reaches the app, which draws nothing while it is there.
+
+```
+launch apk=app-debug.apk with=["companion-debug.apk"]
+  s1 launched app-debug.apk 1600x2560 | MainActivity | shares its device with Companion: an intent for one of
+  their exported activities opens it in front, as a simulator of its own, ...
+tap text="Pair a sensor"
+  ...
+  --- Companion (s2) is in front on this device now: App (s1) started one of its activities and waits in the background
+screen sim=s2
+```
+
+This is apksim's (its `system` commands, docs/multi-app.md there: activities from 0.78.0, services, providers and
+broadcasts from 0.79.0); what it does not do yet, Greenroom does not either: two apps on screen at once (split
+screen, picture-in-picture, overlays, the notification shade, a system bar drawn by an app), `getCallingPackage()`
+in an activity that was asked, task flags (`NEW_TASK`, `CLEAR_TOP`) across apps, ContentObservers across apps,
+sticky broadcasts, and an ordered broadcast's result from another app's receivers. An app the engine starts is on
+its launcher activity before it is handed another's intent, so Back on the activity it was handed can show that one
+first, where a device would be back in the app that asked. The home screen is Greenroom's own, not an app: a
+launcher APK is one of the apps, opened as the others are. It shows each app's own icon and label once the app has
+run (its initial until then; with apksim 0.78.0, which drew one stand-in for every app, the initial always).
 
 The engine takes more than three restarts within a minute for a loop: the fourth ends the simulator, and `simulators`
 and the next call on it say so. While `har_record` records the traffic the first one does. A walk, Changes'

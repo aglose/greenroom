@@ -81,6 +81,15 @@ version of it and adds the workbench.
 - The mouse is the finger, the scroll wheel scrolls, the keyboard types, ⌘V pastes.
 - Toolbar: Back, Home, Rotate, light/dark, the device (phone, foldable, tablet, desktop, TV, switched while the app
   runs), Screenshot, Restart, Close.
+- **Several apps on one device** (File > Run Apps Together…, or an agent's `launch` with `with`): the APKs you choose
+  are the apps of one device, as apps installed together are. Each runs in a process of its own, and the stage shows
+  the device as one tile: the app in front, or a home screen with every app to open it by. An app's intent for
+  another's screen opens that app in the same tile, and its result comes back to the app that asked
+  (`startActivityForResult`); an app binds another's service, uses its content provider and sends it broadcasts, the
+  other started in the background when it does not run. Home (⇧⌘H) shows the home screen and Back on an app's last
+  screen leaves it. A simulator alone has the home screen too: Home shows it with its one app, and the app's icon
+  brings it back. The log, the network pane and the inspector follow the app in front. Not yet, as the engine has
+  none of it: two apps on screen at once (split screen, overlays, a system bar drawn by an app).
 - **Side by Side** (⌘\\) shows every running simulator at once, sized so a phone and a tablet get about the same
   area. Device > Open Beside As starts the same APK again as another device. Drag a device by its body to move it
   (it snaps to the stage's edges and the other devices), by the grip at its corner to resize it (its shape kept, never
