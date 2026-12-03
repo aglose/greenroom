@@ -29,10 +29,18 @@ struct MapPictureSet {
         return all.max()
     }
 
-    /// Resolves the blobs of `lineage` in `base` and `head` through `image` and calls `done` (on the main thread, once)
-    /// with what it got. A picture that does not come stays out of the set.
+    /// Where the pixels of two captures are compared. On the main thread, comparing the captures (up to 2,400 pixels
+    /// long) and drawing the difference held it about 90 ms a screen at every step through the map, measured with the
+    /// map-detail check's 720 by 1,560 pictures in light and dark. One at a time here, so a person stepping quickly
+    /// queues work that `stillWanted` then skips.
+    private static let queue = DispatchQueue(label: "greenroom-map-detail-pictures", qos: .userInitiated)
+
+    /// Resolves the blobs of `lineage` in `base` and `head` through `image` and calls `done` (on the main thread, at
+    /// most once) with what it got. A picture that does not come stays out of the set. `image` calls back on the main
+    /// thread. `stillWanted` is asked off the main thread before the pixels are compared: once it says no, `done` is not
+    /// called.
     static func load(base: MapSnapshot.Screen?, head: MapSnapshot.Screen?, order: [String], image: @escaping (String, @escaping (CGImage?) -> Void) -> Void,
-                     done: @escaping (MapPictureSet) -> Void) {
+                     stillWanted: @escaping () -> Bool = { true }, done: @escaping (MapPictureSet) -> Void) {
         var set = MapPictureSet()
         let keys = Set(base?.captures.keys ?? [:].keys).union(head?.captures.keys ?? [:].keys)
         set.combos = order.filter(keys.contains) + keys.subtracting(order).sorted()
@@ -48,17 +56,27 @@ struct MapPictureSet {
         var got: [String: CGImage] = [:]
         var pending = Set(wanted.map(\.blob))
         func finish() {
+            var pairs: [(combo: String, base: CGImage, head: CGImage)] = []
             for c in set.combos {
                 let b = base?.captures[c].flatMap { got[$0] }, h = head?.captures[c].flatMap { got[$0] }
                 if let b { set.base[c] = b }
                 if let h { set.head[c] = h }
                 if !set.compares, let b { set.head[c] = b }
-                if set.compares, let b, let h, base?.captures[c] != head?.captures[c], let d = difference(base: b, head: h) {
-                    set.differing[c] = (d.differing, d.total)
-                    if let img = d.image { set.difference[c] = img }
-                }
+                if set.compares, let b, let h, base?.captures[c] != head?.captures[c] { pairs.append((c, b, h)) }
             }
-            done(set)
+            guard !pairs.isEmpty else { done(set); return }
+            let assembled = set
+            queue.async {
+                var out = assembled
+                for p in pairs {
+                    guard stillWanted() else { return }
+                    if let d = difference(base: p.base, head: p.head) {
+                        out.differing[p.combo] = (d.differing, d.total)
+                        if let img = d.image { out.difference[p.combo] = img }
+                    }
+                }
+                DispatchQueue.main.async { done(out) }
+            }
         }
         if pending.isEmpty { DispatchQueue.main.async(execute: finish); return }
         for blob in pending {
@@ -70,7 +88,7 @@ struct MapPictureSet {
         }
     }
 
-    /// How two captures differ, and a picture of where; nil when they are not the same size.
+    /// How two captures differ, and a picture of where; nil when they are not the same size. Off the main thread.
     static func difference(base: CGImage, head: CGImage) -> (differing: Int, total: Int, image: CGImage?)? {
         guard let p = ScreenComparison.pixels(a: base, b: head) else { return nil }
         guard p.differing > 0 else { return (0, p.total, nil) }
@@ -454,7 +472,9 @@ final class MapDetail: NSView {
     private let scroll = NSScrollView()
     private let stack = NSStackView()
     private var image: (String, @escaping (CGImage?) -> Void) -> Void = { _, done in done(nil) }
-    private var generation = 0
+    private let generation = MapDetailGeneration()
+    /// Whether pictures for the screen shown are still on their way (the check waits on it).
+    private(set) var picturesLoading = false
 
     // State the check reads.
     private(set) var lineage: String?
@@ -588,12 +608,14 @@ final class MapDetail: NSView {
     // MARK: Showing
 
     /// Shows `lineage`. `base` and `diff` may be nil (a map without a base: the head alone). `history` is every
-    /// snapshot of the profile, oldest first. `image` resolves a blob to a picture and calls back on the main thread.
+    /// snapshot of the profile, oldest first. `image` resolves a blob to a picture and calls back on the main thread;
+    /// `thumbnail` does the same for the filmstrip's small frames, `image` when there is none.
     func show(lineage: String, head: MapSnapshot?, base: MapSnapshot?, diff: MapDiff?, history: [MapSnapshot],
-              image: @escaping (String, @escaping (CGImage?) -> Void) -> Void) {
-        generation += 1
-        let mine = generation
+              image: @escaping (String, @escaping (CGImage?) -> Void) -> Void, thumbnail: ((String, @escaping (CGImage?) -> Void) -> Void)? = nil) {
+        let mine = generation.next()
+        let generation = generation
         self.image = image
+        picturesLoading = false
         self.lineage = lineage
         self.snapshot = head
         self.baseSnap = base
@@ -630,8 +652,12 @@ final class MapDetail: NSView {
         stack.addArrangedSubview(pictureHost)
         pictureHost.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         stack.setCustomSpacing(10, after: statusLabel)
-        MapPictureSet.load(base: b, head: h, order: order, image: image) { [weak self] set in
-            guard let self, self.generation == mine else { return }
+        picturesLoading = true
+        // A set that comes back after the person has stepped to another screen is dropped here, and its pixels are
+        // not compared at all when the step came first.
+        MapPictureSet.load(base: b, head: h, order: order, image: image, stillWanted: { generation.current == mine }) { [weak self] set in
+            guard let self, generation.current == mine else { return }
+            self.picturesLoading = false
             self.pictures = set
             if !set.combos.contains(self.combo) { self.combo = set.combos.first ?? "light" }
             if !set.compares { self.mode = .sideBySide }
@@ -644,7 +670,7 @@ final class MapDetail: NSView {
 
         addLists(change: change, head: head, base: base)
         addRoute(s, head: h != nil ? head : base)
-        addHistory(lineage: lineage, history: history)
+        addHistory(lineage: lineage, history: history, thumbnail: thumbnail ?? image)
     }
 
     // MARK: Pictures section
@@ -883,13 +909,13 @@ final class MapDetail: NSView {
 
     // MARK: History
 
-    private func addHistory(lineage: String, history: [MapSnapshot]) {
+    private func addHistory(lineage: String, history: [MapSnapshot], thumbnail: @escaping (String, @escaping (CGImage?) -> Void) -> Void) {
         frames = Self.frames(lineage: lineage, history: history)
         let head = label("HISTORY", size: 10, weight: .semibold)
         stack.addArrangedSubview(head)
         stack.setCustomSpacing(4, after: head)
         guard !frames.isEmpty else { stack.addArrangedSubview(label("Not in the snapshots given.", size: 12)); return }
-        let strip = MapFilmstrip(frames: frames, image: image)
+        let strip = MapFilmstrip(frames: frames, image: thumbnail)
         strip.onPick = { [weak self] commit in self?.onPickCommit?(commit) }
         strip.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(strip)
@@ -910,6 +936,14 @@ final class MapDetail: NSView {
         l.textColor = color
         return l
     }
+}
+
+/// Which screen the detail shows, counted up at each: written on the main thread, read also on the pictures' queue.
+private final class MapDetailGeneration {
+    private let lock = NSLock()
+    private var value = 0
+    var current: Int { lock.withLock { value } }
+    func next() -> Int { lock.withLock { value += 1; return value } }
 }
 
 /// Moves a wipe when its slider does (a slider's target is weak, so the wipe's owner keeps this).

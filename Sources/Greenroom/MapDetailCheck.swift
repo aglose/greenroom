@@ -12,7 +12,9 @@ enum MapDetailCheck {
         app.setActivationPolicy(.regular)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let runner = Runner(dir: dir)
-        DispatchQueue.main.async { runner.start() }
+        // From the run loop and not the main queue, here and in `after`: a step waits for pictures by turning the run
+        // loop (waitForPictures), and the main queue, which brings them, is not drained while one of its blocks runs.
+        RunLoop.main.perform { runner.start() }
         app.run()
         exit(1)
     }
@@ -63,6 +65,8 @@ enum MapDetailCheck {
         var combos: [String: Bool] = [:]
         var cache: [String: CGImage] = [:]
         var requests = 0
+        /// The blobs the filmstrip asked its small loader for.
+        var thumbnailsAsked: [String] = []
 
         init(dir: URL) {
             self.dir = dir
@@ -93,7 +97,7 @@ enum MapDetailCheck {
             print("[greenroom] map-detail: \(good ? "ok  " : "FAIL") \(what)")
             fflush(stdout)
         }
-        func after(_ s: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
+        func after(_ s: Double, _ f: @escaping () -> Void) { Timer.scheduledTimer(withTimeInterval: s, repeats: false) { _ in f() } }
 
         func capture(_ name: String, _ w: NSWindow? = nil) {
             let window = w ?? self.window
@@ -116,6 +120,23 @@ enum MapDetailCheck {
             let img = MapDetailCheck.draw(blob, dark: combos[blob] ?? false)
             if let img { cache[blob] = img }
             done(img)
+        }
+
+        /// The filmstrip's loader: the same pictures, a fifth the size, as the owner's 300-pixel one would give them.
+        func thumbnail(_ blob: String, _ done: @escaping (CGImage?) -> Void) {
+            thumbnailsAsked.append(blob)
+            image(blob) { img in
+                guard let img, let ctx = CGContext(data: nil, width: img.width / 5, height: img.height / 5, bitsPerComponent: 8, bytesPerRow: 0,
+                                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return done(nil) }
+                ctx.draw(img, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
+                done(ctx.makeImage())
+            }
+        }
+
+        /// Turns the main run loop until the detail's pictures are in: their pixels are compared off the main thread.
+        func waitForPictures(_ d: MapDetail, seconds: Double = 10) {
+            let end = Date().addingTimeInterval(seconds)
+            while d.picturesLoading && Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
         }
 
         // MARK: The history
@@ -151,7 +172,9 @@ enum MapDetailCheck {
         /// Shows `lineage` between two snapshots of the history and returns what the column says.
         @discardableResult
         func show(_ lineage: String, _ a: Int, _ b: Int, history range: [MapSnapshot]? = nil, diff d: MapDiff? = nil) -> MapDetail {
-            detail.show(lineage: lineage, head: history[b], base: history[a], diff: d ?? diff(a, b), history: range ?? history, image: { [self] blob, done in image(blob, done) })
+            detail.show(lineage: lineage, head: history[b], base: history[a], diff: d ?? diff(a, b), history: range ?? history, image: { [self] blob, done in image(blob, done) },
+                        thumbnail: { [self] blob, done in thumbnail(blob, done) })
+            waitForPictures(detail)
             return detail
         }
 
@@ -269,7 +292,12 @@ enum MapDetailCheck {
             if let i = d.controlLines.firstIndex(where: { $0.hasPrefix("~ ") }) { d.pressChangedControl(i) }
             expect(selected == [retargetTo], "pressing it selects the new target")
 
+            // A step before the pixels are compared: the earlier screen's pictures never land on the later one.
+            detail.show(lineage: x, head: history[1], base: history[0], diff: diff(0, 1), history: history, image: { [self] blob, done in image(blob, done) })
+            expect(detail.picturesLoading && detail.pictures == nil, "a restyled screen's difference is worked out off the main thread")
             d = show(same, 0, 1)
+            let late = Date().addingTimeInterval(0.5)
+            while Date() < late { RunLoop.main.run(mode: .default, before: late) }
             let sp = d.pictures
             expect(d.statusText == "same" && sp?.difference.isEmpty == true && sp?.differing.isEmpty == true, "an untouched screen: “\(d.statusText)”, no difference picture")
             expect(sp?.head["light"] != nil, "it shows the head")
@@ -294,6 +322,8 @@ enum MapDetailCheck {
             expect(wentTo == x, "go there says which lineage")
 
             // The filmstrip.
+            let thumbs = Set(MapDetail.frames(lineage: x, history: history).compactMap { $0.captures.sorted(by: { $0.key > $1.key }).first?.value })
+            expect(!thumbs.isEmpty && thumbs.isSubset(of: Set(thumbnailsAsked)), "the filmstrip's frames come from the small loader (\(thumbs.count) of \(thumbnailsAsked.count) asked)")
             expect(MapDetail.frames(lineage: x, history: history).map(\.count) == [1, 1, 4], "restyled then retexted: frames cover [1, 1, 4] snapshots")
             expect(d.frames.count == 3 && d.frames.map(\.changed) == [false, true, true], "three frames across six snapshots, the last two marked changed (\(d.frames.count))")
             expect(d.frames.last?.label == String(history[2].commit.prefix(7)) + " – " + String(history[5].commit.prefix(7)), "the last is labelled with its commit range: \(d.frames.last?.label ?? "")")

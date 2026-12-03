@@ -62,8 +62,14 @@ final class MapHost: NSView {
             }
         }
     }
-    /// The blob lookup the pyramid's source asks (one at a time is on screen, so the latest map's is the one).
-    nonisolated(unsafe) fileprivate static var currentBlobURL: ((String) -> URL?)?
+    /// The blob lookup the pyramid's source asks (one at a time is on screen, so the latest map's is the one). It is
+    /// set on the main thread and read on the pyramid's queue, so under a lock.
+    fileprivate static var currentBlobURL: ((String) -> URL?)? {
+        get { blobLock.withLock { blobLookup } }
+        set { blobLock.withLock { blobLookup = newValue } }
+    }
+    private static let blobLock = NSLock()
+    nonisolated(unsafe) private static var blobLookup: ((String) -> URL?)?
     nonisolated(unsafe) private static var sharedPyramid: MapPyramid?
 
     init() {
@@ -180,6 +186,9 @@ final class MapHost: NSView {
                     image: { [weak self] blob, done in
             guard let url = self?.blobURL(blob) else { done(nil); return }
             SnapshotImages.load(url, maxPixel: 2400, done: done)
+        }, thumbnail: { [weak self] blob, done in
+            guard let url = self?.blobURL(blob) else { done(nil); return }
+            SnapshotImages.thumbnail(url, done: done)
         })
     }
 

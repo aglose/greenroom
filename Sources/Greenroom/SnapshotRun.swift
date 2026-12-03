@@ -279,10 +279,19 @@ final class SnapshotRun {
 enum SnapshotImages {
     private final class Box { let image: CGImage; init(_ i: CGImage) { image = i } }
     private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.totalCostLimit = 160_000_000; return c }()
+    /// Small pictures for strips of frames, apart from `cache`: the map detail's filmstrip loaded up to 50 frames at
+    /// 2,400 pixels, about 10 MB each, and pushed the detail's own pictures out. At 300 pixels a frame is about 160 KB.
+    private static let thumbnails: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.totalCostLimit = 24_000_000; return c }()
     private static let queue = DispatchQueue(label: "greenroom-snapshot-images", qos: .userInitiated, attributes: .concurrent)
 
     /// Calls `done` on the main thread with the picture, downscaled so its long side is at most `maxPixel`.
-    static func load(_ url: URL, maxPixel: Int, done: @escaping (CGImage?) -> Void) {
+    static func load(_ url: URL, maxPixel: Int, done: @escaping (CGImage?) -> Void) { load(url, maxPixel: maxPixel, in: cache, done: done) }
+
+    /// The same for a small frame of a strip (300 pixels is enough for a 74-point cell on a 3x screen), kept in a cache
+    /// of its own so that many of them never evict the full-size pictures.
+    static func thumbnail(_ url: URL, maxPixel: Int = 300, done: @escaping (CGImage?) -> Void) { load(url, maxPixel: maxPixel, in: thumbnails, done: done) }
+
+    private static func load(_ url: URL, maxPixel: Int, in cache: NSCache<NSString, Box>, done: @escaping (CGImage?) -> Void) {
         let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)?.timeIntervalSince1970 ?? 0
         let key = "\(url.path)|\(mtime)|\(maxPixel)" as NSString
         if let hit = cache.object(forKey: key) { done(hit.image); return }
