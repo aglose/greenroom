@@ -2531,6 +2531,51 @@ try:
         expect(f"a sequence with {what} is refused", err and word in t and not t.startswith("s1"), t)
     t, err, _ = call("check", visible=["FAB clicks: 5"])
     expect("... and none of its steps ran", t.startswith("PASS"), t)
+    # The app's notifications: the test app's apksim://notify?kind=... (NotifyActivity) posts one of that kind and
+    # finishes. urgent is a heads-up, progress has a bar and two actions, ongoing cannot be dismissed; each opens Trips.
+    call("open_url", url="apksim://notify?kind=plain", changes="none")
+    t, err, _ = call("notifications")
+    expect("an app that targets 33 lists none without POST_NOTIFICATIONS, and the answer says so", not err and t.startswith("s1 no notifications") and "POST_NOTIFICATIONS" in t, t)
+    call("set", setting="permission", value="grant android.permission.POST_NOTIFICATIONS", changes="none")
+    call("notifications", clear=True, changes="none")
+    for kind in ("plain", "ongoing", "progress", "urgent"):
+        call("open_url", url=f"apksim://notify?kind={kind}", changes="none")
+    t, err, _ = call("notifications")
+    lines = t.split("\n")
+    expect("notifications lists what the app posted, newest first, without their icons",
+           not err and lines[0] == "s1 4 notifications, newest first" and len(lines) == 5
+           and lines[1].startswith('1 "Gate change" — "Your flight now leaves from gate B12" | heads-up | key "')
+           and lines[2].startswith('2 "Downloading maps" — "Lisbon, 40%" | progress 40% | actions 1 "Pause", 2 "Cancel" | key "')
+           and lines[3].startswith('3 "Trip in progress" — "Day 3 of 14" | ongoing (cannot be dismissed) | key "')
+           and lines[4].startswith('4 "Trip reminder" — "Italian vacation starts tomorrow" | key "') and "iVBOR" not in t, t)
+    keys = [m.group(1) for m in (re.search(r'\| key "([^"]+)"$', l) for l in lines[1:]) if m]
+    t, err, _ = call("notifications", action=1, key="2")
+    expect("an action button is tapped by its number, and the answer says what changed on screen",
+           not err and t.startswith('s1 tapped "Pause" on "Downloading maps"') and '"Italian vacation"' in t, t)
+    call("back", changes="none")
+    t, err, _ = call("notifications", action=3, key="2")
+    expect("... one it does not have is refused, with the ones it has", err and '"Downloading maps" has 2 action buttons: 1 "Pause", 2 "Cancel"' in t, t)
+    t, err, _ = call("notifications", dismiss=keys[2] if len(keys) > 2 else "3")
+    expect("an ongoing one cannot be dismissed, and the answer says so", err and '"Trip in progress" is ongoing and cannot be dismissed' in t, t)
+    t, err, _ = call("notifications", dismiss="1")
+    listed, _, _ = call("notifications")
+    expect("dismiss removes one", not err and t.startswith('s1 dismissed "Gate change"') and listed.startswith("s1 3 notifications") and "Gate change" not in listed, t + "\n" + listed)
+    t, err, _ = call("notifications", open=keys[3] if len(keys) > 3 else "?")
+    listed, _, _ = call("notifications")
+    expect("open taps one by its key and answers the screen it opened; one that cancels itself then goes",
+           not err and t.startswith('s1 opened "Trip reminder"') and '"Italian vacation"' in t and listed.startswith("s1 2 notifications") and "Trip reminder" not in listed, t + "\n" + listed)
+    call("back", changes="none")
+    t, err, _ = call("notifications", open="9")
+    expect("a number that is not in the list is refused", err and 'no notification "9": there are 2, 1 to 2' in t, t)
+    t, err, _ = call("sequence", steps=[{"tool": "notifications", "clear": True}, {"tool": "check", "visible": ["FAB clicks: 5"]}])
+    listed, _, _ = call("notifications")
+    expect("clear is a step of a sequence, and removes them all, ongoing ones too",
+           not err and "\n1 notifications: s1 cleared 2 notifications" in t and "\n2 check: PASS" in t and listed.startswith("s1 no notifications"), t + "\n" + listed)
+    t, err, _ = call("sequence", steps=[{"tool": "notifications"}])
+    expect("... where listing them is not a step", err and "notifications in a sequence needs open, action, dismiss or clear" in t, t)
+    t, err, _ = call("set", setting="navbar", value="buttons")
+    expect("set navbar takes buttons, three-button navigation", not err and t.startswith("s1 navbar buttons"), t)
+    call("set", setting="navbar", value="gesture", changes="none")
     call("tap", text="Trips")
     t, err, _ = call("tap", ref="e9999")
     expect("a reference that is not on screen is an error", err and "not on screen" in t, t)

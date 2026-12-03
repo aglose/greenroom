@@ -60,6 +60,7 @@ extension AgentTools {
         case "clipboard": return args["text"] == nil
         case "background": return args["run_job"] == nil
         case "highlight": return highlightReads(args)
+        case "notifications": return (try? notificationRequest(args)).map { if case .list = $0 { return true } else { return false } } ?? false
         default: return false
         }
     }

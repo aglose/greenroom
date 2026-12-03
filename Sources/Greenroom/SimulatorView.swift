@@ -29,7 +29,15 @@ extension Simulator {
             guard size.width > 0 else { return }
             let (x, y) = px(f)
             send(String(format: "wheel %.1f %.1f %.3f", x, y, dy))
-        case .command(let c): send(c)
+        case .command(let c):
+            // Back at the end of a swipe the engine was told of finishes that swipe (the app's predictive animation
+            // completes); elsewhere, a mirrored device or one the swipe was not on, it is the plain Back it was.
+            if c == "back", backSwipeOpen {
+                backSwipeOpen = false
+                send("backgesture commit")
+            } else {
+                send(c)
+            }
         case .text(let t): type(t)
         }
     }
@@ -148,6 +156,26 @@ final class SimulatorView: NSView {
     /// or a touch after all once it goes another way. `sent`: the touch's down went to the app.
     private var edgePress: (start: CGPoint, sent: Bool)?
     private var edgeBack = false
+    /// The predictive back swipe the engine was told of (`backgesture start`, apksim 0.80.0): from which edge, where the
+    /// app said Back goes ("home", "activity" or "app", nil until it answers), how far it has gone (0 to 1) and when its
+    /// progress was last sent.
+    private var backSwipe: (right: Bool, target: String?, progress: CGFloat, sent: CFTimeInterval)?
+    /// A press on a three-button bar: the button it went down on ("" between them), which acts if it lifts there.
+    private var navPress: String?
+    /// A press on the status bar, which is the system's: the shade comes down when it moves down, or on a click.
+    private var statusPress: CGPoint?
+    /// A new urgent notification over the top of the screen, and the shade (NotificationShade.swift).
+    private var headsUpView: HeadsUpView?
+    private var shadeView: NotificationShadeView?
+    private var quickSettings = QuickSettings()
+    private var notificationsObserver: NSObjectProtocol?
+    /// What is over the picture now, for a check.
+    var headsUpShown: HeadsUpView? { headsUpView }
+    var shadeShown: NotificationShadeView? { shadeView }
+    var barsButtonsDrawn: Bool { barsLayer.drawnButtons }
+    var barsIconsDrawn: Int { barsLayer.drawnIcons }
+    /// The three-button bar's Home: the window's Home, which knows a device several apps share (Workbench `home`).
+    var onHome: (() -> Void)?
     private var tracking: NSTrackingArea?
     private let boxLayer = CAShapeLayer()
     private let areaLayer = CAShapeLayer()
@@ -180,6 +208,7 @@ final class SimulatorView: NSView {
         if let o = highlightObserver { NotificationCenter.default.removeObserver(o) }
         if let o = clockObserver { NotificationCenter.default.removeObserver(o) }
         if let o = shownObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = notificationsObserver { NotificationCenter.default.removeObserver(o) }
         if usesClock { SystemBarsClock.use(false) }
     }
 
@@ -320,6 +349,19 @@ final class SimulatorView: NSView {
         sim?.onBars = { [weak self] _ in self?.needsLayout = true }
         edgePress = nil
         edgeBack = false
+        endBackSwipe(go: nil)
+        navPress = nil
+        statusPress = nil
+        closeShade()
+        headsUpView?.removeFromSuperview()
+        headsUpView = nil
+        if let o = notificationsObserver { NotificationCenter.default.removeObserver(o); notificationsObserver = nil }
+        if let sim {
+            notificationsObserver = NotificationCenter.default.addObserver(forName: Simulator.notificationsChanged, object: sim, queue: .main) { [weak self] note in
+                self?.notificationsChanged(popped: note.userInfo?["headsUp"] as? DeviceNotification)
+            }
+        }
+        barsLayer.showIcons(sim?.notifications.compactMap(\.icon) ?? [])
         display.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
         if let o = flushObserver { NotificationCenter.default.removeObserver(o); flushObserver = nil }
         if let sim {
@@ -592,6 +634,7 @@ final class SimulatorView: NSView {
     /// Lays the device's home screen over the picture, or takes it off (nil, or a device with an app in front).
     func showHome(_ device: SharedDevice?) {
         defer { updateCaption(detail: false) }   // it says which app of the device is in front, or that none is
+        if device?.showsHome == true { closeShade() }   // the home screen, not the app, is under the shade now
         guard let device, device.showsHome else {
             homeView?.removeFromSuperview()
             homeView = nil
@@ -688,6 +731,13 @@ final class SimulatorView: NSView {
         barsLayer.show(bars, size: r.size, device: simulator?.deviceSize ?? .zero, name: simulator?.effectiveLabel ?? "",
                        scale: window?.backingScaleFactor ?? 2)
         usesClock = (bars?.status ?? 0) > 0 && window != nil
+        shadeView?.frame = r
+        shadeView?.layer?.cornerRadius = screenR
+        if let h = headsUpView {
+            let u = ShadeStyle.unit(r.width), top = r.minY + CGFloat(simulator?.bars?.status ?? 0) * (size0.width > 0 ? r.width / size0.width : 0) + 6 * u
+            h.frame = NSRect(x: r.minX + 8 * u, y: top, width: r.width - 16 * u, height: h.frame.height)
+            h.frame.size.height = h.fittingSize.height
+        }
         // The marks, from device pixels to where the picture is drawn.
         let size = simulator?.deviceSize ?? .zero
         func path(_ rects: [CGRect]) -> CGPath {
@@ -763,7 +813,9 @@ final class SimulatorView: NSView {
 
     /// The layers drawn over the picture: the inspector's outline, its hover and recomposing boxes, a comparison's
     /// boxes and areas, an agent's marks. Drawing the whole view again over a screenshot would draw it white.
-    var offscreenMarks: [CALayer] { [outlineLayer, areaLayer, boxLayer] + [inspectorMarks?.root, highlightOverlay?.root].compactMap { $0 } }
+    var offscreenMarks: [CALayer] {
+        [barsLayer, outlineLayer, areaLayer, boxLayer] + [inspectorMarks?.root, highlightOverlay?.root, headsUpView?.layer, shadeView?.layer].compactMap { $0 }
+    }
 
     private func syncInspectorMarks() {
         guard inspectorMarks != nil || hovered != nil || !allBounds.isEmpty || !hotBounds.isEmpty else { return }
@@ -1112,10 +1164,25 @@ final class SimulatorView: NSView {
         guard pictureRect.contains(p) else { return }
         // An app in the background: the click brings it back, and is not the app's.
         if simulator?.bars?.background == true { emit(.command("resume")); return }
-        if let f = fraction(event), simulator?.bars != nil, f.x < Self.edge || f.x > 1 - Self.edge {
-            edgePress = (f, false)
-            edgeBack = false
-            return
+        if let f = fraction(event), let bars = simulator?.bars, homeView == nil {
+            let deviceHeight = simulator?.deviceSize.height ?? 0
+            // Three buttons: the bar takes every touch on it, as a phone's does (apksim's SystemBars.buttonTouch, which
+            // acts only in its own window: Greenroom's engines are headless).
+            if bars.onNavBar(f, deviceHeight: deviceHeight) {
+                navPress = bars.button(at: f, deviceHeight: deviceHeight) ?? ""
+                return
+            }
+            // The status bar is the system's: pulled down, or clicked, it brings the shade.
+            if bars.status > 0, deviceHeight > 0, f.y < CGFloat(bars.status) / deviceHeight {
+                statusPress = f
+                return
+            }
+            // With gestures, Back swipes in from either edge; three-button navigation has no such gesture.
+            if !bars.buttons, f.x < Self.edge || f.x > 1 - Self.edge {
+                edgePress = (f, false)
+                edgeBack = false
+                return
+            }
         }
         touching = true
         touch("down", event)
@@ -1126,16 +1193,18 @@ final class SimulatorView: NSView {
     private static let edge: CGFloat = 0.035
 
     /// A press at the screen's edge that moved: Back once it has gone inward farther than it went up or down, else a
-    /// touch after all, which starts where the press did.
+    /// touch after all, which starts where the press did. Once it is Back, the app is told of the swipe as it goes
+    /// (`backgesture`), so its predictive back animation follows the pointer.
     private func edgeDragged(_ event: NSEvent) {
-        guard let press = edgePress, !press.sent, !edgeBack, let f = fraction(event) else {
-            if edgePress?.sent == true { touch("move", event) }
-            return
-        }
+        guard let press = edgePress, let f = fraction(event) else { return }
+        if press.sent { touch("move", event); return }
         let inward = press.start.x < 0.5 ? f.x - press.start.x : press.start.x - f.x
+        if edgeBack { moveBackSwipe(inward: inward, at: f); return }
         let across = abs(f.y - press.start.y)
         if inward > 0.06, inward > across {
             edgeBack = true
+            startBackSwipe(at: press.start, right: press.start.x >= 0.5)
+            moveBackSwipe(inward: inward, at: f)
         } else if across > 0.03 || inward < -0.01 {
             edgePress = (press.start, true)
             touching = true
@@ -1144,13 +1213,16 @@ final class SimulatorView: NSView {
         }
     }
 
-    /// The press at the edge ended: Back, or the touch it was, or a tap where it was pressed.
+    /// The press at the edge ended: Back (or, brought back to the edge, not), or the touch it was, or a tap where it
+    /// was pressed.
     private func edgeReleased(_ event: NSEvent) {
         guard let press = edgePress else { return }
         edgePress = nil
         if edgeBack {
             edgeBack = false
-            emit(.command("back"))
+            let f = fraction(event) ?? press.start
+            let inward = press.start.x < 0.5 ? f.x - press.start.x : press.start.x - f.x
+            endBackSwipe(go: inward > 0.04)
         } else if press.sent {
             touch("up", event)
             touching = false
@@ -1158,6 +1230,145 @@ final class SimulatorView: NSView {
             emit(.touch("down", press.start))
             emit(.touch("up", press.start))
         }
+    }
+
+    /// The point of the device's screen, in its pixels, at a fraction of it.
+    private func devicePoint(_ f: CGPoint) -> CGPoint {
+        let size = simulator?.deviceSize ?? .zero
+        return CGPoint(x: min(max(f.x, 0), 1) * size.width, y: min(max(f.y, 0), 1) * size.height)
+    }
+
+    /// A back swipe begins: the app is told where it starts, and answers where Back would go. Only the simulator the
+    /// person swiped on: a mirrored one gets the plain Back at the end (`perform`).
+    private func startBackSwipe(at f: CGPoint, right: Bool) {
+        guard let sim = simulator, homeView == nil else { return }
+        backSwipe = (right, nil, 0, 0)
+        let p = devicePoint(f)
+        sim.send(String(format: "backgesture start %.0f %.0f %@", p.x, p.y, right ? "right" : "left")) { [weak self, weak sim] answer in
+            // An engine before 0.80.0 knows no such command: the swipe ends in a plain Back.
+            guard let self, let sim, self.simulator === sim, self.backSwipe != nil, answer.contains("target=") else { return }
+            sim.backSwipeOpen = true
+            self.backSwipe?.target = answer.contains("target=home") ? "home" : answer.contains("target=activity") ? "activity" : "app"
+            self.previewBack()
+        }
+    }
+
+    /// The swipe moved: its progress, 0 to 1 over a third of the screen's width as Android counts it, at most every 8 ms
+    /// (the app draws at 120 Hz at most).
+    private func moveBackSwipe(inward: CGFloat, at f: CGPoint) {
+        guard var swipe = backSwipe, let sim = simulator else { return }
+        swipe.progress = max(0, min(1, inward / 0.35))
+        let now = CACurrentMediaTime()
+        if now - swipe.sent >= 0.008 {
+            swipe.sent = now
+            let p = devicePoint(f)
+            sim.send(String(format: "backgesture progress %.0f %.0f %.3f", p.x, p.y, swipe.progress))
+        }
+        backSwipe = swipe
+        previewBack()
+    }
+
+    /// Back that leaves the app (to home) shows the screen shrinking under the pointer, as Android's back-to-home
+    /// preview does; Back the app takes itself is the app's own animation, in its frames.
+    private func previewBack() {
+        guard let swipe = backSwipe, swipe.target == "home" else { return }
+        let k = swipe.progress, scale = 1 - 0.12 * k
+        let t = CGAffineTransform(translationX: (swipe.right ? -1 : 1) * pictureRect.width * 0.04 * k, y: 0).scaledBy(x: scale, y: scale)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for l in [display, barsLayer] as [CALayer] { l.setAffineTransform(t) }
+        CATransaction.commit()
+    }
+
+    /// The swipe ended: Back (`go`), or not (the pointer came back to the edge), or nothing more to say (nil: the view
+    /// shows another simulator). Back goes through `perform` as the person's Back, so a recording, a mirrored device
+    /// and a device several apps share hear it as one; on this simulator it is `backgesture commit`.
+    private func endBackSwipe(go: Bool?) {
+        guard backSwipe != nil else { return }
+        backSwipe = nil
+        if let sim = simulator {
+            if go == true {
+                // Not told yet where Back goes (the answer is on its way, or the engine is older): this swipe is
+                // ended, and the Back is a plain one.
+                if !sim.backSwipeOpen { sim.send("backgesture cancel") }
+                emit(.command("back"))
+            } else if sim.backSwipeOpen || go == false {
+                sim.backSwipeOpen = false
+                sim.send("backgesture cancel")
+            }
+        }
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(Design.reduceMotion ? 0 : 0.2)
+        for l in [display, barsLayer] as [CALayer] { l.setAffineTransform(.identity) }
+        CATransaction.commit()
+    }
+
+    /// One of the three buttons was clicked: Back and Home as the device's own, Recents nothing, as in apksim's window
+    /// for a single app (Greenroom's device of several apps has its home screen and no recents).
+    private func navButtonClicked(_ button: String) {
+        switch button {
+        case "back": emit(.command("back"))
+        case "home": if let onHome { onHome() } else { emit(.command("home")) }
+        default: break
+        }
+    }
+
+    // MARK: Notifications
+
+    /// The simulator's notifications changed: the status bar's icons, the shade if it is down, and a new urgent one
+    /// over the top of the screen.
+    private func notificationsChanged(popped: DeviceNotification?) {
+        guard let sim = simulator else { return }
+        barsLayer.showIcons(sim.notifications.compactMap(\.icon))
+        shadeView?.show(sim.notifications, settings: quickSettings)
+        if let n = popped, shadeView == nil, homeView == nil, sim.bars?.background != true { showHeadsUp(n) }
+    }
+
+    private func showHeadsUp(_ n: DeviceNotification) {
+        headsUpView?.removeFromSuperview()
+        let v = HeadsUpView(n, app: simulator?.effectiveLabel ?? "", width: pictureRect.width)
+        v.onOpen = { [weak self] n in self?.simulator?.openNotification(n) }
+        v.onGone = { [weak self, weak v] in if let self, self.headsUpView === v { self.headsUpView = nil } }
+        addSubview(v, positioned: .below, relativeTo: closeChip)
+        headsUpView = v
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+    }
+
+    /// Brings the shade down over the screen: the notifications as last read, read again, and the quick settings as the
+    /// engine has them.
+    func openShade() {
+        guard let sim = simulator, sim.state == .running, shadeView == nil, homeView == nil else { return }
+        headsUpView?.dismiss()
+        let v = NotificationShadeView(frame: pictureRect)
+        v.layer?.masksToBounds = true
+        v.onOpen = { [weak self, weak sim] n in sim?.openNotification(n); self?.closeShade() }
+        v.onAction = { [weak sim] n, i in sim?.notificationAction(n, i) }
+        v.onDismiss = { [weak sim] n in sim?.dismissNotification(n) }
+        v.onTile = { [weak self, weak sim, weak v] tile, on in
+            guard let self, let sim else { return }
+            var q = self.quickSettings
+            sim.setTile(tile, on: on, in: &q)
+            self.quickSettings = q
+            v?.show(sim.notifications, settings: q)
+        }
+        v.onClose = { [weak self] in self?.closeShade() }
+        addSubview(v, positioned: .below, relativeTo: closeChip)
+        shadeView = v
+        quickSettings.dnd = sim.doNotDisturb
+        v.show(sim.notifications, settings: quickSettings)
+        needsLayout = true
+        sim.readNotifications()
+        sim.readQuickSettings { [weak self, weak v, weak sim] q in
+            guard let self, let v, let sim, self.shadeView === v else { return }
+            self.quickSettings = q
+            v.show(sim.notifications, settings: q)
+        }
+    }
+
+    func closeShade() {
+        shadeView?.removeFromSuperview()
+        shadeView = nil
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -1170,6 +1381,11 @@ final class SimulatorView: NSView {
         }
         if arranging != nil { arranger?.continueArranging(self, at: event); return }
         if edgePress != nil { edgeDragged(event); return }
+        if navPress != nil { return }
+        if let start = statusPress {
+            if let f = fraction(event), f.y - start.y > 0.04 { statusPress = nil; openShade() }
+            return
+        }
         if touching { touch("move", event) }
     }
 
@@ -1184,6 +1400,14 @@ final class SimulatorView: NSView {
             return
         }
         if edgePress != nil { edgeReleased(event); return }
+        if let pressed = navPress {
+            navPress = nil
+            if let f = fraction(event), let bars = simulator?.bars, bars.button(at: f, deviceHeight: simulator?.deviceSize.height ?? 0) == pressed {
+                navButtonClicked(pressed)
+            }
+            return
+        }
+        if statusPress != nil { statusPress = nil; openShade(); return }
         if touching { touch("up", event); touching = false }
     }
 
@@ -1205,6 +1429,7 @@ final class SimulatorView: NSView {
         guard simulator != nil else { return }
         let flags = event.modifierFlags
         if flags.contains(.command) { super.keyDown(with: event); return }
+        if shadeView != nil, event.keyCode == 53 { closeShade(); return }   // Escape puts the shade away
         if let name = Self.keys[event.keyCode] {
             if name == "ESCAPE" { emit(.command("back")); return }
             var command = "key \(name) 1"

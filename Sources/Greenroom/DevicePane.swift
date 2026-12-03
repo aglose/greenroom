@@ -327,10 +327,11 @@ final class DevicePane: NSView {
                                                                            ("de-DE", "Deutsch"), ("es-ES", "Español"), ("ja-JP", "日本語"), ("ar-EG", "العربية (RTL)"),
                                                                            ("he-IL", "עברית (RTL)"), ("hi-IN", "हिन्दी")]) { "locale \($0)" }),
             row("Appearance", segments(key: "appearance", fallback: "light", options: [("light", "Light"), ("dark", "Dark")]) { "appearance \($0)" }),
+            // Gestures (a handle; Back swipes in from an edge) or three buttons (apksim 0.80.0), or no navigation bar.
+            row("Navigation", segments(key: "navmode", fallback: "gesture", options: [("gesture", "Gestures"), ("buttons", "3-button"), ("off", "None")]) { "bars nav \($0)" }),
             slider("Text size", key: "fontscale", fallback: 1, range: 0.85...2, format: "%.2f×") { String(format: "fontscale %.2f", $0) },
             chips([
                 ("Status bar", "bars", "on", { $0 ? "bars status on" : "bars status off" }),
-                ("Navigation bar", "nav", "on", { $0 ? "bars nav gesture" : "bars nav off" }),
                 ("Software keyboard", "keyboard", "off", { $0 ? "keyboard soft on" : "keyboard soft off" }),
                 ("Layout bounds", "bounds", "off", { $0 ? "debug layout on" : "debug layout off" }),
                 ("Animations", "anim", "on", { $0 ? "animscale 1" : "animscale 0" }),

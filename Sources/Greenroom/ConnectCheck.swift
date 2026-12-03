@@ -323,6 +323,27 @@ enum ConnectCheck {
         expect(LaunchSettings.sanitized(LaunchSettings.tokens("--broadcast 'a.B;es:k=two words.apk' --broadcast 'a.C;ez:b=true'")).kept == ["--broadcast", "a.B;es:k=two words.apk", "--broadcast", "a.C;ez:b=true"]
                && LaunchSettings.layered(["--broadcast", "a.B", "--locale", "de-DE"], ["--broadcast", "a.C", "--locale", "fr-FR"]) == ["--broadcast", "a.B", "--broadcast", "a.C", "--locale", "fr-FR"],
                "launch options keep every --broadcast, with spaces in its value")
+        // Notifications: which one is stored as what was done, never its key or title; a key goes to the engine whole.
+        expect(shape("notifications", ["dismiss": "0|a.b|10|Ann's message|1"]) == "notifications: dismissed one" && shape("notifications", [:]) == "notifications: listed"
+               && shape("notifications", ["action": 2, "key": "1"]) == "notifications: tapped an action", "a notification call is stored as what it did, without its key")
+        func request(_ args: [String: Any]) -> String {
+            do { return "\(try AgentTools.notificationRequest(args))" } catch { return "refused: " + ((error as? AgentTools.Failure)?.message ?? "") }
+        }
+        let decoded = (try? JSONSerialization.jsonObject(with: Data(#"{"action": 1, "key": 2, "clear": true}"#.utf8))) as? [String: Any] ?? [:]
+        expect(request(decoded.filter { $0.key != "clear" }) == "action(\"2\", 1)" && request(["clear": decoded["clear"] as Any]) == "clear",
+               "numbers and booleans as JSON brings them are told apart", request(decoded.filter { $0.key != "clear" }))
+        expect(request(["open": 2]) == "open(\"2\")" && request(["action": 1, "key": "k"]) == "action(\"k\", 1)" && request(["clear": false]) == "list",
+               "a notification is named by its key or its number, and clear false lists", request(["open": 2]))
+        expect(request(["open": "1", "dismiss": "1"]).hasPrefix("refused: notifications does one of") && request(["action": 1]).hasPrefix("refused: action goes with key")
+               && request(["action": 0, "key": "1"]).hasPrefix("refused: action is") && request(["key": "1"]).hasPrefix("refused: key goes with action"), "two things at once, or an action without its notification, is refused")
+        let key = "0|dev.app|10|two words|10123"
+        expect(PostedNotification.word(key) == "b64:" + Data(key.utf8).base64EncodedString() && !PostedNotification.word(key).contains(" "), "a key with spaces is sent as one word")
+        let shell = Data(#"[{"key":"k1","title":"Downloading maps","text":"Lisbon, 40%","when":1,"posted":1,"ongoing":false,"color":0,"progress":0.4,"actions":["Pause","Cancel"],"headsUp":false,"icon":"iVBORw0KGgo="},{"key":"k2","title":"Trip in progress","text":"Day 3","when":1,"posted":2,"ongoing":true,"color":0,"actions":[],"headsUp":true}]"#.utf8).base64EncodedString()
+        let posted = PostedNotification.parse(shell) ?? []
+        let lines = posted.enumerated().map { $0.element.line($0.offset + 1) }
+        expect(lines == ["1 \"Trip in progress\" — \"Day 3\" | ongoing (cannot be dismissed) | heads-up | key \"k2\"",
+                         "2 \"Downloading maps\" — \"Lisbon, 40%\" | progress 40% | actions 1 \"Pause\", 2 \"Cancel\" | key \"k1\""]
+               && PostedNotification.parse("none") == nil, "the engine's notifications are listed a line each, newest first, without their icons", lines.joined(separator: " / "))
         expect(LaunchSettings.muted(["--device", "phone"]) == ["--device", "phone", "--audio", "mute"]
                && LaunchSettings.muted(["--audio", "on", "--device", "phone"]) == ["--audio", "on", "--device", "phone"] && LaunchSettings.muted(["--audio", "off"]) == ["--audio", "off"],
                "simulators that start muted leave a launch that names --audio as it is")

@@ -118,6 +118,19 @@ final class Simulator {
     var onBars: ((SystemBars?) -> Void)?
     /// The series of looks at the bars under way (SystemBars.swift): a newer command's series ends the one before.
     var barsLook = 0
+    /// The notifications its app has posted and may show, newest first, as the engine last said (`notifications shell`,
+    /// DeviceNotifications.swift). Main thread only; empty from an engine before 0.80.0.
+    var notifications: [DeviceNotification] = []
+    /// The reads of the notifications started: only the newest one's answer is taken.
+    var notificationsRead = 0
+    /// Whether it has read them once: those there at the first read are not new, and pop up nothing.
+    var notificationsKnown = false
+    /// The quick settings' Do Not Disturb: a new notification does not pop up over the screen. Greenroom's own, as the
+    /// system's is a phone's: the app is not told.
+    var doNotDisturb = false
+    /// A predictive back swipe on its view that the engine took (`backgesture start` answered): the person's Back that
+    /// ends it is `backgesture commit` (SimulatorView, `perform`).
+    var backSwipeOpen = false
 
     private let process = Process()
     // An app that restarts its own process (a developer screen that switches a feature flag or the backend) is launched
@@ -397,6 +410,9 @@ final class Simulator {
         if Self.isEcho(line) { return }
         if line.hasPrefix(Self.systemMark) {
             let said = String(line.dropFirst(Self.systemMark.count))
+            // What the app shows in its notifications changed (`notifications watch`): every simulator's, not only one
+            // of a device several apps share.
+            if said == "notifications" { DispatchQueue.main.async { [weak self] in self?.readNotifications() }; return }
             DispatchQueue.main.async { [weak self] in self?.onSystem?(said) }
         } else if let restart = Self.restart(line) {
             switch restart {
@@ -600,6 +616,7 @@ final class Simulator {
             frames.start()
             control.send("redraw")   // a frame for the new subscriber, even if the screen is still
             self.lookAtBars()
+            self.watchNotifications()
             self.askAudio(keeping: generation > 0 ? self.audio : nil)
             if self.quitting { control.send("quit") }
             guard generation > 0 else { return }

@@ -529,6 +529,8 @@ final class SharedDevice {
             if front !== app { _ = bring(app, by: nil) }
         case "back", "key", "tap", "swipe", "click", "open":
             look(app)
+        case "backgesture":
+            if command == "backgesture commit" { look(app) }   // a predictive back swipe's Back
         case "touch":
             if command.hasPrefix("touch up") { look(app) }
         default: break

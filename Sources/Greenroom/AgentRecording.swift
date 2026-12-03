@@ -101,7 +101,7 @@ final class AgentRecording {
     }
 
     /// What a call is recorded as. Only the shape of the arguments: how many characters were typed, a link without its
-    /// query or fragment, a broadcast's action without its extras, which setting changed (not to what), how long a tapped or awaited text is.
+    /// query or fragment, a broadcast's action without its extras, what was done to a notification (not which), which setting changed (not to what), how long a tapped or awaited text is.
     static func shape(tool: String, args: [String: Any]) -> String {
         func chars(_ k: String) -> String? { (args[k] as? String).map { "text of \($0.count) characters" } }
         switch tool {
@@ -112,6 +112,15 @@ final class AgentRecording {
         case "broadcast":
             let action = (args["action"] as? String) ?? ""
             return "broadcast: " + (Broadcast.isAction(action) ? action : "an action")
+        case "notifications":
+            // A notification's key and title are the app's words, which can be the person's (a message's sender).
+            switch try? AgentTools.notificationRequest(args) {
+            case .open?: return "notifications: opened one"
+            case .action?: return "notifications: tapped an action"
+            case .dismiss?: return "notifications: dismissed one"
+            case .clear?: return "notifications: cleared"
+            default: return "notifications: listed"
+            }
         case "set":
             let name = (args["setting"] as? String) ?? ""
             return "set: " + (AgentTools.settings.keys.contains(name) ? name : "a setting")

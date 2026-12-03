@@ -832,6 +832,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let device = NSMenu(title: "Device")
         device.addItem(to(workbench: #selector(Workbench.back(_:)), "Back", "["))
         device.addItem(to(workbench: #selector(Workbench.home(_:)), "Home", "H", [.command, .shift]))
+        device.addItem(to(workbench: #selector(Workbench.notificationShade(_:)), "Notifications", ""))
         device.addItem(to(workbench: #selector(Workbench.rotate(_:)), "Rotate", "r"))
         device.addItem(to(workbench: #selector(Workbench.appearance(_:)), "Switch Light and Dark", "A", [.command, .shift]))
         device.addItem(to(workbench: #selector(Workbench.toggleMute(_:)), "Mute", ""))
