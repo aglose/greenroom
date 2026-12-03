@@ -16,6 +16,20 @@ enum AnswersCheck {
 
     static func cases(_ expect: (Bool, String, String) -> Void) {
         func ok(_ good: Bool, _ what: String, _ got: [String] = []) { expect(good, what, got.joined(separator: " | ")) }
+
+        // The tool list every agent is given at the start of each session: 71 KB before it was made short (52 KB
+        // after), with help answering a tool in full.
+        let toolList = AgentTools.list()
+        let size = (try? JSONSerialization.data(withJSONObject: toolList))?.count ?? 0
+        ok(size < 56_000, "the tool list is \(size / 1000) KB, under 56 KB")
+        let check = toolList.first { $0["name"] as? String == "check" }
+        ok((check?["description"] as? String)?.hasSuffix("(help has more)") == true, "a long description is cut to its first sentences, and says help has more")
+        let helpText = AgentTools.tools.first { $0.name == "check" }.map(AgentTools.help) ?? ""
+        ok(helpText.contains("criterion says which of the spec's criteria") && helpText.contains("    - modifier (string)"),
+           "help answers a tool's whole description and the fields of its arguments' objects", [String(helpText.prefix(120))])
+        ok(toolList.allSatisfy { ($0["inputSchema"] as? [String: Any])?["type"] as? String == "object" }
+           && ["check", "network", "tests", "changes", "perf"].allSatisfy { n in toolList.contains { $0["name"] as? String == n && $0["outputSchema"] != nil } },
+           "every tool keeps its input schema, and the five that answer data declare it")
         func node(_ label: String, _ y: Int, click: Bool = false, field: Bool = false, x: Int = 0) -> ScreenNode {
             ScreenNode(left: x, top: y * 10, right: x + 100, bottom: y * 10 + 8, field: field, click: click, text: label)
         }

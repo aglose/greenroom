@@ -180,7 +180,8 @@ final class AgentTools {
         + "that begins \"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
         + "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed "
         + "(scripts lists them; propose_script offers them a new one): it types their stored credentials, which you never see. "
-        + "Working in another worktree than you were started in: pass its path as worktree to each tool that has it."
+        + "Working in another worktree than you were started in: pass its path as worktree to each tool that has it. "
+        + "sim is a simulator's id (s1) when several run. The tool list is short: help answers a tool in full."
 
     // MARK: Schemas
 
@@ -290,7 +291,7 @@ final class AgentTools {
         slow.contains(name) || (name == "highlight" && args["wait"] as? Bool == true && highlightReads(args))
     }
 
-    static let readOnly: Set<String> = ["simulators", "screen", "screenshot", "logs", "check", "wait_for", "compare", "session", "scripts", "history",
+    static let readOnly: Set<String> = ["help", "simulators", "screen", "screenshot", "logs", "check", "wait_for", "compare", "session", "scripts", "history",
                                         "network", "perf", "accessibility", "inspect", "tree", "sessions", "agent_activity", "feedback"]
 
     static let tools: [(name: String, description: String, schema: [String: Any])] = core + reviewTools + debugTools + appTools + sharedTools
@@ -410,6 +411,9 @@ final class AgentTools {
             + "and, for screens of one size, the share of pixels that differ. map adds a picture of where.",
          schema(["base": ["type": "string", "description": "simulator id compared against (default: the first running)"],
                  "other": ["type": "string", "description": "simulator id compared (default: the second running)"], "map": bool], sim: false)),
+        ("help", "The whole description of a tool and of each of its arguments: the tool list gives them in short. "
+            + "Ask before using a tool's finer options (check's properties and criterion, highlight's steps, network's paths, launch_settings).",
+         schema(["tool": ["type": "string", "description": "the tool's name"]], required: ["tool"], sim: false)),
         ("session", "This worktree's session in Greenroom: branch and commit, whether it has uncommitted changes, its build (age, "
             + "source, current or stale), the default recipe, the base changes are compared with, whether its simulator runs. "
             + "Only for an agent started in a worktree of a repository added to Greenroom (worktree names another of its worktrees).", schema(["worktree": worktree], sim: false)),
@@ -458,13 +462,81 @@ final class AgentTools {
                  "lines": ["type": "integer", "description": "at most this many, the latest (default 60, at most 500)"]])),
     ]
 
+    /// The tool list an agent is given at the start of every session. It was 71 KB (about 18,000 tokens, paid by
+    /// every session before its first call): each description is now its first sentences, each argument's a line,
+    /// and `help` answers the whole of a tool.
     static func list() -> [[String: Any]] {
         tools.map { t in
-            var entry: [String: Any] = ["name": t.name, "description": t.description, "inputSchema": t.schema,
+            var entry: [String: Any] = ["name": t.name, "description": brief(t.description, most: 320) + (brief(t.description, most: 320) == t.description ? "" : " (help has more)"),
+                                        "inputSchema": briefSchema(t.schema),
                                         "annotations": ["readOnlyHint": readOnly.contains(t.name), "openWorldHint": false]]
             if let out = outputSchemas[t.name] { entry["outputSchema"] = out }
             return entry
         }
+    }
+
+    /// The first sentences of a text, up to about `most` characters: whole sentences, at least one.
+    static func brief(_ text: String, most: Int) -> String {
+        guard text.count > most else { return text }
+        var out = ""
+        var rest = Substring(text)
+        while let end = rest.range(of: ". ") {
+            let sentence = rest[..<end.lowerBound] + "."
+            if !out.isEmpty, out.count + sentence.count + 1 > most { break }
+            out += (out.isEmpty ? "" : " ") + sentence
+            rest = rest[end.upperBound...]
+        }
+        if out.isEmpty || out.count > most * 2 { out = String(text.prefix(most)).trimmingCharacters(in: .whitespaces) + "…" }
+        return out
+    }
+
+    /// A schema with each description in it cut to its first part, and an object inside an argument (a property of
+    /// check's properties, a step of highlight's steps) named by its fields only: `help` has the whole schema.
+    static func briefSchema(_ value: Any, depth: Int = 0) -> Any {
+        if let d = value as? [String: Any] {
+            if depth > 1, let props = d["properties"] as? [String: Any] {
+                var out: [String: Any] = ["type": "object"]
+                if let r = d["required"] { out["required"] = r }
+                out["description"] = "fields: " + props.keys.sorted().joined(separator: ", ") + " (help has each)"
+                return out
+            }
+            var out: [String: Any] = [:]
+            for (k, v) in d {
+                out[k] = k == "description" ? (v as? String).map { brief($0, most: 160) } ?? v
+                       : briefSchema(v, depth: k == "properties" || k == "items" ? depth + 1 : depth)
+            }
+            // The two arguments most tools have, said once in the instructions: a line each on sixty tools was 8 KB.
+            if depth == 0, var props = out["properties"] as? [String: Any] {
+                if props["sim"] != nil { props["sim"] = ["type": "string"] }
+                if props["worktree"] != nil { props["worktree"] = ["type": "string"] }
+                out["properties"] = props
+            }
+            return out
+        }
+        if let a = value as? [Any] { return a.map { briefSchema($0, depth: depth) } }
+        return value
+    }
+
+    /// `help`: a tool's whole description, then each argument's.
+    static func help(_ t: (name: String, description: String, schema: [String: Any])) -> String {
+        var lines = [t.name, t.description]
+        let props = t.schema["properties"] as? [String: Any] ?? [:]
+        let required = Set(t.schema["required"] as? [String] ?? [])
+        for (k, v) in props.sorted(by: { $0.key < $1.key }) {
+            let p = v as? [String: Any] ?? [:]
+            var kind = p["type"] as? String ?? "object"
+            if let e = p["enum"] as? [String] { kind = e.joined(separator: " | ") }
+            lines.append("- \(k) (\(kind)\(required.contains(k) ? ", required" : ""))" + ((p["description"] as? String).map { ": " + $0 } ?? ""))
+            // An argument made of objects: their fields, in the schema's own words.
+            let inner = (p["items"] as? [String: Any])?["properties"] ?? p["properties"]
+            if let inner = inner as? [String: Any] {
+                for (f, fv) in inner.sorted(by: { $0.key < $1.key }) {
+                    let fp = fv as? [String: Any] ?? [:]
+                    lines.append("    - \(f) (\(fp["type"] as? String ?? "object"))" + ((fp["description"] as? String).map { ": " + $0 } ?? ""))
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: Calling
@@ -573,6 +645,11 @@ final class AgentTools {
     /// The tool itself: what `call` does around it (refusing, recording, the person's words) is not here.
     func perform(_ name: String, _ args: [String: Any], _ connection: Connection) throws -> [[String: Any]] {
         switch name {
+        case "help":
+            guard let n = args["tool"] as? String, let t = AgentTools.tools.first(where: { $0.name == n }) else {
+                throw Failure(message: "tool is one of: " + AgentTools.tools.map(\.name).joined(separator: ", "))
+            }
+            return text(AgentTools.help(t))
         case "session": return text(try sessionTool(connection))
         case "build":
             let built = try buildTool(args, connection)
