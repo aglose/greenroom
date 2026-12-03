@@ -14,7 +14,8 @@
 # GREENROOM_ENGINE and GREENROOM_APK, or the ones scripts/fetch-engine.sh keeps in build/engine-cache, or the ones
 # inside /Applications/Greenroom.app. GREENROOM_TEST_APK (an androidTest APK and, in GREENROOM_TEST_APP, the app it
 # tests) and GREENROOM_SNAPSHOT_SPEC (a screenshot spec, a JSON file in a folder of its own) are fixtures the
-# repository does not have: without them `tests` and `snapshots` are skipped.
+# repository does not have: without them `tests` and `snapshots` are skipped. GREENROOM_PEER_APK is the second app of
+# `shared`, which testapps/peerapp/build.sh builds with the Android SDK: without it `shared` is skipped.
 #
 # No check here uses the person's state folder: each keeps its state in its scratch folder (its DIR, or
 # GREENROOM_STATE with --agent-check), and Engine.swift refuses one that has neither. That is the program's doing and
@@ -116,6 +117,7 @@ replay|hand|apk|900|
 map|hand|apk|1800|
 map-signin|hand|apk|1800|
 arrange|hand|apk|600|
+shared|hand|apk|600|peer
 matrix|hand|apk|600|
 extras|hand|apk|600|
 palette|hand|apk|600|
@@ -234,6 +236,8 @@ for row in $CHECKS; do
            extra=("${GREENROOM_TEST_APK:-}") ;;
     snapshots) if [[ -z "${GREENROOM_SNAPSHOT_SPEC:-}" ]]; then skip="needs GREENROOM_SNAPSHOT_SPEC, a screenshot spec (JSON) in a folder of its own"; fi
                extra=("${GREENROOM_SNAPSHOT_SPEC:-}") ;;
+    peer) if [[ -z "${GREENROOM_PEER_APK:-}" ]]; then skip="needs GREENROOM_PEER_APK, the second app (testapps/peerapp/build.sh builds it)"; fi
+          extra=("${GREENROOM_PEER_APK:-}") ;;
   esac
   app=$APK; if [[ "$needs" == tests && -n "${GREENROOM_TEST_APP:-}" ]]; then app=$GREENROOM_TEST_APP; fi
   dir='$DIR'

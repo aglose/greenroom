@@ -101,6 +101,13 @@ final class Simulator {
     private(set) var asksToMoveSharedData = false
     /// Every input a person makes on this simulator, as it is sent ("Sign In Once" records it).
     var onPerform: ((SimulatorInput) -> Void)?
+    /// What the engine prints for the system of a device several apps share, less its mark (`start ID INTENT APK`, an
+    /// intent of the app's for another app; `result TOKEN CODE DATA`, its answer to one handed to it): SharedDevice
+    /// passes it on. Main thread, in the order printed.
+    var onSystem: ((String) -> Void)?
+    /// Each command as it is sent to the engine (main thread): a device several apps share follows by it which of them
+    /// went to the background, came back, or may have left its last screen.
+    var onSent: ((String) -> Void)?
     /// What an agent is pointing out on this screen for the person (main thread only); nil until one first does.
     var highlights: Highlights?
     var onSize: ((CGSize) -> Void)?
@@ -370,7 +377,9 @@ final class Simulator {
     private func readLines(_ data: Data) {
         pendingOutput.append(data)
         guard let end = pendingOutput.lastIndex(of: 10) else {
-            if pendingOutput.count > 1 << 16 { pendingOutput.removeAll() }   // no line of the engine's is that long
+            // No line of the engine's is longer than an intent handed to another app (`[apksim] system: start`), which
+            // is the base64 of a Parcel: a megabyte at most on a device, a third more as text.
+            if pendingOutput.count > 1 << 21 { pendingOutput.removeAll() }
             return
         }
         let whole = pendingOutput[...end]
@@ -386,7 +395,10 @@ final class Simulator {
 
     private func take(line: String) {
         if Self.isEcho(line) { return }
-        if let restart = Self.restart(line) {
+        if line.hasPrefix(Self.systemMark) {
+            let said = String(line.dropFirst(Self.systemMark.count))
+            DispatchQueue.main.async { [weak self] in self?.onSystem?(said) }
+        } else if let restart = Self.restart(line) {
             switch restart {
             case .launchedAgain:
                 // Counted here and not on the main thread: what the next lines name is the next engine's.
@@ -433,6 +445,9 @@ final class Simulator {
             DispatchQueue.main.async { [weak self] in self?.asksToMoveSharedData = true }
         }
     }
+
+    /// The mark of a line for the system of a device several apps share (apksim's SystemLink).
+    static let systemMark = "[apksim] system: "
 
     /// Whether a line is the engine's echo of a command sent to it (`[apksim] control 12:38:05 open app://...`), whose
     /// words are not the engine's.
@@ -604,6 +619,7 @@ final class Simulator {
             }
             return
         }
+        onSent?(command)
         if SystemBars.mayChange(command) { lookAtBars() }
         let switches = command.hasPrefix("device ") || command.hasPrefix("skin "), sounds = command.hasPrefix("audio "), to = connected
         let skinCommand = command.hasPrefix("skin ") ? String(command.dropFirst(5)).trimmingCharacters(in: .whitespaces) : nil

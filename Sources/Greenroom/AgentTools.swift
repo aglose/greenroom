@@ -277,7 +277,7 @@ final class AgentTools {
     static let readOnly: Set<String> = ["simulators", "screen", "screenshot", "logs", "check", "wait_for", "compare", "session", "scripts", "history",
                                         "network", "perf", "accessibility", "inspect", "tree", "sessions", "agent_activity", "feedback"]
 
-    static let tools: [(name: String, description: String, schema: [String: Any])] = core + reviewTools + debugTools + appTools
+    static let tools: [(name: String, description: String, schema: [String: Any])] = core + reviewTools + debugTools + appTools + sharedTools
 
     static let core: [(name: String, description: String, schema: [String: Any])] = [
         ("launch", "Start an APK in Greenroom. Without apk, starts (or selects) this worktree's own simulator from its newest build, "
@@ -291,6 +291,7 @@ final class AgentTools {
             "skin": ["type": "string", "description": "a stored device skin for this launch (launch_settings lists them); in a worktree the repository's own skin is used without it"],
             "profile": ["type": "string", "description": "a saved launch profile's name (launch_settings saves and lists them): its options come after the repository's own and before this call's"],
             "options": ["type": "string", "description": "further apksim launch options for this launch, as one shell-style line (--network-profile 3g --timezone Europe/Berlin, --broadcast 'ACTION;es:KEY=VALUE;ez:KEY=true' to send the app a broadcast before its first screen); repeatable ones may be given more than once; added after the repository's own and the profile's. --headless, --window, --control and --data-slots are Greenroom's and left out"],
+            "with": ["type": "array", "items": str, "description": "other apps for the same device, as .apk paths (or \"sample\"): the launched app shares its device with them, as apps installed together do. Each starts when it is first opened, by an intent of another app's for one of its exported activities or with apps, in a simulator of its own; the device shows one app at a time (apps lists them and says which)"],
             "worktree": worktree,
         ], sim: false)),
         ("launch_settings", "This worktree's repository's simulator skin and custom apksim launch options, which every simulator Greenroom starts "
@@ -496,6 +497,7 @@ final class AgentTools {
             // What the person said since the agent last heard from them rides on the answer (review and feedback hand it over themselves).
             if !AgentTools.talk.contains(name), let said = handOver(connection) { content += said }
             if let said = about(name, args).flatMap({ restartNote($0) }) { content += text(said) }
+            if name != "launch", name != "apps", let said = about(name, args).flatMap({ deviceNews($0, acted: !AgentTools.readsOnly(name, args)) }) { content += text(said) }
             if recorded, name == "launch", let s = currentSim { beginRecording(s) }
             if recorded { noteRecording(name, args, failed: false) }
             report(name, first, failed: false, connection)
@@ -595,7 +597,8 @@ final class AgentTools {
         case "highlight": return text(try highlight(args, connection))
         case "compare": return try compare(args)
         default:
-            guard let extra = try reviewCall(name, args, connection) ?? debugCall(name, args, connection) ?? appCall(name, args, connection) else { throw Failure(message: "unknown tool \(name)") }
+            guard let extra = try reviewCall(name, args, connection) ?? debugCall(name, args, connection) ?? appCall(name, args, connection)
+                    ?? sharedCall(name, args, connection) else { throw Failure(message: "unknown tool \(name)") }
             return extra
         }
     }
@@ -728,6 +731,15 @@ final class AgentTools {
             throw Failure(message: why.map { "\(want) has ended: \($0). Call simulators" } ?? "no running simulator \(want): call simulators")
         }
         if live.count == 1 { return live[0] }
+        // The apps of one device several share (SharedDevice): the one on its screen, as a device has one screen.
+        let shared: (one: Bool, front: Simulator?) = live.count < 2 ? (false, nil) : DispatchQueue.main.sync {
+            guard let device = SharedDevice.of(live[0]), live.allSatisfy({ device.app(of: $0) != nil }) else { return (false, nil) }
+            return (true, device.front?.simulator)
+        }
+        if shared.one {
+            if let front = shared.front, live.contains(where: { $0 === front }) { return front }
+            throw Failure(message: "the device shows its home screen, with no app in front: apps with open brings one there, and sim names one in the background (\(live.map(id).joined(separator: ", ")))")
+        }
         throw Failure(message: live.isEmpty ? "no simulator is running: launch an APK first"
                                             : "several simulators run (\(live.map(id).joined(separator: ", "))): say which with sim")
     }
@@ -846,6 +858,7 @@ final class AgentTools {
         }
 
         if data != nil, fresh || options.contains("--fresh") { throw Failure(message: "data and fresh do not go together: one starts on saved data, the other on none") }
+        let others = try together(args)
 
         // The session this connection is tied to, as it is now (its build may be newer than when it was tied).
         let session: Session? = connection.session.flatMap { s in DispatchQueue.main.sync { self.workbench?.sessions.session(atWorktree: s.worktree) } }
@@ -894,6 +907,8 @@ final class AgentTools {
                 Thread.sleep(forTimeInterval: 0.05)
             }
         }
+        /// The device the session's old simulator shared with other apps, and which of them it was.
+        var shared: (device: SharedDevice, app: SharedDevice.App)?
         var asked = args["apk"] as? String
         if asked == "sample" {   // the app that comes with Greenroom: no project and no build
             guard FileManager.default.isReadableFile(atPath: EmptyStage.sampleAPK.path) else { throw Failure(message: "this copy of Greenroom has no sample app: pass the path of an .apk") }
@@ -917,10 +932,15 @@ final class AgentTools {
                 opened = throwaway(url)
             } else if let session, own {
                 DispatchQueue.main.sync {
-                    if let old = self.workbench?.sessions.simulator(for: session) { Engine.shared.close(old); replaced = old; note = " (replaced the session's running simulator; its data is kept)" }
+                    if let old = self.workbench?.sessions.simulator(for: session) {
+                        // On a device it shares with other apps, the new build takes the old one's place among them.
+                        if let device = SharedDevice.of(old), let app = device.app(of: old) { device.replacing(app); shared = (device, app) }
+                        Engine.shared.close(old); replaced = old; note = " (replaced the session's running simulator; its data is kept)"
+                    }
                 }
                 waitForSlot(session)
                 opened = DispatchQueue.main.sync { self.workbench?.sessions.startForAgent(session, from: url, options: options) }
+                if let shared { DispatchQueue.main.sync { shared.device.adopt(opened, for: shared.app) } }
             } else {
                 mark = false
                 opened = DispatchQueue.main.sync { self.workbench?.open(url, remember: true, options: options, fromAgent: true) }
@@ -971,6 +991,7 @@ final class AgentTools {
             throw Failure(message: "\(name) did not start on the data of checkpoint \(data ?? ""), so it was closed: try again")
         }
         if let replaced { note += otherData(replaced, sim) }
+        note += share(sim, with: others)
         let settled = sim.sendSync("settle 20000 300", timeout: 30)
         sim.tree.update(nodes(sim))
         sim.logOffset = 0
@@ -1013,8 +1034,14 @@ final class AgentTools {
             }
             let session = sessionOf(s)
             let owner = session.map { " (session \($0.branch ?? $0.shortHead))" } ?? ""
+            let device: String = DispatchQueue.main.sync {
+                guard let d = SharedDevice.of(s), let app = d.app(of: s) else { return "" }
+                if d.alone { return " | \(app.label), under its device's home screen: in the background (set with resume brings it to the front)" }
+                let beside = d.apps.filter { $0 !== app }.map(\.label).joined(separator: ", ")
+                return " | \(app.label), on a device shared with \(beside): " + (d.front === app ? "in front" : d.showsHome ? "under its home screen" : "in the background")
+            }
             return "\(id(s)) \(s.apk.path)\(owner) \(what)" + (s.options.isEmpty ? "" : " [\(s.options.joined(separator: " "))]")
-                + labels(s) + (session.map { " | worktree \($0.worktree.path)" } ?? "")
+                + device + labels(s) + (session.map { " | worktree \($0.worktree.path)" } ?? "")
         }
         if lines.isEmpty { lines.append("no simulators") }
         let recent = Recents.all.prefix(8).map(\.path)

@@ -305,7 +305,7 @@ final class SimulatorView: NSView {
     override var isFlipped: Bool { true }
 
     func show(_ sim: Simulator?, placeholder: String = "") {
-        if sim !== simulator { quickSignIn = nil }
+        if sim !== simulator { quickSignIn = nil; showHome(nil) }
         simulator?.onSample = nil
         simulator?.onSize = nil
         simulator?.onBars = nil
@@ -483,6 +483,12 @@ final class SimulatorView: NSView {
             rest = (sim.givenName == nil ? [] : [sim.displayLabel ?? sim.name]) + (tileBadge.shortcut.map { ["⌘\($0)"] } ?? []) + [kindName]
         }
         if !captionExtra.isEmpty { rest.append(captionExtra) }
+        // On a device several apps share: which of them this is, or that none is in front.
+        if let device = SharedDevice.of(sim) {
+            let count = "\(device.apps.count) apps"
+            if device.alone { rest.append("home screen") }
+            else { rest.append(device.showsHome ? "home screen of \(count)" : (device.app(of: sim).map { "\($0.label), one of \(count)" } ?? count)) }
+        }
         text.append(NSAttributedString(string: first, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: Design.ink]))
         text.append(NSAttributedString(string: "   " + rest.joined(separator: " · "), attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: Design.mute]))
         let centred = NSMutableParagraphStyle()
@@ -567,7 +573,37 @@ final class SimulatorView: NSView {
     }
 
     private func emit(_ input: SimulatorInput) {
+        // Under a home screen the app is in the background: nothing the person does on the tile is its to take.
+        if homeView != nil { return }
         if let route { route(input, self) } else { simulator?.perform(input) }
+    }
+
+    /// The home screen of a device several apps share, over the picture while none of them is in front (SharedDevice).
+    private var homeView: HomeScreenView?
+    var homeShown: HomeScreenView? { homeView }
+
+    /// Lays the device's home screen over the picture, or takes it off (nil, or a device with an app in front).
+    func showHome(_ device: SharedDevice?) {
+        defer { updateCaption(detail: false) }   // it says which app of the device is in front, or that none is
+        guard let device, device.showsHome else {
+            homeView?.removeFromSuperview()
+            homeView = nil
+            return
+        }
+        let view = homeView ?? HomeScreenView(frame: pictureRect)
+        if homeView == nil {
+            addSubview(view, positioned: .below, relativeTo: closeChip)
+            homeView = view
+            needsLayout = true
+        }
+        view.onOpen = { [weak device] app in device?.open(app) }
+        view.onPress = { [weak self] in
+            guard let self else { return }
+            self.window?.makeFirstResponder(self)
+            self.onSelect?(self)
+            if self.arrangeable { self.arranger?.raise(self) }
+        }
+        view.show(device)
     }
 
     /// Where the picture is drawn: the device's shape fitted into the view with a margin.
@@ -613,6 +649,8 @@ final class SimulatorView: NSView {
         display.cornerRadius = screenR
         placeholderLayer.frame = r
         placeholderLayer.cornerRadius = screenR
+        homeView?.frame = r
+        homeView?.cornerRadius = screenR
         let bezelRect = r.insetBy(dx: -b, dy: -b)
         bezelLayer.frame = bezelRect
         bezelLayer.cornerRadius = body == .watch ? bezelRect.width / 2 : screenR + b

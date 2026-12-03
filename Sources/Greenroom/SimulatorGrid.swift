@@ -70,6 +70,16 @@ final class SimulatorGrid: NSView {
 
     func view(for sim: Simulator) -> SimulatorView? { views.first { $0.simulator === sim } }
 
+    /// A device several apps share shows one of them at a time (SharedDevice): the view that showed `old` shows `new`,
+    /// where it stands and at its size, as the device's screen changes and not the device.
+    func hand(_ old: Simulator, to new: Simulator) {
+        guard view(for: new) == nil, let v = view(for: old) else { return }
+        let from = ObjectIdentifier(old), to = ObjectIdentifier(new)
+        if let place = placements.removeValue(forKey: from) { placements[to] = place }
+        if let i = stacking.firstIndex(of: from) { stacking[i] = to }
+        v.show(new)
+    }
+
     /// Shows these simulators, keeping the views of those already shown (so their pictures do not blink).
     func show(_ sims: [Simulator], chosen: Simulator?, sideBySide: Bool, hint: String, configure: (SimulatorView) -> Void) {
         var next: [SimulatorView] = []

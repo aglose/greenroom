@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mapCheckIfAsked()
         mapSignInCheckIfAsked()
         arrangeCheckIfAsked()
+        sharedCheckIfAsked()
         resizeCheckIfAsked()
         railCheckIfAsked()
         PrivacyCheck.runIfAsked(self)   // scripts/network-check.sh
@@ -561,6 +562,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HighlightDialogCheck.run(workbench: workbench, dir: URL(fileURLWithPath: args[i + 1]), apk: URL(fileURLWithPath: args[i + 2])) { [self] in captureWindow(to: $0, then: $1) }
     }
 
+    /// `Greenroom --shared-check DIR APK PEER`: see SharedCheck.
+    private func sharedCheckIfAsked() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--shared-check"), i + 3 < args.count else { return }
+        SharedCheck.run(workbench: workbench, dir: URL(fileURLWithPath: args[i + 1]), apk: URL(fileURLWithPath: args[i + 2]),
+                        peer: URL(fileURLWithPath: args[i + 3])) { [self] in captureWindow(to: $0) }
+    }
+
     /// `Greenroom --devhooks-check DIR APK`: see DevHooksCheck.
     private func devHooksCheckIfAsked() {
         let args = CommandLine.arguments
@@ -799,6 +808,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let file = NSMenu(title: "File")
         file.addItem(to(workbench: #selector(Workbench.runAPK(_:)), "Run an APK…", "o"))   // the APK screen
+        file.addItem(to(workbench: #selector(Workbench.runAppsTogether(_:)), "Run Apps Together…", ""))   // several apps, one device
         file.addItem(to(workbench: #selector(Workbench.compareWithAPK(_:)), "Compare With APK…", "O", [.command, .shift]))
         file.addItem(item("Clear Recent APKs", #selector(clearRecents(_:)), ""))
         file.addItem(.separator())

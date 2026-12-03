@@ -24,15 +24,19 @@ extension AgentTools {
     }
 
     /// `ui tree`, asked again while the engine is still reading composables' names: it reads them in slices of 1.5 ms,
-    /// one a snapshot, so a screen of 1,000 nodes is named within about ten asks, and a count belongs to a named call.
-    /// At most 2 s, on the agent's thread.
+    /// one at each `ui tree` asked (not in the time between two, and not at a cheaper `ui rev`), so a count belongs to
+    /// a named call. At most 10 s, on the agent's thread, and only while names are being read.
+    ///
+    /// The asks follow each other with only a breath between. On this Mac the test app's inspect screen (1,031 named
+    /// nodes, one recomposing every frame) took 8 or 9 asks, 0.09 s, with apksim 0.78.0 and 0.79.0 alike; 70 `ui rev`
+    /// between them named nothing more. CI's runner, with a slower slice and a slower ask, needs many more: 20 asks
+    /// 0.1 s apart failed there, a 2 s limit passed once and failed the next run.
     func uiTree(_ s: Simulator, all: Bool = false) throws -> UITree {
         let command = all ? "ui tree all" : "ui tree"
         guard var t = UITree.parse(try ui(s, command)) else { throw Failure(message: "ui tree: the engine's answer could not be read") }
-        var asks = 0
-        while t.namesPending, asks < 20 {
-            Thread.sleep(forTimeInterval: 0.1)
-            asks += 1
+        let deadline = Date().addingTimeInterval(10)
+        while t.namesPending, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
             if let next = UITree.parse(try ui(s, command), previous: t), !next.unchanged { t = next }
         }
         return t

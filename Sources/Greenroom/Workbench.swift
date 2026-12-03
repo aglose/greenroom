@@ -350,7 +350,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         content.view = drop
         buildChrome(in: drop)
         linkPanes()
-        grid.onClose = { Engine.shared.close($0) }
+        grid.onClose = { [weak self] in self?.close(device: $0) }
         memoryMeter.onReading = { [weak self] in self?.grid.memoryLabel.show($0) }
         let contentItem = NSSplitViewItem(viewController: content)
         contentItem.minimumThickness = 520
@@ -395,6 +395,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             if w >= 280 && w <= 480 { UserDefaults.standard.set(Double(w), forKey: Self.sidebarWidthKey) }
         }
         Engine.shared.onChange = { [weak self] in self?.reload() }
+        NotificationCenter.default.addObserver(forName: SharedDevice.changed, object: nil, queue: .main) { [weak self] note in
+            guard let self, let device = note.object as? SharedDevice else { return }
+            self.deviceChanged(device)
+        }
         reload()
         sessions.onChange = { [weak self] in self?.setNeedsSidebar() }   // the rows only: the stage did not change
         sessions.install(workbench: self)
@@ -413,9 +417,15 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     // MARK: Opening and selecting
 
+    /// `behind`: an app of a device several share (SharedDevice), started behind the one in front. It is not chosen and
+    /// not put beside the others, and the stage hears of it from its device, once it is one of the device's: told of a
+    /// new simulator before that, it drew it as a device of its own for a moment.
     @discardableResult
-    func open(_ apk: URL, remember: Bool = true, options: [String] = [], fromAgent: Bool = false) -> Simulator? {
+    func open(_ apk: URL, remember: Bool = true, options: [String] = [], fromAgent: Bool = false, behind: Bool = false) -> Simulator? {
         Reports.shared.count(.apkOpened)
+        let told = Engine.shared.onChange
+        if behind { Engine.shared.onChange = nil }
+        defer { if behind { Engine.shared.onChange = told } }
         do {
             // Plain launches keep their app data per device (DeviceData); a session's, or any naming a slot, keep theirs.
             let engine = Engine.shared
@@ -448,7 +458,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 }
                 self.reload()
             }
-            if fromAgent, selected?.isAlive == true, Engine.shared.simulators.filter(\.isAlive).count > 1 {
+            if behind {
+                simulatorsSeen += 1   // no new device for the stage to make room for
+            } else if fromAgent, selected?.isAlive == true, Engine.shared.simulators.filter(\.isAlive).count > 1 {
                 sideBySide = true   // an agent's second simulator goes beside the first, not over it
                 reload()
             } else {
@@ -562,6 +574,51 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         if let sim, let v = grid.view(for: sim) { window.makeFirstResponder(v) }
     }
 
+    // MARK: Several apps on one device
+
+    /// Makes `first`, which is open, a device it shares with the apps of `others` (SharedDevice): they start when they
+    /// are first opened, from its home screen or by an intent of another app's, each as the same device as `first`.
+    @discardableResult
+    func share(_ first: Simulator, with others: [URL], alone: Bool = false) -> SharedDevice {
+        SharedDevice.make(first: first, others: others, alone: alone) { [weak self] apk, options in
+            self?.open(apk, remember: false, options: options, behind: true)
+        }
+    }
+
+    /// Opens several APKs as the apps of one device, on its home screen (File > Run Apps Together…). The first runs
+    /// under it, so the device has its size and shape at once; the others start when their icons are clicked.
+    @discardableResult
+    func openTogether(_ apks: [URL], options: [String] = []) -> SharedDevice? {
+        guard let first = apks.first, let sim = open(first, remember: true, options: options) else { return nil }
+        let device = share(sim, with: Array(apks.dropFirst()))
+        device.home()
+        return device
+    }
+
+    /// A device's app in front changed, or one of its apps started, ended, or drew its icon: the choice follows the
+    /// app in front (the log, the network pane and the inspector are that app's), and the stage shows it.
+    private func deviceChanged(_ device: SharedDevice) {
+        if let s = selected, s !== device.shown, device.app(of: s) != nil, Engine.shared.simulators.contains(where: { $0 === device.shown }) {
+            selected = device.shown
+            window.subtitle = device.shown.effectiveLabel
+            sessions.selected(device.shown)
+        }
+        reload()
+    }
+
+    /// File > Run Apps Together…: the APKs chosen in a panel, as the apps of one device.
+    @objc func runAppsTogether(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [UTType(filenameExtension: "apk") ?? .data]
+        panel.message = "Choose the apps of one device: each runs in a process of its own, and one can start another's screens"
+        panel.prompt = "Run Together"
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, !panel.urls.isEmpty else { return }
+            self.openTogether(panel.urls)
+        }
+    }
+
     /// Remembers what was chosen, for "Reopen what was open last" (LastOpened.swift): its session, else its APK.
     private func noteLastOpened(_ sim: Simulator?) {
         guard let sim else { return }
@@ -585,7 +642,14 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     /// The simulators on screen: all of them side by side, or the chosen one.
     private func refreshGrid() {
         let sims = Engine.shared.simulators
-        let shown = sideBySide ? sims.filter { $0.isAlive || $0 === selected } : (selected.map { [$0] } ?? [])
+        // A device several apps share is one tile: the app in front, or under its home screen the one that was. Its
+        // tile is handed from one app's simulator to the next, so it stays where it stands.
+        for device in SharedDevice.all {
+            for sim in device.simulators where sim !== device.shown { grid.hand(sim, to: device.shown) }
+        }
+        let onStage = sims.filter { sim in SharedDevice.of(sim).map { $0.shown === sim } ?? true }
+        let shown = sideBySide ? onStage.filter { $0.isAlive || $0 === selected } : (selected.map { [$0] } ?? [])
+        defer { for v in grid.views { v.showHome(v.simulator.flatMap(SharedDevice.of)) } }
         grid.show(shown, chosen: selected, sideBySide: sideBySide, hint: Self.hint) { [weak self] view in
             view.onSelect = { [weak self] v in
                 guard let self, let sim = v.simulator, sim !== self.selected else { return }
@@ -608,7 +672,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             view.onStatusCleared = { [weak self] in self?.refreshCaptions() }
             view.route = { [weak self] input, v in
                 guard let self else { return }
-                if self.mirror { Engine.shared.simulators.filter { $0.state == .running }.forEach { $0.perform(input) } }
+                if self.mirror { Engine.shared.simulators.filter { $0.state == .running && Self.isInFront($0) }.forEach { $0.perform(input) } }
                 else { v.simulator?.perform(input) }
                 self.scheduleCompare()
             }
@@ -1653,7 +1717,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     func updateChrome() {
         guard appChip != nil else { return }
-        let alive = Engine.shared.simulators.filter(\.isAlive).count
+        // Devices, not simulators: the apps of a device several share are one.
+        let alive = Engine.shared.simulators.filter { sim in sim.isAlive && (SharedDevice.of(sim).map { $0.shown === sim } ?? true) }.count
         if let staged = sessions.stagedSession {
             let text = NSMutableAttributedString(string: "○ ", attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .bold), .foregroundColor: Design.mute])
             text.append(NSAttributedString(string: staged.title, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Design.ink]))
@@ -2079,6 +2144,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         }
         // Apps.
         add("open", "Run an APK…", "App", "folder", "⌘O", keywords: "open apk file drop") { [weak self] in self?.runAPK(nil) }
+        add("together", "Run Apps Together…", "App", "square.grid.2x2", "", keywords: "several apps one device home screen launcher multi cross intents") { [weak self] in self?.runAppsTogether(nil) }
         add("connect", "Connect agents…", "App", "dot.radiowaves.left.and.right", keywords: "claude codex cursor mcp harness onboarding") { [weak self] in self?.connectAgents(nil) }
         add("compare.apk", "Compare with another build…", "App", "square.on.square.dashed", "⇧⌘O") { [weak self] in self?.compareWithAPK(nil) }
         add("matrix", "Matrix wall: every device, appearance, language and text size", "App", "square.grid.3x3", "⌥⌘X", keywords: "grid locale dark font rtl") { [weak self] in self?.showMatrix(nil) }
@@ -3251,7 +3317,13 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     /// The simulators a toolbar command goes to: the chosen one, or every running one while input is mirrored.
     private var targets: [Simulator] {
-        mirror ? Engine.shared.simulators.filter { $0.state == .running } : (live.map { [$0] } ?? [])
+        mirror ? Engine.shared.simulators.filter { $0.state == .running && Self.isInFront($0) } : (live.map { [$0] } ?? [])
+    }
+
+    /// Whether a simulator's app is on its device's screen: any is, but an app of a device several share (SharedDevice)
+    /// that is behind another or under the home screen.
+    static func isInFront(_ sim: Simulator) -> Bool {
+        SharedDevice.of(sim).map { $0.front?.simulator === sim } ?? true
     }
 
     // MARK: Log and recordings
@@ -3709,8 +3781,19 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         }
     }
 
-    @objc func back(_ sender: Any?) { targets.forEach { $0.send("back") }; scheduleCompare() }
-    @objc func home(_ sender: Any?) { targets.forEach { $0.send("home") }; scheduleCompare() }
+    @objc func back(_ sender: Any?) { targets.filter(Self.isInFront).forEach { $0.send("back") }; scheduleCompare() }
+    /// Home sends an app to the background and shows the device's home screen: on a device several apps share also
+    /// when the app in front is still starting and takes no command yet, and on a simulator alone as a device of its
+    /// one app (it was only sent `home` there, and stood still on its last frame with nothing to say why, or to bring
+    /// it back by). A matrix wall's cells and mirrored devices go to the background as before, each under no screen.
+    @objc func home(_ sender: Any?) {
+        if !mirror, let sim = selected, let device = SharedDevice.of(sim) ?? (sim.state == .running && sim.cellLabel == nil ? share(sim, with: [], alone: true) : nil) {
+            device.home()
+        } else {
+            targets.forEach { $0.send("home") }
+        }
+        scheduleCompare()
+    }
     @objc func rotate(_ sender: Any?) { targets.forEach { $0.send("rotate right") }; scheduleCompare() }
     @objc func appearance(_ sender: Any?) { targets.forEach { $0.send("appearance toggle") }; scheduleCompare() }
     /// Mutes the chosen simulator (every one with sound while input is mirrored), or unmutes it: what it is now decides for all.
@@ -3748,7 +3831,12 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     var debugMute: (on: Bool, enabled: Bool) { (muteButton.isOn, muteButton.isEnabled) }
 
     @objc func restart(_ sender: Any?) { targets.forEach { $0.send("restart") }; scheduleCompare() }
-    @objc func closeSelected(_ sender: Any?) { if let s = selected { Engine.shared.close(s) } }
+    @objc func closeSelected(_ sender: Any?) { if let s = selected { close(device: s) } }
+
+    /// Closes what a tile shows, as the person asks: the simulator, and with it every app of a device several share.
+    func close(device sim: Simulator) {
+        if let device = SharedDevice.of(sim) { device.close() } else { Engine.shared.close(sim) }
+    }
     /// Side by side: tiles the devices again after they were moved or resized by hand.
     @objc func tidyUp(_ sender: Any?) { grid.tidy() }
     // The arrangement as one (SimulatorGrid, "The arrangement as one"): a step smaller or larger, or as large as fits.
