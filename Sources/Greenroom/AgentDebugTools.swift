@@ -206,6 +206,7 @@ extension AgentTools {
         all = all.filter { networkMatches($0, args) }
         let limit = min(max(args["limit"] as? Int ?? 40, 1), 300)
         let shown = Array(all.suffix(limit))
+        AgentTools.give(["sim": id(s), "total": total, "matched": all.count, "requests": shown.map(AgentTools.structured)])
         guard !shown.isEmpty else {
             return total == 0 ? "\(id(s)) no requests yet (the app has made none since it started, or it uses no HTTP)" : "\(id(s)) no request of \(total) matches"
         }
@@ -234,6 +235,7 @@ extension AgentTools {
 
     private func networkDetail(_ s: Simulator, _ id: Int, _ args: [String: Any], _ part: NetworkBody.Part) throws -> String {
         guard let e = s.activity.requests.first(where: { $0.id == id }) else { throw Failure(message: "no request #\(id): call network") }
+        AgentTools.give(["sim": self.id(s), "total": s.activity.requests.count, "matched": 1, "requests": [AgentTools.structured(e)]])
         // A refusal other than "no exchange" is an error as it was: it does not say the exchange is gone.
         let its = s.activity.engineID(of: id)
         let answer = its.map { s.sendSync("network detail \($0)") } ?? ""
@@ -354,6 +356,11 @@ extension AgentTools {
         let elapsed = ProcessInfo.processInfo.systemUptime - t0
         let m = DiagnosticsPane.parseFrames(framesReply)
         var lines = ["\(id(s)) | \(activity(s))"]
+        var data: [String: Any] = ["sim": id(s)]
+        data["fps"] = m.fps; data["p50_ms"] = m.p50; data["p95_ms"] = m.p95
+        data["heap_mb"] = second["heapUsedMb"]; data["footprint_mb"] = second["footprintMb"]
+        if let a = first["cpuMs"], let b = second["cpuMs"], elapsed > 0 { data["cpu_percent"] = max(0, (b - a) / (elapsed * 1000) * 100) }
+        AgentTools.give(data)
         if let fps = m.fps {
             lines.append(fps > 0 ? String(format: "frames: %.0f fps", fps) + (m.p50.map { String(format: ", p50 %.1f ms", $0) } ?? "")
                 + (m.p95.map { String(format: ", p95 %.1f ms", $0) } ?? "") + (m.pace.map { ", \($0) on pace" } ?? "")
@@ -710,7 +717,10 @@ extension AgentTools {
             let run = TestRun(config: config)
             try mainSync { try run.start(); Self.lastTests = run }
         }
-        guard let run = DispatchQueue.main.sync(execute: { Self.lastTests }) else { return "no test run yet: give test_apk (the androidTest APK) to start one" }
+        guard let run = DispatchQueue.main.sync(execute: { Self.lastTests }) else {
+            AgentTools.give(["state": "none"])
+            return "no test run yet: give test_apk (the androidTest APK) to start one"
+        }
         let deadline = Date().addingTimeInterval(timeout)
         while DispatchQueue.main.sync(execute: { run.isRunning }), Date() < deadline {
             if let call = AgentCall.current {
@@ -719,7 +729,17 @@ extension AgentTools {
             }
             Thread.sleep(forTimeInterval: 0.5)
         }
-        return DispatchQueue.main.sync { Self.describe(run) }
+        return DispatchQueue.main.sync {
+            let state: String
+            switch run.state {
+            case .idle: state = "idle"
+            case .running: state = "running"
+            case .finished(_, let stopped): state = stopped ? "stopped" : "finished"
+            }
+            AgentTools.give(["state": state, "passed": run.passed, "failed": run.failed, "ignored": run.ignored, "done": run.done, "expected": run.expected,
+                             "failures": run.allTests.filter { $0.status == .failed }.map(\.id)])
+            return Self.describe(run)
+        }
     }
 
     private static func describe(_ run: TestRun) -> String {

@@ -653,8 +653,14 @@ final class AgentServer {
             if let a = params["arguments"], !(a is [String: Any]), !(a is NSNull) { return failure(-32602, "arguments must be an object") }
             guard AgentTools.tools.contains(where: { $0.name == name }) else { return failure(-32602, "unknown tool \(name)") }
             do {
+                _ = AgentTools.takeStructured()   // nothing a call before it left on this thread
                 let content = try tools.call(name, params["arguments"] as? [String: Any] ?? [:], connection: connection)
-                return result(["resultType": "complete", "content": content])
+                var answer: [String: Any] = ["resultType": "complete", "content": content]
+                // What the tool found as data, for a tool that declares it (AgentStructured); a step of a sequence
+                // gives its own, which is not the sequence's.
+                let given = AgentTools.takeStructured()
+                if AgentTools.outputSchemas[name] != nil { answer["structuredContent"] = given ?? [:] }
+                return result(answer)
             } catch let f as AgentTools.Failure {
                 return result(["resultType": "complete", "isError": true, "content": [["type": "text", "text": f.message]]])
             } catch {

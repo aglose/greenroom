@@ -370,7 +370,9 @@ final class AgentTools {
                  "criterion": ["type": "string", "description": "the criterion's number in the spec (1 is the first; several as \"2,3\") or its text"],
                  "phase": ["type": "string", "enum": ["repro", "verify"], "description": "repro records that a bug criterion failed before the fix (Red -> Green proof); verify (default) records the post-fix check"],
                  "passed": ["type": "boolean", "description": "with criterion and no visible, absent or properties: your own judgement (beside them it is not taken)"],
-                 "note": ["type": "string", "description": "with passed: what you saw, in a few words"], "worktree": worktree])),
+                 "note": ["type": "string", "description": "with passed: what you saw, in a few words"],
+                 "timeout_ms": ["type": "integer", "description": "wait up to this long (100-120000 ms) for the texts to be as asked before checking: wait_for and check in one call"],
+                 "worktree": worktree])),
         ("wait_for", "Wait until a text is on screen (or, with gone, no longer is). Answers with what changed.",
          acting(["text": str, "gone": bool, "exact": exact, "timeout_ms": int], required: ["text"])),
         ("screenshot", "A picture of the screen, for what the nodes do not show. annotate draws each tappable node's ref on it. "
@@ -399,6 +401,7 @@ final class AgentTools {
             + "The session's simulator then reloads on it with its data kept. The remote recipe needs the person's yes in Greenroom "
             + "(an agent cannot give it); ci never starts a workflow from here.",
          schema(["recipe": ["type": "string", "description": "local, pr-script, ci, remote or a custom recipe's name (default: the workspace's)"],
+                 "launch": ["type": "boolean", "description": "once built, launch the session's simulator on it (or reload it) and answer its first screen, as launch does"],
                  "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200; up to 600 when your client shows progress); the build goes on, and calling build again joins it"], "worktree": worktree], sim: false)),
         ("link_apk", "Link a local .apk file on disk to this worktree's session and/or a pull request number (e.g. an APK fetched by a local Artifactory script). "
             + "Files it in Greenroom's store, updates the session/PR row, and reloads any running simulator (or launches it when open is true).",
@@ -440,8 +443,12 @@ final class AgentTools {
     ]
 
     static func list() -> [[String: Any]] {
-        tools.map { ["name": $0.name, "description": $0.description, "inputSchema": $0.schema,
-                     "annotations": ["readOnlyHint": readOnly.contains($0.name), "openWorldHint": false]] }
+        tools.map { t in
+            var entry: [String: Any] = ["name": t.name, "description": t.description, "inputSchema": t.schema,
+                                        "annotations": ["readOnlyHint": readOnly.contains(t.name), "openWorldHint": false]]
+            if let out = outputSchemas[t.name] { entry["outputSchema"] = out }
+            return entry
+        }
     }
 
     // MARK: Calling
@@ -551,10 +558,17 @@ final class AgentTools {
     func perform(_ name: String, _ args: [String: Any], _ connection: Connection) throws -> [[String: Any]] {
         switch name {
         case "session": return text(try sessionTool(connection))
-        case "build": return text(try buildTool(args, connection))
+        case "build":
+            let built = try buildTool(args, connection)
+            // build, then launch, then screen were three calls (and three turns of the agent) for the usual start.
+            guard args["launch"] as? Bool == true else { return text(built) }
+            var launchArgs: [String: Any] = [:]
+            if let w = args["worktree"] { launchArgs["worktree"] = w }
+            return text(built + "\n" + (try launch(launchArgs, connection)))
         case "link_apk": return text(try linkAPKTool(args, connection))
         case "changes":
             let (out, set) = try changesAnswer(args, connection)
+            AgentTools.give(AgentTools.structured(set))
             guard args["criterion"] != nil else { return text(out) }
             // From the comparison, not its words: every answer has a "crashes:" line ("crashes: none" too), which read
             // as a crash failed every criterion. An answer with no comparison (a base offered) proves nothing.
@@ -1330,12 +1344,26 @@ final class AgentTools {
         let visible = args["visible"] as? [String] ?? [], absent = args["absent"] as? [String] ?? []
         let exact = args["exact"] as? Bool == true
         let properties = try PropertyAssertion.parse(args["properties"])
+        // With timeout_ms, the texts are waited for first (wait_for and check were the commonest pair of calls). The
+        // check then reads the screen as it does without it, so a wait that ran out still answers what is wrong.
+        if let ms = args["timeout_ms"] as? Int, let s = seenOn, !AgentTools.word(args), !(visible.isEmpty && absent.isEmpty) {
+            let until = Date().addingTimeInterval(Double(min(max(ms, 100), 120_000)) / 1000)
+            while Date() < until {
+                let labels = nodes(s).map(\.label).filter { !$0.isEmpty }
+                func on(_ t: String) -> Bool { labels.contains { AgentTools.matches($0, t, exact: exact) } }
+                if visible.allSatisfy(on), !absent.contains(where: on) { break }
+                try AgentCall.current?.check("nothing was checked")
+                AgentCall.current?.report("waiting for the texts to check")
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+        }
         checkSeen = nil
         checkRegion = nil
         // The agent's own judgement of a criterion that texts cannot show: said as its word, never as seen on screen.
         if AgentTools.word(args), let passed = args["passed"] as? Bool {
             guard args["criterion"] != nil else { throw Failure(message: "passed goes with criterion: say which of the spec's criteria you judged") }
             let note = (args["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            AgentTools.give(["passed": passed, "word": true].merging(seenOn.map { ["sim": id($0)] } ?? [:]) { $1 })
             return "\(passed ? "PASS" : "FAIL") | \(seenOn.map { activity($0) } ?? "no simulator") | the agent's word" + (note.isEmpty ? "" : ": " + String(note.prefix(300)))
         }
         guard let s = seenOn, !(visible.isEmpty && absent.isEmpty && properties.isEmpty) else {
@@ -1374,6 +1402,8 @@ final class AgentTools {
         let went = "gone when the screen settled: " + passing.map(ScreenNode.quote).joined(separator: ", ")
         // What was read of each property is in the answer either way, so the person sees what was seen (#195).
         let props = properties.isEmpty ? (read: [String](), failed: [String]()) : try checkProperties(properties, on: s)
+        AgentTools.give(["passed": missing.isEmpty && present.isEmpty && props.failed.isEmpty, "sim": id(s), "word": false,
+                         "missing": missing, "present": present, "gone_when_settled": passing, "properties_failed": props.failed])
         if missing.isEmpty, present.isEmpty, props.failed.isEmpty {
             let seen = (passing.isEmpty ? [] : [went]) + (props.read.isEmpty ? [] : ["read: " + props.read.joined(separator: "; ")])
             if !passing.isEmpty { checkSeen = at }
@@ -1408,6 +1438,7 @@ final class AgentTools {
             }
             if let stop = interrupted?() { throw stop }
             try AgentCall.current?.check("nothing was waited for further")
+            AgentCall.current?.report("waiting for \(ScreenNode.quote(t)) to be \(gone ? "gone" : "on screen")")
             if Date().timeIntervalSince(start) > timeout {
                 throw Failure(message: "\(ScreenNode.quote(t)) was \(gone ? "still" : "not") on screen after \(Int(timeout * 1000)) ms | \(activity(s))")
             }

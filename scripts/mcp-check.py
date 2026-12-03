@@ -1086,6 +1086,50 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     expect("another agent's call waits for a whole sequence", "all 4 steps ran" in got.get("t", ""), got.get("t", ""))
     a.call("tap", sim=sim, text="Home")
 
+    # One agent's calls run side by side through its helper, can be cancelled, and say how far they are while they
+    # wait (AgentCall). Before, a call held open held up the agent's next one, and nothing could stop it.
+    import select
+    def send(sh, msg):
+        sh.p.stdin.write(json.dumps(msg) + "\n"); sh.p.stdin.flush()
+    def lines_until(sh, done, seconds):
+        got, end = [], time.time() + seconds
+        while time.time() < end:
+            r, _, _ = select.select([sh.p.stdout], [], [], max(0, end - time.time()))
+            if not r:
+                break
+            line = sh.p.stdout.readline()
+            if not line:
+                break
+            got.append(json.loads(line))
+            if done(got):
+                break
+        return got
+    never = {"sim": sim, "text": "Never on this screen at all", "timeout_ms": 8000}
+    started = time.time()
+    send(a, {"jsonrpc": "2.0", "id": 9001, "method": "tools/call", "params": {"name": "wait_for", "arguments": never}})
+    send(a, {"jsonrpc": "2.0", "id": 9002, "method": "tools/call", "params": {"name": "simulators", "arguments": {}}})
+    got = lines_until(a, lambda g: any(m.get("id") == 9002 for m in g), 6)
+    quick = time.time() - started
+    rest = lines_until(a, lambda g: any(m.get("id") == 9001 for m in g), 15)
+    expect("an agent's second call is answered while its first waits", [m.get("id") for m in got] == [9002] and quick < 4 and any(m.get("id") == 9001 for m in rest),
+           f"{quick:.1f} s, {[m.get('id') for m in got + rest]}")
+    send(a, {"jsonrpc": "2.0", "id": 9003, "method": "tools/call", "params": {"name": "wait_for", "arguments": dict(never, timeout_ms=60000)}})
+    time.sleep(1.5)
+    started = time.time()
+    send(a, {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 9003, "reason": "the person pressed Esc"}})
+    send(a, {"jsonrpc": "2.0", "id": 9004, "method": "tools/call", "params": {"name": "screen", "arguments": {"sim": sim}}})
+    got = lines_until(a, lambda g: any(m.get("id") == 9004 for m in g), 10)
+    behind = time.time() - started
+    got += lines_until(a, lambda g: False, 2)
+    expect("a cancelled call ends its wait, so the next on its simulator is not held, and it gets no answer",
+           any(m.get("id") == 9004 for m in got) and behind < 5 and not any(m.get("id") == 9003 for m in got), f"{behind:.1f} s, {[m.get('id') for m in got]}")
+    send(a, {"jsonrpc": "2.0", "id": 9005, "method": "tools/call", "params": {"name": "wait_for", "arguments": never, "_meta": {"progressToken": "p1"}}})
+    got = lines_until(a, lambda g: any(m.get("id") == 9005 for m in g), 20)
+    notes = [m["params"] for m in got if m.get("method") == "notifications/progress"]
+    expect("a call shown progress says what it waits for while it waits, the progress going up",
+           notes and all(n["progressToken"] == "p1" for n in notes) and "Never on this screen at all" in notes[0]["message"]
+           and [n["progress"] for n in notes] == sorted(set(n["progress"] for n in notes)) and got[-1].get("id") == 9005, json.dumps(got)[:600])
+
     # A tool that proves a criterion decides from what it found, not from the words of its answer: every answer of
     # changes has a "crashes:" line, and "crashes: none" read as a crash failed every criterion.
     own = trees["a"] + "/app/build/outputs/apk/debug/app-debug.apk"
