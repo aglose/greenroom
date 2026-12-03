@@ -376,9 +376,14 @@ extension AgentTools {
         let expanded = (given as NSString).expandingTildeInPath
         let folder = (expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded)
             : s.worktree.appendingPathComponent(given.isEmpty ? "greenroom-evidence" : given, isDirectory: true)).standardizedFileURL
-        let inside = folder.path.hasPrefix(root + "/")
-        // A relative folder is one of the worktree: "../" out of it is said with an absolute path, on purpose.
-        guard expanded.hasPrefix("/") || inside else { throw Failure(message: "folder \(ScreenNode.quote(given)) is outside the worktree: give an absolute path for a folder elsewhere") }
+        // Only a folder of the worktree, its links followed: the app writes no file an agent names elsewhere
+        // (docs/AGENTS-INTERFACE.md, "What an agent cannot do"), and an absolute folder anywhere was taken, its files
+        // of these names replaced.
+        let realRoot = s.worktree.resolvingSymlinksInPath().standardizedFileURL.path
+        let inside = folder.path.hasPrefix(root + "/") && folder.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(realRoot + "/")
+        guard inside else {
+            throw Failure(message: "folder \(ScreenNode.quote(given)) is outside the worktree: evidence is written only in it (default greenroom-evidence); copy the files elsewhere yourself")
+        }
         let result: EvidenceExport.Result
         do {
             // The default folder ignores itself: untracked, its pictures would make the session's build look stale (the

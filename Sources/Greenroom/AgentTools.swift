@@ -158,7 +158,7 @@ final class AgentTools {
 
     /// The session a call acts on: the one whose simulator it names (or would reach), else the caller's own.
     func target(_ name: String, _ args: [String: Any], _ connection: Connection) -> String? {
-        if args["sim"] is String || AgentTools.driving.contains(name) || name == "close" || AgentTools.savesCheckpoint(name, args),
+        if args["sim"] is String || AgentTools.drives(name, args) || name == "close" || AgentTools.savesCheckpoint(name, args),
            let s = try? pick(args), let owner = sessionOf(s) { return owner.worktree.path }
         return connection.session?.worktree.path
     }
@@ -254,7 +254,23 @@ final class AgentTools {
                                        "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "tree", "recompositions", "sequence", "highlight"]
 
     /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
-    static func drives(_ name: String, _ args: [String: Any]) -> Bool { driving.contains(name) && !(name == "screenshot" && args["screen"] != nil) }
+    static func drives(_ name: String, _ args: [String: Any]) -> Bool {
+        (driving.contains(name) && !(name == "screenshot" && args["screen"] != nil)) || actsOnSimulator(name, args)
+    }
+
+    /// The actions of devtools, recorder and apps that change a simulator (adb on relaunches it, a recording starts in
+    /// it, an app comes to its front): they take turns on it with the other agents' calls, wait while the person has
+    /// it taken over, and are recorded. Their status and lists only read. Before, they ran in the caller's own lane and
+    /// could relaunch a simulator in the middle of another agent's sequence.
+    static func actsOnSimulator(_ name: String, _ args: [String: Any]) -> Bool {
+        let action = args["action"] as? String
+        switch name {
+        case "devtools": return !["status", "har_list"].contains(action ?? "status")
+        case "recorder": return ["on", "off", "save"].contains(action ?? "status")
+        case "apps": return ["open", "home"].contains(action ?? "list")
+        default: return false
+        }
+    }
 
     /// Whether a `check` records the agent's own judgement and reads no texts.
     static func word(_ args: [String: Any]) -> Bool {

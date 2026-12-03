@@ -852,7 +852,13 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     # Before and after, for the pull request (issue 196): the repro's still and the passing check's, as PNG files.
     t, err = a.call("check", sim=sim, absent=["FAB clicks"], criterion="1", phase="repro")
     expect("a repro check records the bug", t.startswith("FAIL") and "reproduced bug for criterion 1" in t, t)
-    ev = tempfile.mkdtemp(prefix="grev-", dir=os.path.dirname(state_dir))   # removed with the rest
+    # In the worktree, ignored as the default folder is (an untracked picture would make its build look stale).
+    ev = trees["a"] + "/greenroom-evidence"
+    os.makedirs(ev, exist_ok=True)
+    open(ev + "/.gitignore", "w").write("*\n")
+    elsewhere = tempfile.mkdtemp(prefix="grev-", dir=os.path.dirname(state_dir))   # removed with the rest
+    t, err = a.call("evidence", folder=elsewhere, criterion="1")
+    expect("evidence writes nowhere but in the worktree", err and "outside the worktree" in t and not os.listdir(elsewhere), t)
     def png_size(path):
         data = open(path, "rb").read() if os.path.exists(path) else b""
         return (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")) if data[:8] == b"\x89PNG\r\n\x1a\n" else None

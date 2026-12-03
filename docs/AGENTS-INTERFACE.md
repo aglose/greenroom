@@ -796,7 +796,8 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
   `criterion-N-before.png`, the one its last `check` kept as `criterion-N-after.png`, PNG whatever they were stored
   as, and `before-after.md`, a table that shows them by names relative to the folder; the folder then holds no
   other `criterion-N-*.png`. `folder` is a path in the worktree (default `greenroom-evidence`, which gets a
-  `.gitignore` of `*`, so the worktree stays clean and its build current) or an absolute one; `criterion` picks
+  `.gitignore` of `*`, so the worktree stays clean and its build current), absolute or relative, and a folder outside
+  the worktree is refused (copy the files there yourself); `criterion` picks
   some (`"1,3"`). The answer is the table, then a line for each criterion with no before (never
   reproduced, or its repro ran beside the session), no after (not checked, or last checked by the agent's word or a
   tool's proof, which keep no picture), a picture pruned with its build, a last check that failed, or one on an older
@@ -1001,7 +1002,8 @@ reason, never the value. The agent's view is unchanged: names only, output maske
   and recordings are written in Greenroom's own state folder, and replayed by name only. `screenshot`'s `out` is
   written by the MCP server's own process, the agent's child, and only as a `.png` inside the worktree (or the
   folder the agent runs in), never over a file that is not a picture nor through a link: the app gets only the
-  picture asked for.
+  picture asked for. `evidence` writes its pictures and table only in a folder of the worktree. A skin's pictures
+  are read from the local files `launch_settings` names (`save_skin`, `skin_from`): never a link, and kept as a skin.
 - Send the engine a raw command. Settings and keys are checked against fixed patterns.
 - Act while paused. The Agent popover's switch refuses every action, `build` and `changes` included, until it is
   lifted; reading (`session`, `screen`, `screenshot`, `logs`...) still works.
