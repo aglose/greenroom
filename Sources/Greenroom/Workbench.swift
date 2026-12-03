@@ -208,6 +208,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     let jobsChip = JobsChip()
     /// How many sessions are ready, need the person or are at work, in the top bar (AttentionUI.swift).
     let attentionChip = AttentionChip()
+    /// The scripts agents proposed that wait for the person, in the top bar (ScriptsChip.swift).
+    let scriptsChip = ScriptsChip()
     // Changes (ChangesSheet.swift), a build against a base, is a full-stage sheet as well: `changesSheet`, below.
     private(set) var showingPalette = false
     private static let networkWidth: CGFloat = 600
@@ -1279,7 +1281,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         }
         let deviceCluster = group([deviceButton, divider()] + deviceButtons + [muteButton])
         let captureCluster = group([shot, divider(), recordButton, saveRecordButton])
-        let bar = NSStackView(views: [library, appChip, deviceCluster, spacer, attentionChip, jobsChip, walkChip, exitMatrixButton, mirrorButton, group(layoutButtons), captureCluster, commands])
+        let bar = NSStackView(views: [library, appChip, deviceCluster, spacer, attentionChip, scriptsChip, jobsChip, walkChip, exitMatrixButton, mirrorButton, group(layoutButtons), captureCluster, commands])
         bar.spacing = 8
         bar.setHuggingPriority(.init(1), for: .horizontal)
         bar.setHuggingPriority(.init(1), for: .vertical)
@@ -3247,6 +3249,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     /// The top bar's counts, as the chip shows them (for a check).
     var attentionText: String? { attentionChip.text }
+    /// The top bar's proposed scripts, as the chip says them (for a check).
+    var scriptsText: String? { scriptsChip.window == nil ? nil : scriptsChip.text }
     /// The sidebar's rows in a few words each (for a check): a group's header as "# Title n", a session by its title.
     var sidebarOutline: [String] {
         // The sessions' part of the sidebar: what is suggested, to review, running loose or recent comes after it,

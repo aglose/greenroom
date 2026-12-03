@@ -17,6 +17,8 @@ struct ScriptProposal: Codable, Equatable, Identifiable {
     var worktree: String?
     var date: Date
     var declined = false
+    /// It took the place of an earlier proposal of this name that waited, which the person is told (#224).
+    var replaced = false
 
     var digest: String { Scripts.digest(Data(body.utf8)) }
 }
@@ -34,6 +36,7 @@ extension ScriptProposal {
         worktree = try c.decodeIfPresent(String.self, forKey: .worktree)
         date = try c.decode(Date.self, forKey: .date)
         declined = try c.decodeIfPresent(Bool.self, forKey: .declined) ?? false
+        replaced = try c.decodeIfPresent(Bool.self, forKey: .replaced) ?? false
     }
 }
 
@@ -127,7 +130,7 @@ final class ScriptProposals {
     func propose(name: String, body: String, variables: [String], reads: [TrafficRead] = [], why: String, worktree: String?) throws -> Outcome {
         try Self.validate(name: name, body: body, variables: variables, reads: reads)
         try Self.refusal(name: name)
-        let new = ScriptProposal(id: UUID().uuidString, name: name, body: body, variables: variables, reads: reads, why: why, worktree: worktree, date: Date())
+        var new = ScriptProposal(id: UUID().uuidString, name: name, body: body, variables: variables, reads: reads, why: why, worktree: worktree, date: Date())
         if let g = try Scripts.grant(name), g.proposed, g.allowed, g.digest == new.digest, Set(variables).isSubset(of: g.declared), Set(reads).isSubset(of: g.declaredReads),
            FileManager.default.fileExists(atPath: Scripts.folder.appendingPathComponent(name).path) { return .already }
         lock.lock(); defer { lock.unlock() }
@@ -139,6 +142,7 @@ final class ScriptProposals {
         if let old, let other = old.worktree, other != worktree { throw Problem(message: "another session's agent has proposed a \(name), which waits for the owner: choose another name") }
         if old == nil, list.filter({ !$0.declined }).count >= Self.pendingLimit { throw Problem(message: "\(Self.pendingLimit) scripts wait for the owner already") }
         list.removeAll { !$0.declined && $0.name == name }
+        new.replaced = old != nil
         list.append(new)
         save(list)
         return .waiting(replaced: old != nil)
@@ -360,7 +364,9 @@ extension AgentTools {
         } catch let p as ScriptProposals.Problem { throw Failure(message: p.message) }
         guard case .waiting(let replaced) = outcome else { return "\(name) is approved as it is: run_script runs it" }
         DispatchQueue.main.async { [weak self] in
-            self?.workbench?.toast.show("An agent proposed the script \(name)", action: "Review…") {
+            // The toast goes after a while; the top bar's chip (ScriptsChip) stays while it waits.
+            let said = why.count > 90 ? why.prefix(89) + "…" : why
+            self?.workbench?.toast.show((replaced ? "An agent replaced the script \(name) that waits" : "An agent proposed the script \(name)") + ": " + said, action: "Review…") {
                 if let p = ScriptProposals.shared.pending.first(where: { $0.name == name }) { ScriptReviewWindow.show(p) }
             }
             self?.workbench?.sessions.onChange?()
