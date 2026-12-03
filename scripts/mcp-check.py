@@ -1136,6 +1136,21 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
            notes and all(n["progressToken"] == "p1" for n in notes) and "Never on this screen at all" in notes[0]["message"]
            and [n["progress"] for n in notes] == sorted(set(n["progress"] for n in notes)) and got[-1].get("id") == 9005, json.dumps(got)[:600])
 
+    # What five tools found, as data beside their text (AgentStructured), each declared in the tool list.
+    listed = {t["name"]: t for t in a.rpc("tools/list")["result"]["tools"]}
+    expect("check, network, tests, changes and perf declare an output schema", all("outputSchema" in listed[n] for n in ("check", "network", "tests", "changes", "perf")),
+           str([n for n in ("check", "network", "tests", "changes", "perf") if "outputSchema" not in listed[n]]))
+    r = a.rpc("tools/call", {"name": "check", "arguments": {"sim": sim, "visible": ["FAB clicks"], "absent": ["Never on this screen at all"], "timeout_ms": 3000}})["result"]
+    expect("check answers what it found as data: passed, and the texts missing or present", r.get("structuredContent", {}).get("passed") is True
+           and r["structuredContent"].get("missing") == [] and r["structuredContent"].get("present") == [], json.dumps(r)[:400])
+    r = a.rpc("tools/call", {"name": "check", "arguments": {"sim": sim, "visible": ["Never on this screen at all"], "timeout_ms": 1500}})["result"]
+    expect("check with timeout_ms waits for its texts, then says what is missing", r.get("structuredContent", {}).get("missing") == ["Never on this screen at all"]
+           and r["content"][0]["text"].startswith("FAIL"), json.dumps(r)[:400])
+    r = a.rpc("tools/call", {"name": "network", "arguments": {"sim": sim}})["result"]
+    expect("network answers its requests as data", isinstance(r.get("structuredContent", {}).get("requests"), list) and "total" in r["structuredContent"], json.dumps(r)[:300])
+    t, err = a.call("help", tool="check")
+    expect("help answers a tool in full: its whole description and its arguments' fields", not err and "criterion says which of the spec's criteria" in t and "    - modifier (string)" in t, t[:300])
+
     # A tool that proves a criterion decides from what it found, not from the words of its answer: every answer of
     # changes has a "crashes:" line, and "crashes: none" read as a crash failed every criterion.
     own = trees["a"] + "/app/build/outputs/apk/debug/app-debug.apk"
@@ -1924,6 +1939,9 @@ def session_tools(a, b, away, trees, repo2, state_dir, root, recipe, built_apk, 
     expect("... and the session's simulator reloads on it", bool(reloaded), b.call("simulators")[0])
     t, _ = b.call("session")
     expect("session then shows that build, current", f"[{key}]" in t and "current" in t, t)
+    t, err = b.call("build", launch=True, timeout_s=120)
+    expect("build with launch answers the build, then the launch of what it built, in one call",
+           not err and t.startswith("built ") and len(t.split("\n")) > 2 and re.search(r"\bs\d+\b", t.split("\n", 1)[1]), t[:400])
     open(root + "/recipe-fail", "w").write("x")
     t, err = b.call("build", timeout_s=120)
     expect("a failing recipe answers the log's error lines", err and "build failed" in t and "unresolved reference: boom" in t, t)
