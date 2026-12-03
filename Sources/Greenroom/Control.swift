@@ -171,17 +171,25 @@ final class FrameChannel {
 
     private let socket: LoopbackSocket
     var onFrame: ((Frame) -> Void)?   // called on the reader thread
+    /// Called on the reader thread when the stream has ended, whichever side ended it (`isClosed` tells).
     var onEnd: (() -> Void)?
+    private let closedLock = NSLock()
+    private var closedHere = false
+    /// Whether this side closed it (`close`), and not the engine.
+    var isClosed: Bool { closedLock.withLock { closedHere } }
 
-    init?(port: Int, kbps: Int, token: String? = nil) {
+    /// `patience`: how many seconds the engine's answers before the stream may take (nil: as long as they take).
+    init?(port: Int, kbps: Int, token: String? = nil, patience: Int? = nil) {
         guard let s = LoopbackSocket(port: port) else { return nil }
         socket = s
+        if let patience { s.limitReads(seconds: patience) }
         if let token {
             guard s.write(line: "auth \(token)"), s.readLine() == "ok" else { s.close(); return nil }
         }
         guard s.write(line: "stream 80 h264 \(kbps)"), let answer = s.readLine(), answer == "ok stream h264" else {
             s.close(); return nil
         }
+        if patience != nil { s.limitReads(seconds: 0) }   // a still screen sends nothing for as long as it is still
     }
 
     func start() {
@@ -194,7 +202,13 @@ final class FrameChannel {
     /// Asks for a keyframe (the decoder lost its place).
     func requestKeyframe() { _ = socket.write(line: "key") }
 
-    func close() { socket.close() }
+    func close() {
+        closedLock.withLock { closedHere = true }
+        socket.close()
+    }
+
+    /// Ends the connection as the engine would end it (for a check): `isClosed` stays false.
+    func endAsEngine() { socket.close() }
 
     private func readLoop() {
         func int32(_ b: [UInt8], _ at: Int) -> Int { Int(Int32(bitPattern: UInt32(b[at]) << 24 | UInt32(b[at+1]) << 16 | UInt32(b[at+2]) << 8 | UInt32(b[at+3]))) }
