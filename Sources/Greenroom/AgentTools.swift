@@ -158,7 +158,7 @@ final class AgentTools {
 
     /// The session a call acts on: the one whose simulator it names (or would reach), else the caller's own.
     func target(_ name: String, _ args: [String: Any], _ connection: Connection) -> String? {
-        if args["sim"] is String || AgentTools.driving.contains(name) || name == "close" || AgentTools.savesCheckpoint(name, args),
+        if args["sim"] is String || AgentTools.drives(name, args) || name == "close" || AgentTools.savesCheckpoint(name, args),
            let s = try? pick(args), let owner = sessionOf(s) { return owner.worktree.path }
         return connection.session?.worktree.path
     }
@@ -180,7 +180,8 @@ final class AgentTools {
         + "that begins \"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
         + "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed "
         + "(scripts lists them; propose_script offers them a new one): it types their stored credentials, which you never see. "
-        + "Working in another worktree than you were started in: pass its path as worktree to each tool that has it."
+        + "Working in another worktree than you were started in: pass its path as worktree to each tool that has it. "
+        + "sim is a simulator's id (s1) when several run. The tool list is short: help answers a tool in full."
 
     // MARK: Schemas
 
@@ -254,7 +255,23 @@ final class AgentTools {
                                        "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "tree", "recompositions", "sequence", "highlight"]
 
     /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
-    static func drives(_ name: String, _ args: [String: Any]) -> Bool { driving.contains(name) && !(name == "screenshot" && args["screen"] != nil) }
+    static func drives(_ name: String, _ args: [String: Any]) -> Bool {
+        (driving.contains(name) && !(name == "screenshot" && args["screen"] != nil)) || actsOnSimulator(name, args)
+    }
+
+    /// The actions of devtools, recorder and apps that change a simulator (adb on relaunches it, a recording starts in
+    /// it, an app comes to its front): they take turns on it with the other agents' calls, wait while the person has
+    /// it taken over, and are recorded. Their status and lists only read. Before, they ran in the caller's own lane and
+    /// could relaunch a simulator in the middle of another agent's sequence.
+    static func actsOnSimulator(_ name: String, _ args: [String: Any]) -> Bool {
+        let action = args["action"] as? String
+        switch name {
+        case "devtools": return !["status", "har_list"].contains(action ?? "status")
+        case "recorder": return ["on", "off", "save"].contains(action ?? "status")
+        case "apps": return ["open", "home"].contains(action ?? "list")
+        default: return false
+        }
+    }
 
     /// Whether a `check` records the agent's own judgement and reads no texts.
     static func word(_ args: [String: Any]) -> Bool {
@@ -274,7 +291,7 @@ final class AgentTools {
         slow.contains(name) || (name == "highlight" && args["wait"] as? Bool == true && highlightReads(args))
     }
 
-    static let readOnly: Set<String> = ["simulators", "screen", "screenshot", "logs", "check", "wait_for", "compare", "session", "scripts", "history",
+    static let readOnly: Set<String> = ["help", "simulators", "screen", "screenshot", "logs", "check", "wait_for", "compare", "session", "scripts", "history",
                                         "network", "perf", "accessibility", "inspect", "tree", "sessions", "agent_activity", "feedback"]
 
     static let tools: [(name: String, description: String, schema: [String: Any])] = core + reviewTools + debugTools + appTools + sharedTools
@@ -370,7 +387,9 @@ final class AgentTools {
                  "criterion": ["type": "string", "description": "the criterion's number in the spec (1 is the first; several as \"2,3\") or its text"],
                  "phase": ["type": "string", "enum": ["repro", "verify"], "description": "repro records that a bug criterion failed before the fix (Red -> Green proof); verify (default) records the post-fix check"],
                  "passed": ["type": "boolean", "description": "with criterion and no visible, absent or properties: your own judgement (beside them it is not taken)"],
-                 "note": ["type": "string", "description": "with passed: what you saw, in a few words"], "worktree": worktree])),
+                 "note": ["type": "string", "description": "with passed: what you saw, in a few words"],
+                 "timeout_ms": ["type": "integer", "description": "wait up to this long (100-120000 ms) for the texts to be as asked before checking: wait_for and check in one call"],
+                 "worktree": worktree])),
         ("wait_for", "Wait until a text is on screen (or, with gone, no longer is). Answers with what changed.",
          acting(["text": str, "gone": bool, "exact": exact, "timeout_ms": int], required: ["text"])),
         ("screenshot", "A picture of the screen, for what the nodes do not show. annotate draws each tappable node's ref on it. "
@@ -392,6 +411,9 @@ final class AgentTools {
             + "and, for screens of one size, the share of pixels that differ. map adds a picture of where.",
          schema(["base": ["type": "string", "description": "simulator id compared against (default: the first running)"],
                  "other": ["type": "string", "description": "simulator id compared (default: the second running)"], "map": bool], sim: false)),
+        ("help", "The whole description of a tool and of each of its arguments: the tool list gives them in short. "
+            + "Ask before using a tool's finer options (check's properties and criterion, highlight's steps, network's paths, launch_settings).",
+         schema(["tool": ["type": "string", "description": "the tool's name"]], required: ["tool"], sim: false)),
         ("session", "This worktree's session in Greenroom: branch and commit, whether it has uncommitted changes, its build (age, "
             + "source, current or stale), the default recipe, the base changes are compared with, whether its simulator runs. "
             + "Only for an agent started in a worktree of a repository added to Greenroom (worktree names another of its worktrees).", schema(["worktree": worktree], sim: false)),
@@ -399,7 +421,8 @@ final class AgentTools {
             + "The session's simulator then reloads on it with its data kept. The remote recipe needs the person's yes in Greenroom "
             + "(an agent cannot give it); ci never starts a workflow from here.",
          schema(["recipe": ["type": "string", "description": "local, pr-script, ci, remote or a custom recipe's name (default: the workspace's)"],
-                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the build goes on, and calling build again joins it"], "worktree": worktree], sim: false)),
+                 "launch": ["type": "boolean", "description": "once built, launch the session's simulator on it (or reload it) and answer its first screen, as launch does"],
+                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200; up to 600 when your client shows progress); the build goes on, and calling build again joins it"], "worktree": worktree], sim: false)),
         ("link_apk", "Link a local .apk file on disk to this worktree's session and/or a pull request number (e.g. an APK fetched by a local Artifactory script). "
             + "Files it in Greenroom's store, updates the session/PR row, and reloads any running simulator (or launches it when open is true).",
          schema(["apk": ["type": "string", "description": "path to the local .apk file"],
@@ -410,7 +433,7 @@ final class AgentTools {
             + "When both builds have a stored map the answer comes from history and its first line says so: no walk is started. Otherwise it walks both builds. "
             + "Screen ids in [brackets] go to screenshot's screen. An unbuilt base is answered as text saying what would build it; nothing is started.",
          schema(["base": ["type": "string", "description": "default: the workspace's base branch. Or session:BRANCH, pr:NUMBER, a branch/tag/commit, the path of an .apk, or snapshot:COMMIT (the stored map of that commit; no build needed)"],
-                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the walk goes on, and calling changes again joins it"],
+                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200; up to 600 when your client shows progress); the walk goes on, and calling changes again joins it"],
                  "criterion": ["type": "string", "description": "tick this spec criterion from the screen diff (passes when 0 crashes; with expect_unchanged, also 0 differing screens)"],
                  "expect_unchanged": ["type": "boolean", "description": "with criterion: require zero differing screens against base"],
                  "worktree": worktree], sim: false)),
@@ -439,9 +462,81 @@ final class AgentTools {
                  "lines": ["type": "integer", "description": "at most this many, the latest (default 60, at most 500)"]])),
     ]
 
+    /// The tool list an agent is given at the start of every session. It was 71 KB (about 18,000 tokens, paid by
+    /// every session before its first call): each description is now its first sentences, each argument's a line,
+    /// and `help` answers the whole of a tool.
     static func list() -> [[String: Any]] {
-        tools.map { ["name": $0.name, "description": $0.description, "inputSchema": $0.schema,
-                     "annotations": ["readOnlyHint": readOnly.contains($0.name), "openWorldHint": false]] }
+        tools.map { t in
+            var entry: [String: Any] = ["name": t.name, "description": brief(t.description, most: 320) + (brief(t.description, most: 320) == t.description ? "" : " (help has more)"),
+                                        "inputSchema": briefSchema(t.schema),
+                                        "annotations": ["readOnlyHint": readOnly.contains(t.name), "openWorldHint": false]]
+            if let out = outputSchemas[t.name] { entry["outputSchema"] = out }
+            return entry
+        }
+    }
+
+    /// The first sentences of a text, up to about `most` characters: whole sentences, at least one.
+    static func brief(_ text: String, most: Int) -> String {
+        guard text.count > most else { return text }
+        var out = ""
+        var rest = Substring(text)
+        while let end = rest.range(of: ". ") {
+            let sentence = rest[..<end.lowerBound] + "."
+            if !out.isEmpty, out.count + sentence.count + 1 > most { break }
+            out += (out.isEmpty ? "" : " ") + sentence
+            rest = rest[end.upperBound...]
+        }
+        if out.isEmpty || out.count > most * 2 { out = String(text.prefix(most)).trimmingCharacters(in: .whitespaces) + "…" }
+        return out
+    }
+
+    /// A schema with each description in it cut to its first part, and an object inside an argument (a property of
+    /// check's properties, a step of highlight's steps) named by its fields only: `help` has the whole schema.
+    static func briefSchema(_ value: Any, depth: Int = 0) -> Any {
+        if let d = value as? [String: Any] {
+            if depth > 1, let props = d["properties"] as? [String: Any] {
+                var out: [String: Any] = ["type": "object"]
+                if let r = d["required"] { out["required"] = r }
+                out["description"] = "fields: " + props.keys.sorted().joined(separator: ", ") + " (help has each)"
+                return out
+            }
+            var out: [String: Any] = [:]
+            for (k, v) in d {
+                out[k] = k == "description" ? (v as? String).map { brief($0, most: 160) } ?? v
+                       : briefSchema(v, depth: k == "properties" || k == "items" ? depth + 1 : depth)
+            }
+            // The two arguments most tools have, said once in the instructions: a line each on sixty tools was 8 KB.
+            if depth == 0, var props = out["properties"] as? [String: Any] {
+                if props["sim"] != nil { props["sim"] = ["type": "string"] }
+                if props["worktree"] != nil { props["worktree"] = ["type": "string"] }
+                out["properties"] = props
+            }
+            return out
+        }
+        if let a = value as? [Any] { return a.map { briefSchema($0, depth: depth) } }
+        return value
+    }
+
+    /// `help`: a tool's whole description, then each argument's.
+    static func help(_ t: (name: String, description: String, schema: [String: Any])) -> String {
+        var lines = [t.name, t.description]
+        let props = t.schema["properties"] as? [String: Any] ?? [:]
+        let required = Set(t.schema["required"] as? [String] ?? [])
+        for (k, v) in props.sorted(by: { $0.key < $1.key }) {
+            let p = v as? [String: Any] ?? [:]
+            var kind = p["type"] as? String ?? "object"
+            if let e = p["enum"] as? [String] { kind = e.joined(separator: " | ") }
+            lines.append("- \(k) (\(kind)\(required.contains(k) ? ", required" : ""))" + ((p["description"] as? String).map { ": " + $0 } ?? ""))
+            // An argument made of objects: their fields, in the schema's own words.
+            let inner = (p["items"] as? [String: Any])?["properties"] ?? p["properties"]
+            if let inner = inner as? [String: Any] {
+                for (f, fv) in inner.sorted(by: { $0.key < $1.key }) {
+                    let fp = fv as? [String: Any] ?? [:]
+                    lines.append("    - \(f) (\(fp["type"] as? String ?? "object"))" + ((fp["description"] as? String).map { ": " + $0 } ?? ""))
+                }
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: Calling
@@ -550,11 +645,23 @@ final class AgentTools {
     /// The tool itself: what `call` does around it (refusing, recording, the person's words) is not here.
     func perform(_ name: String, _ args: [String: Any], _ connection: Connection) throws -> [[String: Any]] {
         switch name {
+        case "help":
+            guard let n = args["tool"] as? String, let t = AgentTools.tools.first(where: { $0.name == n }) else {
+                throw Failure(message: "tool is one of: " + AgentTools.tools.map(\.name).joined(separator: ", "))
+            }
+            return text(AgentTools.help(t))
         case "session": return text(try sessionTool(connection))
-        case "build": return text(try buildTool(args, connection))
+        case "build":
+            let built = try buildTool(args, connection)
+            // build, then launch, then screen were three calls (and three turns of the agent) for the usual start.
+            guard args["launch"] as? Bool == true else { return text(built) }
+            var launchArgs: [String: Any] = [:]
+            if let w = args["worktree"] { launchArgs["worktree"] = w }
+            return text(built + "\n" + (try launch(launchArgs, connection)))
         case "link_apk": return text(try linkAPKTool(args, connection))
         case "changes":
             let (out, set) = try changesAnswer(args, connection)
+            AgentTools.give(AgentTools.structured(set))
             guard args["criterion"] != nil else { return text(out) }
             // From the comparison, not its words: every answer has a "crashes:" line ("crashes: none" too), which read
             // as a crash failed every criterion. An answer with no comparison (a base offered) proves nothing.
@@ -1330,12 +1437,26 @@ final class AgentTools {
         let visible = args["visible"] as? [String] ?? [], absent = args["absent"] as? [String] ?? []
         let exact = args["exact"] as? Bool == true
         let properties = try PropertyAssertion.parse(args["properties"])
+        // With timeout_ms, the texts are waited for first (wait_for and check were the commonest pair of calls). The
+        // check then reads the screen as it does without it, so a wait that ran out still answers what is wrong.
+        if let ms = args["timeout_ms"] as? Int, let s = seenOn, !AgentTools.word(args), !(visible.isEmpty && absent.isEmpty) {
+            let until = Date().addingTimeInterval(Double(min(max(ms, 100), 120_000)) / 1000)
+            while Date() < until {
+                let labels = nodes(s).map(\.label).filter { !$0.isEmpty }
+                func on(_ t: String) -> Bool { labels.contains { AgentTools.matches($0, t, exact: exact) } }
+                if visible.allSatisfy(on), !absent.contains(where: on) { break }
+                try AgentCall.current?.check("nothing was checked")
+                AgentCall.current?.report("waiting for the texts to check")
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+        }
         checkSeen = nil
         checkRegion = nil
         // The agent's own judgement of a criterion that texts cannot show: said as its word, never as seen on screen.
         if AgentTools.word(args), let passed = args["passed"] as? Bool {
             guard args["criterion"] != nil else { throw Failure(message: "passed goes with criterion: say which of the spec's criteria you judged") }
             let note = (args["note"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            AgentTools.give(["passed": passed, "word": true].merging(seenOn.map { ["sim": id($0)] } ?? [:]) { $1 })
             return "\(passed ? "PASS" : "FAIL") | \(seenOn.map { activity($0) } ?? "no simulator") | the agent's word" + (note.isEmpty ? "" : ": " + String(note.prefix(300)))
         }
         guard let s = seenOn, !(visible.isEmpty && absent.isEmpty && properties.isEmpty) else {
@@ -1374,6 +1495,8 @@ final class AgentTools {
         let went = "gone when the screen settled: " + passing.map(ScreenNode.quote).joined(separator: ", ")
         // What was read of each property is in the answer either way, so the person sees what was seen (#195).
         let props = properties.isEmpty ? (read: [String](), failed: [String]()) : try checkProperties(properties, on: s)
+        AgentTools.give(["passed": missing.isEmpty && present.isEmpty && props.failed.isEmpty, "sim": id(s), "word": false,
+                         "missing": missing, "present": present, "gone_when_settled": passing, "properties_failed": props.failed])
         if missing.isEmpty, present.isEmpty, props.failed.isEmpty {
             let seen = (passing.isEmpty ? [] : [went]) + (props.read.isEmpty ? [] : ["read: " + props.read.joined(separator: "; ")])
             if !passing.isEmpty { checkSeen = at }
@@ -1407,6 +1530,8 @@ final class AgentTools {
                 return answer(s, head: head, before: before, size: size)
             }
             if let stop = interrupted?() { throw stop }
+            try AgentCall.current?.check("nothing was waited for further")
+            AgentCall.current?.report("waiting for \(ScreenNode.quote(t)) to be \(gone ? "gone" : "on screen")")
             if Date().timeIntervalSince(start) > timeout {
                 throw Failure(message: "\(ScreenNode.quote(t)) was \(gone ? "still" : "not") on screen after \(Int(timeout * 1000)) ms | \(activity(s))")
             }

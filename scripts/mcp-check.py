@@ -852,7 +852,13 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     # Before and after, for the pull request (issue 196): the repro's still and the passing check's, as PNG files.
     t, err = a.call("check", sim=sim, absent=["FAB clicks"], criterion="1", phase="repro")
     expect("a repro check records the bug", t.startswith("FAIL") and "reproduced bug for criterion 1" in t, t)
-    ev = tempfile.mkdtemp(prefix="grev-", dir=os.path.dirname(state_dir))   # removed with the rest
+    # In the worktree, ignored as the default folder is (an untracked picture would make its build look stale).
+    ev = trees["a"] + "/greenroom-evidence"
+    os.makedirs(ev, exist_ok=True)
+    open(ev + "/.gitignore", "w").write("*\n")
+    elsewhere = tempfile.mkdtemp(prefix="grev-", dir=os.path.dirname(state_dir))   # removed with the rest
+    t, err = a.call("evidence", folder=elsewhere, criterion="1")
+    expect("evidence writes nowhere but in the worktree", err and "outside the worktree" in t and not os.listdir(elsewhere), t)
     def png_size(path):
         data = open(path, "rb").read() if os.path.exists(path) else b""
         return (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")) if data[:8] == b"\x89PNG\r\n\x1a\n" else None
@@ -1085,6 +1091,66 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     th.join(60)
     expect("another agent's call waits for a whole sequence", "all 4 steps ran" in got.get("t", ""), got.get("t", ""))
     a.call("tap", sim=sim, text="Home")
+
+    # One agent's calls run side by side through its helper, can be cancelled, and say how far they are while they
+    # wait (AgentCall). Before, a call held open held up the agent's next one, and nothing could stop it.
+    import select
+    def send(sh, msg):
+        sh.p.stdin.write(json.dumps(msg) + "\n"); sh.p.stdin.flush()
+    def lines_until(sh, done, seconds):
+        got, end = [], time.time() + seconds
+        while time.time() < end:
+            r, _, _ = select.select([sh.p.stdout], [], [], max(0, end - time.time()))
+            if not r:
+                break
+            line = sh.p.stdout.readline()
+            if not line:
+                break
+            got.append(json.loads(line))
+            if done(got):
+                break
+        return got
+    never = {"sim": sim, "text": "Never on this screen at all", "timeout_ms": 8000}
+    started = time.time()
+    send(a, {"jsonrpc": "2.0", "id": 9001, "method": "tools/call", "params": {"name": "wait_for", "arguments": never}})
+    send(a, {"jsonrpc": "2.0", "id": 9002, "method": "tools/call", "params": {"name": "simulators", "arguments": {}}})
+    got = lines_until(a, lambda g: any(m.get("id") == 9002 for m in g), 6)
+    quick = time.time() - started
+    rest = lines_until(a, lambda g: any(m.get("id") == 9001 for m in g), 15)
+    expect("an agent's second call is answered while its first waits", [m.get("id") for m in got] == [9002] and quick < 4 and any(m.get("id") == 9001 for m in rest),
+           f"{quick:.1f} s, {[m.get('id') for m in got + rest]}")
+    send(a, {"jsonrpc": "2.0", "id": 9003, "method": "tools/call", "params": {"name": "wait_for", "arguments": dict(never, timeout_ms=60000)}})
+    time.sleep(1.5)
+    started = time.time()
+    send(a, {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 9003, "reason": "the person pressed Esc"}})
+    send(a, {"jsonrpc": "2.0", "id": 9004, "method": "tools/call", "params": {"name": "screen", "arguments": {"sim": sim}}})
+    got = lines_until(a, lambda g: any(m.get("id") == 9004 for m in g), 10)
+    behind = time.time() - started
+    got += lines_until(a, lambda g: False, 2)
+    expect("a cancelled call ends its wait, so the next on its simulator is not held, and it gets no answer",
+           any(m.get("id") == 9004 for m in got) and behind < 5 and not any(m.get("id") == 9003 for m in got), f"{behind:.1f} s, {[m.get('id') for m in got]}")
+    send(a, {"jsonrpc": "2.0", "id": 9005, "method": "tools/call", "params": {"name": "wait_for", "arguments": never, "_meta": {"progressToken": "p1"}}})
+    got = lines_until(a, lambda g: any(m.get("id") == 9005 for m in g), 20)
+    notes = [m["params"] for m in got if m.get("method") == "notifications/progress"]
+    expect("a call shown progress says what it waits for while it waits, the progress going up",
+           notes and all(n["progressToken"] == "p1" for n in notes) and "Never on this screen at all" in notes[0]["message"]
+           and [n["progress"] for n in notes] == sorted(set(n["progress"] for n in notes)) and got[-1].get("id") == 9005, json.dumps(got)[:600])
+
+    # What five tools found, as data beside their text (AgentStructured), each declared in the tool list.
+    listed = {t["name"]: t for t in a.rpc("tools/list")["result"]["tools"]}
+    expect("check, network, tests, changes and perf declare an output schema", all("outputSchema" in listed[n] for n in ("check", "network", "tests", "changes", "perf")),
+           str([n for n in ("check", "network", "tests", "changes", "perf") if "outputSchema" not in listed[n]]))
+    r = a.rpc("tools/call", {"name": "check", "arguments": {"sim": sim, "visible": ["FAB clicks"], "absent": ["Never on this screen at all"], "timeout_ms": 3000}})["result"]
+    expect("check answers what it found as data: passed, and the texts missing or present", r.get("structuredContent", {}).get("passed") is True
+           and r["structuredContent"].get("missing") == [] and r["structuredContent"].get("present") == [], json.dumps(r)[:400])
+    r = a.rpc("tools/call", {"name": "check", "arguments": {"sim": sim, "visible": ["Never on this screen at all"], "timeout_ms": 1500}})["result"]
+    expect("check with timeout_ms waits for its texts, then says what is missing", r.get("structuredContent", {}).get("missing") == ["Never on this screen at all"]
+           and r["content"][0]["text"].startswith("FAIL"), json.dumps(r)[:400])
+    r = a.rpc("tools/call", {"name": "network", "arguments": {"sim": sim}})["result"]
+    expect("network answers its requests as data", isinstance(r.get("structuredContent", {}).get("requests"), list) and "total" in r["structuredContent"], json.dumps(r)[:300])
+    r = a.rpc("tools/call", {"name": "help", "arguments": {"tool": "check"}})["result"]
+    t, err = "\n".join(c["text"] for c in r.get("content", []) if c["type"] == "text"), bool(r.get("isError"))
+    expect("help answers a tool in full: its whole description and its arguments' fields", not err and "criterion says which of the spec's criteria" in t and "    - modifier (string)" in t, t[:300])
 
     # A tool that proves a criterion decides from what it found, not from the words of its answer: every answer of
     # changes has a "crashes:" line, and "crashes: none" read as a crash failed every criterion.
@@ -1874,6 +1940,9 @@ def session_tools(a, b, away, trees, repo2, state_dir, root, recipe, built_apk, 
     expect("... and the session's simulator reloads on it", bool(reloaded), b.call("simulators")[0])
     t, _ = b.call("session")
     expect("session then shows that build, current", f"[{key}]" in t and "current" in t, t)
+    t, err = b.call("build", launch=True, timeout_s=120)
+    expect("build with launch answers the build, then the launch of what it built, in one call",
+           not err and t.startswith("built ") and len(t.split("\n")) > 2 and re.search(r"\bs\d+\b", t.split("\n", 1)[1]), t[:400])
     open(root + "/recipe-fail", "w").write("x")
     t, err = b.call("build", timeout_s=120)
     expect("a failing recipe answers the log's error lines", err and "build failed" in t and "unresolved reference: boom" in t, t)
@@ -2382,7 +2451,8 @@ try:
                      "\"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
                      "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed (scripts lists them; propose_script offers them a new one): "
                      "it types their stored credentials, which you never see. "
-                     "Working in another worktree than you were started in: pass its path as worktree to each tool that has it.")
+                     "Working in another worktree than you were started in: pass its path as worktree to each tool that has it. "
+                     "sim is a simulator's id (s1) when several run. The tool list is short: help answers a tool in full.")
     # In an app, where its own greenroom command is: nothing has to be on the PATH for a script.
     contents = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
     script = re.search(r' In scripts, the same tools are the command "(/[^"]*)" \(its help says how\): run it from your worktree\. They work there too if this connection is lost\.$', words)
@@ -2397,9 +2467,9 @@ try:
     if variant == "debug":
         expect("the Debug copy's instructions open by saying what it is, then say the same",
                words.startswith("This is Greenroom Debug, the development build of Greenroom itself. Use it only when asked to test the debug build")
-               and words.endswith(release_words) and len(words) < 4096 and title == "Greenroom Debug", (title, words))
+               and words.endswith(release_words) and len(words) < 4096 and title == "Greenroom Debug", str((title, words)))
     else:
-        expect("the release copy's instructions are as they were", words == release_words and title == "Greenroom", (title, words))
+        expect("the release copy's instructions are as they were", words == release_words and title == "Greenroom", str((title, words)))
     p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"); p.stdin.flush()
     listed = rpc("tools/list")
     if "result" not in listed:

@@ -440,7 +440,9 @@ enum CLI {
         if answers { params["answers"] = true }
         let message: [String: Any] = ["jsonrpc": "2.0", "method": "greenroom/hook", "params": params]
         if !name.isEmpty, let body = try? JSONSerialization.data(withJSONObject: message) {
-            let got = AgentShim.post(body, to: e, cwdOverride: folder.hasPrefix("/") ? folder : nil, timeout: answers ? 3 : 1)
+            // A turn's end waits up to 15 s for the person's words (a harness gives its hooks 60): with 3, a main thread
+            // busy for longer lost them. The app puts them back when this has stopped waiting.
+            let got = AgentShim.post(body, to: e, cwdOverride: folder.hasPrefix("/") ? folder : nil, timeout: answers ? 15 : 1)
             if answers, let got, got.status == 200, let say = ((try? JSONSerialization.jsonObject(with: got.data)) as? [String: Any])?["say"] as? String, !say.isEmpty {
                 let out: [String: Any] = cursor ? ["followup_message": say] : ["decision": "block", "reason": say]
                 if let data = try? JSONSerialization.data(withJSONObject: out, options: [.sortedKeys]) {

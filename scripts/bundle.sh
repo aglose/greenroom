@@ -176,18 +176,19 @@ if [[ -n "$CHECK" ]]; then
   "$C/MacOS/Greenroom" --git-check | tail -1
   # Claude Code's sessions, thousands of them: joining them and reading them again cost in step with their number.
   "$C/MacOS/Greenroom" --claude-scale-check | tail -1
+  # The window's checks below print their failing steps too (a lone "FAIL" said nothing of which), and their verdict.
   # The stage with no device on it: it waits for an agent, and File > Run an APK… is the only drop target.
   WAITING_DIR=$(mktemp -d /tmp/grwaiting.XXXXXX)
-  GREENROOM_STATE="$WAITING_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --waiting-check "$WAITING_DIR" | tail -1
+  GREENROOM_STATE="$WAITING_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --waiting-check "$WAITING_DIR" | awk '/FAIL|timed out/ || /check: PASS/'
   # The sidebar by what sessions need: groups, counts, the Dock badge and the notification, from stand-in sessions.
   ATTENTION_DIR=$(mktemp -d /tmp/grattention.XXXXXX)
-  GREENROOM_STATE="$ATTENTION_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --attention-check "$ATTENTION_DIR" | tail -1
+  GREENROOM_STATE="$ATTENTION_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --attention-check "$ATTENTION_DIR" | awk '/FAIL|timed out/ || /check: PASS/'
   # The review side: the session panel in each state, Approve and Request Changes, and Merge through a stand-in gh.
   REVIEW_DIR=$(mktemp -d /tmp/grreview.XXXXXX)
-  GREENROOM_STATE="$REVIEW_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --review-check "$REVIEW_DIR" | tail -1
+  GREENROOM_STATE="$REVIEW_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --review-check "$REVIEW_DIR" | awk '/FAIL|timed out/ || /check: PASS/'
   # The Summary window's record: what a session took, the person's time by a clock the check moves, issues from a stand-in gh.
   SUMMARY_DIR=$(mktemp -d /tmp/grsummary.XXXXXX)
-  GREENROOM_STATE="$SUMMARY_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --summary-check "$SUMMARY_DIR" | tail -1
+  GREENROOM_STATE="$SUMMARY_DIR/state" "$C/MacOS/Greenroom" --background --agent-check --summary-check "$SUMMARY_DIR" | awk '/FAIL|timed out/ || /check: PASS/'
   # The agent tied to its worktree's session: two worktrees, a state folder of its own.
   "$ROOT/scripts/mcp-check.py" "$C/MacOS/Greenroom" "$C/Resources/engine-testapp.apk" --sessions
   # The Claude Code plugin: its manifests, and its launcher script serving MCP through this app.

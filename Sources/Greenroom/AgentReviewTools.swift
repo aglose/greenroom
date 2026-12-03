@@ -376,9 +376,27 @@ extension AgentTools {
         let expanded = (given as NSString).expandingTildeInPath
         let folder = (expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded)
             : s.worktree.appendingPathComponent(given.isEmpty ? "greenroom-evidence" : given, isDirectory: true)).standardizedFileURL
-        let inside = folder.path.hasPrefix(root + "/")
-        // A relative folder is one of the worktree: "../" out of it is said with an absolute path, on purpose.
-        guard expanded.hasPrefix("/") || inside else { throw Failure(message: "folder \(ScreenNode.quote(given)) is outside the worktree: give an absolute path for a folder elsewhere") }
+        // Only a folder of the worktree, its links followed: the app writes no file an agent names elsewhere
+        // (docs/AGENTS-INTERFACE.md, "What an agent cannot do"), and an absolute folder anywhere was taken, its files
+        // of these names replaced.
+        // realpath of the deepest folder that is there, then the rest: Foundation's own resolving drops "/private"
+        // only from a path that exists, so a folder not made yet and its worktree disagreed.
+        func realPath(_ url: URL) -> String {
+            var head = url.standardizedFileURL, tail: [String] = []
+            while !FileManager.default.fileExists(atPath: head.path), head.path != "/" { tail.insert(head.lastPathComponent, at: 0); head.deleteLastPathComponent() }
+            let resolved = head.path.withCString { p -> String in
+                guard let r = realpath(p, nil) else { return head.path }
+                defer { free(r) }
+                return String(cString: r)
+            }
+            return ([resolved] + tail).joined(separator: "/").replacingOccurrences(of: "//", with: "/")
+        }
+        let realRoot = realPath(s.worktree)
+        let real = realPath(folder)
+        let inside = real.hasPrefix(realRoot + "/")
+        guard inside else {
+            throw Failure(message: "folder \(ScreenNode.quote(given)) is outside the worktree: evidence is written only in it (default greenroom-evidence); copy the files elsewhere yourself")
+        }
         let result: EvidenceExport.Result
         do {
             // The default folder ignores itself: untracked, its pictures would make the session's build look stale (the
@@ -389,7 +407,7 @@ extension AgentTools {
             }
             result = try EvidenceExport.export(spec, build: build, criteria: indices, to: folder, crop: args["crop"] as? Bool == true)
         } catch { throw Failure(message: "the folder \(folder.path) could not be written: \(error.localizedDescription)") }
-        let shown = inside ? String(folder.path.dropFirst(root.count + 1)) : folder.path
+        let shown = folder.path.hasPrefix(root + "/") ? String(folder.path.dropFirst(root.count + 1)) : inside ? String(real.dropFirst(realRoot.count + 1)) : folder.path
         var lines = [result.files.isEmpty ? "no pictures to write: wrote only \(shown)/\(EvidenceExport.tableName)"
                                           : "wrote \(result.files.count) picture\(result.files.count == 1 ? "" : "s") and \(EvidenceExport.tableName) to \(shown) (links in the table are relative to it):"]
         lines.append(result.table)
@@ -424,10 +442,15 @@ extension AgentTools {
                 if mainSync({ let w = WorkStore.shared.work(path); return w.answerWaiting != nil || !w.pending.isEmpty }) { break }
                 // The person can also take the request back by marking the session reviewed.
                 if mainSync({ WorkStore.shared.work(path).review == nil }) { return text("the person dismissed the request without an answer") }
+                if let call = AgentCall.current {
+                    try call.check("the request stays open in Greenroom; their answer reaches you with your next call or your turn's end")
+                    call.report("waiting for the person to review")
+                }
                 Thread.sleep(forTimeInterval: Engine.agentCheck ? 0.05 : 0.3)
             }
         }
         let given = mainSync { WorkStore.shared.deliver(path, via: "review") }
+        if let given { AgentTools.handed(path, given) }
         if let given, given.answer != nil { return Self.blocks(given) }
         if let given {
             // A comment with no answer yet: the request stays open, and the session ready for review.
@@ -462,7 +485,8 @@ extension AgentTools {
         let (s, _) = try tied(connection)
         let path = s.worktree.path
         if args["all"] as? Bool == true {
-            let w = mainSync { () -> Work in _ = WorkStore.shared.deliver(path, via: "feedback"); return WorkStore.shared.work(path) }
+            let (given, w) = mainSync { (WorkStore.shared.deliver(path, via: "feedback"), WorkStore.shared.work(path)) }
+            if let given { AgentTools.handed(path, given) }   // on this call's thread, not the main one
             var lines: [String] = []
             if let r = w.review {
                 switch r.answer {
@@ -479,7 +503,9 @@ extension AgentTools {
             blocks[0] = ["type": "text", "text": lines.joined(separator: "\n")]
             return blocks
         }
-        guard let given = mainSync({ WorkStore.shared.deliver(path, via: "feedback") }) else {
+        let handed = mainSync { WorkStore.shared.deliver(path, via: "feedback") }
+        if let handed { AgentTools.handed(path, handed) }
+        guard let given = handed else {
             let waiting = mainSync { WorkStore.shared.work(path).reviewWaiting != nil }
             return text(waiting ? "nothing new: the person has not answered your review yet" : "nothing new from the person")
         }
@@ -493,6 +519,7 @@ extension AgentTools {
         var out: [[String: Any]] = []
         if let notice = takeNotice(s.worktree.path) { out.append(["type": "text", "text": "--- from Greenroom\n" + notice]) }
         if let given = mainSync({ WorkStore.shared.deliver(s.worktree.path, via: "tool answer") }) {
+            AgentTools.handed(s.worktree.path, given)
             var blocks = Self.blocks(given)
             if let first = blocks.first?["text"] as? String {
                 blocks[0] = ["type": "text", "text": "--- from the person at the Mac, in Greenroom\n" + first]

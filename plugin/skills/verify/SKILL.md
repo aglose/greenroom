@@ -34,7 +34,8 @@ person sees that and can undo it.
    Jira ticket, PRD, ERD, Linear/GitHub issue), pass `source` (e.g. `jira`, `prd`, `erd`), `source_id` (`PROJ-123`),
    and `link` so Greenroom shows its provenance beside the criteria.
 3. **`build`**: runs the recipe and waits. It answers `built <key> ...`, or the last error lines of the build log:
-   fix those and call it again. Skip it only when `session` says the build is `current`.
+   fix those and call it again. Skip it only when `session` says the build is `current`. With `launch: true` it also
+   launches what it built and answers its first screen (step 5 in the same call).
 4. **`changes`**: the new build against the base, screen by screen. `+ Name (new) [s4]` and `- Name (gone) [s9]` are
    screens the change added or removed; `~ Name: 4,812 px differ, 1 route added, 2 texts changed [s3]` is a screen that
    differs, with why after the colon, and `> Name: "Open Home" now leads to Inbox` is a control that was redirected.
@@ -48,7 +49,8 @@ person sees that and can undo it.
 5. **`launch`** with no `apk`: the session's simulator, on its newest build, with its data kept.
 6. **`tap`** and **`type`** to reach the screens the change touched.
 7. **`check`**: texts that must be on screen (`visible`) and must not (`absent`), answered `PASS` or
-   `FAIL | ... | not on screen: "Saved"`. This is the verdict; do not judge by eye what `check` can assert. Give
+   `FAIL | ... | not on screen: "Saved"`. This is the verdict; do not judge by eye what `check` can assert. After an
+   action whose result takes a moment, give `timeout_ms` instead of calling `wait_for` first. Give
    `criterion` (its number in the spec, or its words): a `PASS` ticks it for the person and a `FAIL` marks it failed,
    at that moment of the recording. A text matches any part of a node's in any case; `exact` matches the whole text as
    written (for "this button is gone"). Check every criterion on the build you ended with. An APK CI built: **`link_apk`**

@@ -39,7 +39,10 @@ enum AttentionCheck {
                 let expected: [String] = ["session": ["Close Simulator", "Open the Agent's App", "Remove from Sidebar", "Remove Repository from Sessions", "Walk Again"],
                                           "repository": ["Remove Repository from Sessions"]][kind] ?? []
                 let file = dir.appendingPathComponent("menu-\(kind.replacingOccurrences(of: " ", with: "-")).png")
-                let titles = wb.photographSidebarMenu(at: row, to: file)
+                guard let titles = wb.photographSidebarMenu(at: row, to: file) else {
+                    print("[greenroom] attention: ok   right-click on \(kind): not tried, the rows fill the sidebar on this screen"); fflush(stdout)
+                    return
+                }
                 await settle(0.4)
                 let known = ["Close Simulator", "Open the Agent's App", "Remove from Sidebar", "Remove Repository from Sessions", "Walk Again"]
                 // A session's agent's app is named when the session knows it ("Open in Claude Code").

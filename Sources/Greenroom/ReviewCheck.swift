@@ -770,12 +770,18 @@ enum ReviewCheck {
             store.noteCheck(claimsPath, passed: true, summary: "PASS | CartActivity", build: "0123456789abcdef", criteria: [1], said: "looked at it")
             store.noteCheck(claimsPath, passed: false, summary: "FAIL | CartActivity", build: "older", criteria: [3], why: "not on screen: \"Tax\"", picture: still(.systemOrange, .png))
             expect(standing(0)?.region == region && standing(0)?.repro?.region == region && standing(3)?.region == nil, "a check keeps where the texts it matched were, beside its still")
-            let out = dir.appendingPathComponent("before-after", isDirectory: true)
+            // Only a folder of the worktree is written: one elsewhere is refused (the app writes no file an agent names).
+            said = await tool("evidence", ["folder": dir.appendingPathComponent("elsewhere").path], named)
+            expect(said.contains("is outside the worktree") && !fm.fileExists(atPath: dir.appendingPathComponent("elsewhere").path), "evidence refuses a folder outside the worktree: \(said)")
+            let ignored = claims2.worktree.appendingPathComponent("greenroom-evidence", isDirectory: true)
+            try? fm.createDirectory(at: ignored, withIntermediateDirectories: true)
+            try? "*\n".write(to: ignored.appendingPathComponent(".gitignore"), atomically: true, encoding: .utf8)
+            let out = ignored.appendingPathComponent("before-after", isDirectory: true)
             try? fm.createDirectory(at: out, withIntermediateDirectories: true)
             try? Data("stale".utf8).write(to: out.appendingPathComponent("criterion-3-after.png"))
             said = await tool("evidence", ["folder": out.path, "crop": true], named)
             let rows = said.split(separator: "\n").map(String.init)
-            expect(rows.first == "wrote 4 pictures and before-after.md to \(out.standardizedFileURL.path) (links in the table are relative to it):"
+            expect(rows.first == "wrote 4 pictures and before-after.md to greenroom-evidence/before-after (links in the table are relative to it):"
                    && rows.contains("| 1. The total has two decimals | ![Criterion 1 before](criterion-1-before.png) | ![Criterion 1 after](criterion-1-after.png) |")
                    && rows.contains("| 2. The badge is green | ![Criterion 2 before](criterion-2-before.png) | no picture |")
                    && rows.contains("| 3. The date shows (not checked) | not reproduced | not checked |")

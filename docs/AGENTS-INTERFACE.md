@@ -281,13 +281,14 @@ The answers are built to be cheap to read:
 | `broadcast` | a broadcast intent to the running app, without a restart (below) |
 | `notifications` | the notifications the app posted, and the person's touches on them: `open`, `action` with `key`, `dismiss`, `clear` (below) |
 | `set` | appearance, locale, font scale, rotation, network, device, time zone, animation scale, permissions, GPS location (`"LAT LON"` or a moving route `run`/`bike`/`drive`, `none` clears it), `skin NAME` or `off` (this simulator only); home, resume, lock, unlock, recreate, restart, process-death |
-| `screen`, `check`, `wait_for`, `screenshot`, `logs` | reading and verifying |
+| `screen`, `check`, `wait_for`, `screenshot`, `logs` | reading and verifying. `check` with `timeout_ms` (100 to 120,000) first waits for its texts to be as asked, then checks: `wait_for` and `check` in one call |
 | `qr` | the QR codes on the screen, decoded on the Mac (an app's "scan to sign in" or "scan to activate" code meant for a phone): each code's text and where it is, top to bottom, `(link)` after an http(s) one. `open: true` also opens the first http(s) link in the Mac's default browser, as the person's Device > Open QR Code Link does; any other kind of code is only answered. Without `open` it only reads |
 | `sequence` | `steps`, run in order on one simulator (below) |
 | `highlight` | points something out on the screen to the person, or lays out `steps` for them to repeat what the agent verified; nothing is sent to the app (below) |
 | `session` | this worktree's session: branch and commit, clean or not, its build (age, source, current or stale), the default recipe, the base, the repository's skin and launch options, whether its simulator runs, the Claude session's title when known |
 | `launch_settings` | the repository's device skin and custom apksim launch options, used by every simulator Greenroom starts for it and by its walks and comparisons (a walk with other options is another map history). Without arguments it answers them and the stored skins; `skin` (a name, or `""`/`off`) and `options` (the whole line) change them. A running simulator takes a new skin at once, new options at its next launch. Reusable device skins can also be created and saved on this Mac from any folder: `save_skin` (a name) with `frame` (a local PNG) and optional `screen` (`"X,Y,W,H"` or `"auto"`), `corner_radius`, `device`, `kind`, `title`, `cutout`, `mask`, and `frame_land`; `skin_from` imports a local folder (`skin.json` + images) or `.zip` (never a URL); `remove_skin` removes a stored skin. It also keeps the launch profiles, named options for launches of any APK (`launch`'s `profile`), kept on this Mac and the same from any folder: listed without arguments, `profile` with `options` saves or replaces one, with `remove` removes it, alone answers it. `--fresh` and Greenroom's own options are left out of a profile. A profile changes no repository's settings and no walk. `default_profile` names the profile that every simulator Greenroom starts for the repository has, after the repository's own skin and options: the sessions' own (the one that starts by itself when the build it was opened for lands included), main's, pull requests' and those `launch` starts for a session; `""` names none, as at first. Walks, and the comparisons `changes` makes, do not have it. When the named profile is removed, simulators start without it, and `launch`, `session` and the person are told |
-| `build` | run a recipe for the session and wait (`recipe`, `timeout_s`: 10 to 200 s, default 200): answers the build's key and age, or the log's last error lines |
+| `build` | run a recipe for the session and wait (`recipe`, `timeout_s`: 10 to 200 s, default 200, up to 600 for a client shown progress): answers the build's key and age, or the log's last error lines. `launch: true` then launches what it built (or reloads the session's simulator on it) and answers its first screen, as `launch` does |
+| `help` | a tool in full: its whole description, and each argument's, the fields of an argument's objects included. The tool list gives each in short (its first sentences) |
 | `link_apk` | link a local `.apk` file on disk (`apk`, optional `pr_number`, `open`) to the current worktree session and/or pull request (also callable from any shell script via `Greenroom --link-apk PATH.apk [--pr N] [--worktree DIR] [--open]`) |
 | `changes` | the session's newest build against a base (`base`, `timeout_s`: 10 to 200 s, default 200): `+ Settings > Privacy (new) [s4]`, `~ Trips: 4,812 px differ (0.35%), 1 route added, 2 texts changed [s3]` (the reasons follow the colon: pixels, structure, routes, texts), `> Trips: "Open Home" now leads to Inbox` for a control that was redirected, `- Legacy import (gone) [s9]`, then counts, crashes (new, fixed or still there, when answered from history) and what the walk did not finish. When both builds have a stored map the first line says `changes from history, no walk started:` and a `baseline:` line says where the base came from; `base: snapshot:COMMIT` compares with the stored map of that commit, no build needed. `screenshot` takes `screen` (an id in brackets) and `side` `head`, `base` or `diff` for the pictures, which a comparison from history reads from the store |
 | `history` | the maps stored for the session's repository and profile, newest first: commit, date, screens, and what changed against the one before. With `screen` (a title or id): that screen's lineage, a line per commit that changed it (`visual`, `structure`, routes, texts). `screenshot` with `screen` and `commit` answers the stored picture. It only reads |
@@ -796,7 +797,8 @@ The loop has two ends an agent declares. Both need a session (a worktree of an a
   `criterion-N-before.png`, the one its last `check` kept as `criterion-N-after.png`, PNG whatever they were stored
   as, and `before-after.md`, a table that shows them by names relative to the folder; the folder then holds no
   other `criterion-N-*.png`. `folder` is a path in the worktree (default `greenroom-evidence`, which gets a
-  `.gitignore` of `*`, so the worktree stays clean and its build current) or an absolute one; `criterion` picks
+  `.gitignore` of `*`, so the worktree stays clean and its build current), absolute or relative, and a folder outside
+  the worktree is refused (copy the files there yourself); `criterion` picks
   some (`"1,3"`). The answer is the table, then a line for each criterion with no before (never
   reproduced, or its repro ran beside the session), no after (not checked, or last checked by the agent's word or a
   tool's proof, which keep no picture), a picture pruned with its build, a last check that failed, or one on an older
@@ -890,8 +892,30 @@ workflow, and the recipe it runs is told not to. The person can turn it off (Set
 in its target's, and an agent's other calls run in that agent's: an agent waiting in `wait_for` or `launch` does
 not hold up another agent's device. Two calls on one simulator still take turns, in the order they arrived.
 `build`, `changes`, `review`, `tests`, `snapshots`, `replay` and `highlight` with `wait` wait beside everything, as
-before. One agent's own calls reach Greenroom one after another, through its `greenroom --mcp` helper: an agent
-holding a `build` or `review` call open waits for it before its next call starts.
+before. One agent's own calls run side by side too: its `greenroom --mcp` helper sends each as it is asked (eight
+at a time), so an agent holding a `build` or `review` call open is answered its other calls meanwhile. `devtools`,
+`recorder` (`on`, `off`, `save`) and `apps` (`open`, `home`) take turns on their simulator like the other actions,
+and wait while the person has it taken over.
+
+**A call can be cancelled, and says how far it is.** The agent's `notifications/cancelled` ends the call's wait:
+`build`, `changes`, `tests`, `snapshots`, `replay`, `review`, `wait_for` and `check` with `timeout_ms` stop waiting
+and are not answered, and what they started goes on in Greenroom, as when their time is up (calling again joins
+it). A call cancelled before its turn came is not made. A call whose request carries a `progressToken` is sent
+`notifications/progress` every few seconds while it waits, with what it waits for ("building with local: > Task
+:app:compileDebugKotlin", "3 of 12 tests done, 0 failed"); `build`, `changes`, `tests`, `snapshots` and `replay`
+then wait up to 600 s in one call (200 s by default otherwise).
+
+**Five tools answer data too.** `check`, `network`, `tests`, `changes` and `perf` declare an `outputSchema` and
+answer `structuredContent` beside their text: `check` `passed` and the texts `missing`, `present` or gone when the
+screen settled; `network` the requests (`id`, `method`, `status`, `ms`, `bytes`, `url`, `failed`, `mocked`);
+`tests` the run's `state` and counts and the failed tests; `changes` the counts, `head_crashed` and the screens that
+differ; `perf` `fps`, `p50_ms`, `p95_ms`, `heap_mb`, `footprint_mb` and `cpu_percent`. The criterion proofs are
+ticked from the same data.
+
+**What the person said reaches the agent, or stays.** Their answer and comments handed over with a call count as
+given once that answer has left Greenroom. One the agent no longer waited for (its helper had given up, it was
+cancelled, a harness's turn-end hook had stopped waiting: it waits up to 15 s) is put back, and the next call,
+`feedback` or turn's end carries it.
 
 **A slow call says where its time went.** A call that waited more than 2 s before its tool began (for its turn, for
 git, for the app's main thread, or for its repository to be added), or took more than 30 s in all, leaves one line
@@ -1001,7 +1025,8 @@ reason, never the value. The agent's view is unchanged: names only, output maske
   and recordings are written in Greenroom's own state folder, and replayed by name only. `screenshot`'s `out` is
   written by the MCP server's own process, the agent's child, and only as a `.png` inside the worktree (or the
   folder the agent runs in), never over a file that is not a picture nor through a link: the app gets only the
-  picture asked for.
+  picture asked for. `evidence` writes its pictures and table only in a folder of the worktree. A skin's pictures
+  are read from the local files `launch_settings` names (`save_skin`, `skin_from`): never a link, and kept as a skin.
 - Send the engine a raw command. Settings and keys are checked against fixed patterns.
 - Act while paused. The Agent popover's switch refuses every action, `build` and `changes` included, until it is
   lifted; reading (`session`, `screen`, `screenshot`, `logs`...) still works.
