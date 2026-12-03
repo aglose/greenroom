@@ -301,8 +301,9 @@ extension AgentTools {
             }
             throw Failure(message: refusal)
         }
-        // One call waits at most 200 s (the shim gives up at 300); the build goes on and a second call joins it.
-        let timeout = clamp(args["timeout_s"], 10, 200, 200)
+        // One call waits at most 200 s (the shim gives up at 300), or 600 s with progress shown (AgentCall.longestWait);
+        // the build goes on and a second call joins it.
+        let timeout = clamp(args["timeout_s"], 10, AgentCall.longestWait, AgentCall.longestWait)
         var why = ""
         // Never start a CI workflow from an agent's call: only the person's own Build button may.
         let job: BuildJob? = mainSync {
@@ -337,6 +338,10 @@ extension AgentTools {
             }
             if Date() > end {
                 throw Failure(message: "still building after \(Int(timeout)) s: the \(j.recipeName) build goes on in Greenroom. Call build again to join it.")
+            }
+            if let call = AgentCall.current {
+                try call.check("the \(j.recipeName) build goes on in Greenroom; call build again to join it")
+                call.report("building with \(j.recipeName)" + (mainSync { j.lastLine }.map { ": " + $0 } ?? ""))
             }
             Thread.sleep(forTimeInterval: 0.5)
         }
@@ -431,7 +436,7 @@ extension AgentTools {
             return try changesFromSnapshots(String(a.dropFirst(9)), s, ws, wb)
         }
         guard let head = headBuild(s) else { throw Failure(message: "no build yet for \(label(s)): call build") }
-        let timeout = clamp(args["timeout_s"], 10, 200, 200)
+        let timeout = clamp(args["timeout_s"], 10, AgentCall.longestWait, AgentCall.longestWait)
         let deadline = Date().addingTimeInterval(timeout)   // one deadline for the whole call, the base's fetch included
         let (sessions, store) = mainSync { (wb.sessions.sessions, wb.sessions.store) }
         let ref = try baseRef(args["base"] as? String, s, sessions)
@@ -502,8 +507,18 @@ extension AgentTools {
         mainSync {
             _ = evidence.changes(head: head, base: base, start: start, baseOption: baseOption) { r in result = r; done.signal() }
         }
-        if done.wait(timeout: .now() + max(0.5, deadline.timeIntervalSinceNow)) == .timedOut {
-            throw Failure(message: "still comparing after \(Int(timeout)) s: the walk goes on in Greenroom while another call waits for it. Call changes again with the same base to join it.")
+        // In slices, to say how far the walk is and to hear a cancel.
+        var finished = false
+        while !finished {
+            finished = done.wait(timeout: .now() + min(1, max(0.05, deadline.timeIntervalSinceNow))) == .success
+            if finished { break }
+            if deadline.timeIntervalSinceNow <= 0 {
+                throw Failure(message: "still comparing after \(Int(timeout)) s: the walk goes on in Greenroom while another call waits for it. Call changes again with the same base to join it.")
+            }
+            if let call = AgentCall.current {
+                try call.check("the walk goes on in Greenroom; call changes again with the same base to join it")
+                call.report("comparing \(label(s)) with its base: walking both builds")
+            }
         }
         guard let result else { throw Failure(message: "the comparison ended with no answer") }
         switch result {

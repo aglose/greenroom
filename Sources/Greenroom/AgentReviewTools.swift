@@ -424,6 +424,10 @@ extension AgentTools {
                 if mainSync({ let w = WorkStore.shared.work(path); return w.answerWaiting != nil || !w.pending.isEmpty }) { break }
                 // The person can also take the request back by marking the session reviewed.
                 if mainSync({ WorkStore.shared.work(path).review == nil }) { return text("the person dismissed the request without an answer") }
+                if let call = AgentCall.current {
+                    try call.check("the request stays open in Greenroom; their answer reaches you with your next call or your turn's end")
+                    call.report("waiting for the person to review")
+                }
                 Thread.sleep(forTimeInterval: Engine.agentCheck ? 0.05 : 0.3)
             }
         }

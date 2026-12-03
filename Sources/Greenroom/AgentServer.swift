@@ -326,8 +326,22 @@ final class AgentServer {
             }
             return
         }
+        // An agent's helper about one of its calls (AgentCall): it cancels the call's wait, or asks how far it is.
+        // Answered here, beside every lane: neither waits for the call it is about.
+        if message["method"] as? String == "greenroom/cancel" {
+            AgentCall.cancel((message["params"] as? [String: Any])?["call"] as? String)
+            respond(connection, 202, "")
+            return
+        }
+        if message["method"] as? String == "greenroom/progress" {
+            let words = AgentCall.progress(of: (message["params"] as? [String: Any])?["call"] as? String)
+            respond(connection, 200, json: ["jsonrpc": "2.0", "id": message["id"] ?? NSNull(), "result": ["running": words != nil, "message": words ?? ""]])
+            return
+        }
         // Hints from a local program that already holds the token: they select a row and grant nothing.
         let hint = AgentServer.hint(headers)
+        let callKey = AgentCall.valid(headers["x-greenroom-call"])
+        let shown = ((message["params"] as? [String: Any])?["_meta"] as? [String: Any])?["progressToken"] != nil
         let isSlow = message["method"] as? String == "tools/call"
             && AgentTools.waits(((message["params"] as? [String: Any])?["name"] as? String) ?? "", (message["params"] as? [String: Any])?["arguments"] as? [String: Any] ?? [:])
         let asked = Date()
@@ -339,7 +353,9 @@ final class AgentServer {
             let args = (message["params"] as? [String: Any])?["arguments"] as? [String: Any] ?? [:]
             let who = isCall ? self.connect(hint, worktree: AgentServer.named(args, hint), &spent) : self.note(hint)
             let found = Date()
-            let answer = self.dispatch(message, connection: who)
+            let answer = AgentCall.run(key: callKey, reportsProgress: shown) { self.dispatch(message, connection: who) }
+                ?? ["jsonrpc": "2.0", "id": message["id"] ?? NSNull(),
+                    "result": ["resultType": "complete", "isError": true, "content": [["type": "text", "text": "cancelled by the agent before it began: nothing was done"]]]]
             spent.tool = Date().timeIntervalSince(found)
             if isCall, let name = (message["params"] as? [String: Any])?["name"] as? String,
                AgentTools.tools.contains(where: { $0.name == name }), let line = spent.line(name) {   // a tool's own name only: never text a caller made up
@@ -765,9 +781,11 @@ enum AgentShim {
     /// How long the app is given to answer a message: five minutes, or longer for a call that says it waits
     /// longer (`review` waits up to half an hour), with a minute to spare, and ten for a sequence.
     static func timeout(for message: [String: Any]?) -> TimeInterval {
-        guard let params = message?["params"] as? [String: Any], let args = params["arguments"] as? [String: Any] else { return 300 }
+        guard let params = message?["params"] as? [String: Any] else { return 300 }
         if params["name"] as? String == "sequence" { return 600 }   // AgentTools.sequenceSeconds says what it may wait for
-        guard let wait = args["timeout_s"] as? Int else { return 300 }
+        // A call shown progress may wait up to 600 s by default (AgentCall.longestWait).
+        let shown = (params["_meta"] as? [String: Any])?["progressToken"] != nil
+        guard let args = params["arguments"] as? [String: Any], let wait = args["timeout_s"] as? Int else { return shown ? 660 : 300 }
         return max(300, TimeInterval(min(max(wait, 0), 1800) + 60))
     }
 
@@ -791,7 +809,7 @@ enum AgentShim {
 
     /// One message to the running app, which is started if it is not open. Sent again only when the first time cannot
     /// have done anything: the app never had it, refused it, or quit under a message that only reads.
-    static func deliver(_ body: Data, _ message: [String: Any]?, cwd: String? = nil, timeout: TimeInterval, patience: TimeInterval = patience) -> Delivered {
+    static func deliver(_ body: Data, _ message: [String: Any]?, cwd: String? = nil, call: String? = nil, timeout: TimeInterval, patience: TimeInterval = patience) -> Delivered {
         var dead: Endpoint?
         var why = "\(Variant.name) is not running and could not be started"
         for _ in 0..<2 {
@@ -800,7 +818,7 @@ enum AgentShim {
             case .app(let up): e = up
             case .none(let absence): return .absent(absence)
             }
-            let posted = send(body, to: e, cwdOverride: cwd, timeout: timeout)
+            let posted = send(body, to: e, cwdOverride: cwd, call: call, timeout: timeout)
             switch posted {
             case .answered(200, _), .answered(202, _): break
             default: Thread.sleep(forTimeInterval: 0.5)   // the app may be just quitting: then it is gone by now
@@ -838,7 +856,7 @@ enum AgentShim {
         return nil
     }
 
-    static func send(_ body: Data, to e: Endpoint, cwdOverride: String? = nil, timeout: TimeInterval = 300) -> Posted {
+    static func send(_ body: Data, to e: Endpoint, cwdOverride: String? = nil, call: String? = nil, timeout: TimeInterval = 300) -> Posted {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(e.port)/mcp")!)
         request.httpMethod = "POST"
         request.httpBody = body
@@ -853,6 +871,7 @@ enum AgentShim {
             request.setValue(cwd, forHTTPHeaderField: "X-Greenroom-Cwd")
         }
         request.setValue(String(getppid()), forHTTPHeaderField: "X-Greenroom-Parent")
+        if let call { request.setValue(call, forHTTPHeaderField: "X-Greenroom-Call") }
         let env = ProcessInfo.processInfo.environment
         if let agentId = env["GREENROOM_AGENT_ID"] ?? env["GREENROOM_AGENT_ROLE"], !agentId.isEmpty {
             request.setValue(agentId, forHTTPHeaderField: "X-Greenroom-Agent-Id")
@@ -952,10 +971,18 @@ enum AgentShim {
     static func run() -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
         _ = (Engine.shared, AgentTools.instructions, bundleParts)
+        // What the calls share, under `state`: they run side by side (`calls`), each answering when it is done.
+        let state = NSLock()
         var hello: Data?             // this agent's initialize
         var greeted: Int32?          // the app that has had it
         var listed: Int32?           // who gave the agent its tools: an app, or 0 for this shim
         var absent = Date.distantPast   // when a call last waited in vain for an app
+        var cancelled = Set<String>()   // calls the agent cancelled: their answer is not given
+        // A tool call runs beside the agent's others, and reading goes on meanwhile: one held open (a build, a review)
+        // held up every later call of the agent, and an agent's `notifications/cancelled` could not be read until it
+        // ended. Eight at a time; the app keeps each simulator's calls in turn (its lanes).
+        let calls = DispatchQueue(label: "greenroom-shim-calls", attributes: .concurrent)
+        let room = DispatchSemaphore(value: 8)
         while let line = readLine(strippingNewline: true) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty, let body = trimmed.data(using: .utf8) else { continue }
@@ -964,6 +991,14 @@ enum AgentShim {
                 continue
             }
             guard let method = message["method"] as? String, let id = message["id"], !(id is NSNull) else {
+                // The agent cancelling a call: its wait in the app ends, and its answer is not given.
+                if message["method"] as? String == "notifications/cancelled",
+                   let asked = (message["params"] as? [String: Any])?["requestId"], let key = callKey(asked) {
+                    state.lock(); cancelled.insert(key); state.unlock()
+                    let note = try? JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "method": "greenroom/cancel", "params": ["call": key]])
+                    if let note, let e = endpoint() { _ = post(note, to: e, timeout: 5) }
+                    continue
+                }
                 if let e = endpoint() { _ = post(body, to: e, timeout: 5) }   // a notification: nothing to start an app for
                 continue
             }
@@ -974,50 +1009,117 @@ enum AgentShim {
             // A harness that gets no answer, or an error, to its first messages gives the server up for the whole
             // session. So these are answered here when there is no app to: they say the same whoever does.
             let introduces = AgentServer.handshake(method, params) != nil
-            if method == "initialize" { hello = body }
-            // Calls made together are read one after another: the first has waited for all of them.
-            let patience = introduces ? 5 : Date().timeIntervalSince(absent) < 5 ? 1 : AgentShim.patience
-            let delivered = deliver(body, message, timeout: introduces ? 10 : timeout(for: message), patience: patience)
-            if case .absent = delivered { if patience == AgentShim.patience { absent = Date() } } else { absent = .distantPast }
-            switch delivered {
-            case .answer(let data, let pid):
-                say(kept(data, params))
-                if method == "initialize" { greeted = pid }
-                if method == "tools/list" { listed = pid }
-                // Another app than before (an update, most often): it is told who this is, and the agent that the
-                // tools may be others. Only a connection begun with `initialize` is: the later protocol has no
-                // messages of the server's own accord, and the list says there how long it is good for.
-                if let hello, pid != greeted {
-                    greeted = pid
-                    if let e = endpoint() { _ = post(hello, to: e, timeout: 5) }
-                }
-                if hello != nil, let was = listed, was != pid {
-                    listed = nil
-                    say(Data(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8))
-                }
-            case .accepted:
-                break
-            case .absent(let why), .failed(let why):
-                if introduces {
-                    if let refused = AgentServer.refusal(message) {
-                        var e: [String: Any] = ["code": refused.code, "message": refused.message]
-                        if let data = refused.data { e["data"] = data }
-                        reply(["error": e])
+            if method == "initialize" { state.lock(); hello = body; state.unlock() }
+            let key = callKey(id)
+            let one = {
+                state.lock()
+                // Calls made together wait for one app: once one has waited in vain, the others do not wait as long.
+                let patience = introduces ? 5 : Date().timeIntervalSince(absent) < 5 ? 1 : AgentShim.patience
+                state.unlock()
+                let progress = method == "tools/call" ? (params["_meta"] as? [String: Any])?["progressToken"] : nil
+                let watcher = progress.flatMap { token in key.map { Progress(token: token, call: $0) } }
+                watcher?.start()
+                let delivered = deliver(body, message, call: method == "tools/call" ? key : nil, timeout: introduces ? 10 : timeout(for: message), patience: patience)
+                watcher?.stop()
+                state.lock()
+                if case .absent = delivered { if patience == AgentShim.patience { absent = Date() } } else { absent = .distantPast }
+                let dropped = key.map { cancelled.remove($0) != nil } ?? false
+                state.unlock()
+                if dropped { return }   // cancelled: the agent wants no answer
+                switch delivered {
+                case .answer(let data, let pid):
+                    say(kept(data, params))
+                    state.lock()
+                    if method == "initialize" { greeted = pid }
+                    if method == "tools/list" { listed = pid }
+                    // Another app than before (an update, most often): it is told who this is, and the agent that the
+                    // tools may be others. Only a connection begun with `initialize` is: the later protocol has no
+                    // messages of the server's own accord, and the list says there how long it is good for.
+                    var tell: Data?
+                    if let h = hello, pid != greeted { greeted = pid; tell = h }
+                    var changed = false
+                    if hello != nil, let was = listed, was != pid { listed = nil; changed = true }
+                    state.unlock()
+                    if let tell, let e = endpoint() { _ = post(tell, to: e, timeout: 5) }
+                    if changed { say(Data(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8)) }
+                case .accepted:
+                    break
+                case .absent(let why), .failed(let why):
+                    if introduces {
+                        if let refused = AgentServer.refusal(message) {
+                            var e: [String: Any] = ["code": refused.code, "message": refused.message]
+                            if let data = refused.data { e["data"] = data }
+                            reply(["error": e])
+                        } else {
+                            reply(["result": AgentServer.handshake(method, params) ?? [:]])
+                            if method == "tools/list" { state.lock(); listed = 0; state.unlock() }
+                        }
+                    } else if method == "tools/call" {
+                        reply(["result": ["resultType": "complete", "isError": true, "content": [["type": "text", "text": why]]]])
                     } else {
-                        reply(["result": AgentServer.handshake(method, params) ?? [:]])
-                        if method == "tools/list" { listed = 0 }
+                        reply(["error": ["code": -32603, "message": why]])
                     }
-                } else if method == "tools/call" {
-                    reply(["result": ["resultType": "complete", "isError": true, "content": [["type": "text", "text": why]]]])
-                } else {
-                    reply(["error": ["code": -32603, "message": why]])
                 }
             }
+            // The handshake, the list and a ping are answered here, in the order asked (the agent's next messages
+            // assume them), and do not wait for a call that is held open.
+            if method == "tools/call" {
+                room.wait()
+                calls.async { one(); room.signal() }
+            } else {
+                one()
+            }
         }
+        // The agent closed its end: what it asked before that is still answered.
+        calls.sync(flags: .barrier) {}
         exit(0)
     }
 
-    private static func say(_ line: Data) { FileHandle.standardOutput.write(line + Data("\n".utf8)) }
+    /// The app's name for one of this helper's calls: this process and the request's id.
+    static func callKey(_ id: Any) -> String? {
+        let raw: String
+        if let n = id as? NSNumber { raw = n.stringValue } else if let s = id as? String { raw = s } else { return nil }
+        let clean = String(raw.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || "._-".unicodeScalars.contains($0) ? Character($0) : "_" }.prefix(64))
+        return clean.isEmpty ? nil : "\(getpid())-\(clean)"
+    }
+
+    /// While a call the agent is shown progress for waits, what the app says it is waiting for, every few seconds,
+    /// as `notifications/progress`: an agent held in a build of minutes sees it go on, and is not left to call again.
+    final class Progress {
+        let token: Any, call: String
+        private let lock = NSLock()
+        private var done = false
+        init(token: Any, call: String) { self.token = token; self.call = call }
+        func start() {
+            Thread.detachNewThread { [self] in
+                let began = Date()
+                var last = "", sent = 0.0
+                let ask = try? JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 0, "method": "greenroom/progress", "params": ["call": call]])
+                while true {
+                    for _ in 0..<15 { if finished { return }; Thread.sleep(forTimeInterval: 0.2) }
+                    guard let ask, let e = endpoint(), let (status, data) = post(ask, to: e, timeout: 5), status == 200,
+                          let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                          let result = answer["result"] as? [String: Any], result["running"] as? Bool == true else { continue }
+                    let words = result["message"] as? String ?? ""
+                    let waited = Date().timeIntervalSince(began).rounded()
+                    // Progress only goes up; a note at least every 30 s even with nothing new to say.
+                    guard waited > sent, words != last || waited - sent >= 30 else { continue }
+                    if finished { return }
+                    last = words; sent = waited
+                    let note: [String: Any] = ["jsonrpc": "2.0", "method": "notifications/progress",
+                                               "params": ["progressToken": token, "progress": waited,
+                                                          "message": words.isEmpty ? "waiting, \(Int(waited)) s" : "\(words) (\(Int(waited)) s)"]]
+                    if let data = try? JSONSerialization.data(withJSONObject: note) { say(data) }
+                }
+            }
+        }
+        private var finished: Bool { lock.lock(); defer { lock.unlock() }; return done }
+        func stop() { lock.lock(); done = true; lock.unlock() }
+    }
+
+    /// One line at a time to the agent, whichever call or note it is: lines written together must not mix.
+    private static let output = NSLock()
+    private static func say(_ line: Data) { output.lock(); FileHandle.standardOutput.write(line + Data("\n".utf8)); output.unlock() }
 
     /// `screenshot` with `out`: the picture is written here, in the agent's own process, to a .png inside the
     /// `worktree` it names or the folder it runs in, and the answer says where in place of the picture (#194). The app

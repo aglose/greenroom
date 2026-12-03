@@ -71,7 +71,7 @@ extension AgentTools {
             + "same recording joins a replay still running.",
          schema(["recording": ["type": "string", "description": "a recording's name, from recorder list"],
                  "apk": ["type": "string", "description": "path of another build's .apk to replay on (default: the recording's own)"],
-                 "timeout_s": ["type": "integer", "description": "10-200 s (default 200)"],
+                 "timeout_s": ["type": "integer", "description": "10-200 s (default 200; up to 600 when your client shows progress)"],
                  "criterion": ["type": "string", "description": "tick this spec criterion from the replay result (machine-observed proof)"],
                  "phase": ["type": "string", "enum": ["repro", "verify"], "description": "repro records a pre-fix failure on base (Red -> Green)"],
                  "worktree": worktree], required: ["recording"], sim: false)),
@@ -80,7 +80,7 @@ extension AgentTools {
          schema(["test_apk": ["type": "string", "description": "path of the androidTest .apk"],
                  "app_apk": ["type": "string", "description": "path of the app's .apk (default: this worktree's newest build, else the only running simulator's)"],
                  "filter": ["type": "string", "description": "a class, Class#method or package, as -e class takes it"],
-                 "stop": bool, "timeout_s": ["type": "integer", "description": "10-200 s (default 200); the run goes on, and tests without test_apk answers it"],
+                 "stop": bool, "timeout_s": ["type": "integer", "description": "10-200 s (default 200; up to 600 with progress); the run goes on, and tests without test_apk answers it"],
                  "criterion": ["type": "string", "description": "tick this spec criterion when instrumentation tests pass with 0 failures"],
                  "worktree": worktree], sim: false)),
         ("snapshots", "The screenshot tests the owner set up in Snapshots (a spec of screens and the golden pictures). action status "
@@ -88,7 +88,7 @@ extension AgentTools {
             + "accept (make the named results' captures the goldens: ids as status lists them, screen/combo). Accept and record "
             + "write picture files in the repository.",
          schema(["action": ["type": "string", "enum": ["status", "run", "record", "accept"]], "ids": strings,
-                 "timeout_s": ["type": "integer", "description": "10-200 s (default 200)"],
+                 "timeout_s": ["type": "integer", "description": "10-200 s (default 200; up to 600 when your client shows progress)"],
                  "criterion": ["type": "string", "description": "tick this spec criterion when all snapshot comparisons match"],
                  "worktree": worktree], sim: false)),
     ]
@@ -638,7 +638,7 @@ extension AgentTools {
         guard let name = args["recording"] as? String, !name.isEmpty else { throw Failure(message: "replay needs recording: a name from recorder list") }
         let apk = try (args["apk"] as? String).map { try apkFile($0) }
         let key = name + "|" + (apk?.path ?? "")
-        let timeout = Double(min(max(args["timeout_s"] as? Int ?? 200, 10), 200))
+        let timeout = Double(min(max(args["timeout_s"] as? Int ?? AgentCall.longestWait, 10), AgentCall.longestWait))
         Self.replaysLock.lock()
         var box = Self.replays[key]
         if let b = box, b.outcome != nil { Self.replays[key] = nil; box = nil }
@@ -661,7 +661,14 @@ extension AgentTools {
             box = b
         }
         guard let b = box else { throw Failure(message: "the replay did not start") }
-        guard b.group.wait(timeout: .now() + timeout) == .success, let outcome = b.outcome else {
+        let until = Date().addingTimeInterval(timeout)
+        while b.group.wait(timeout: .now() + 1) == .timedOut, Date() < until {
+            if let call = AgentCall.current {
+                try call.check("the replay of \(name) goes on in Greenroom; call replay again with the same recording to join it")
+                call.report("replaying \(name)")
+            }
+        }
+        guard b.group.wait(timeout: .now()) == .success, let outcome = b.outcome else {
             return "the replay of \(name) is still running\(joined ? " (joined)" : ""): call replay again with the same recording to wait for it"
         }
         Self.replaysLock.lock(); Self.replays[key] = nil; Self.replaysLock.unlock()
@@ -684,7 +691,7 @@ extension AgentTools {
     private static var lastTests: TestRun?
 
     private func tests(_ args: [String: Any], _ connection: Connection) throws -> String {
-        let timeout = Double(min(max(args["timeout_s"] as? Int ?? 200, 10), 200))
+        let timeout = Double(min(max(args["timeout_s"] as? Int ?? AgentCall.longestWait, 10), AgentCall.longestWait))
         if args["stop"] as? Bool == true {
             guard let run = DispatchQueue.main.sync(execute: { Self.lastTests }), run.isRunning else { return "no test run is going" }
             DispatchQueue.main.sync { run.stop() }
@@ -705,7 +712,13 @@ extension AgentTools {
         }
         guard let run = DispatchQueue.main.sync(execute: { Self.lastTests }) else { return "no test run yet: give test_apk (the androidTest APK) to start one" }
         let deadline = Date().addingTimeInterval(timeout)
-        while DispatchQueue.main.sync(execute: { run.isRunning }), Date() < deadline { Thread.sleep(forTimeInterval: 0.5) }
+        while DispatchQueue.main.sync(execute: { run.isRunning }), Date() < deadline {
+            if let call = AgentCall.current {
+                try call.check("the test run goes on in Greenroom; call tests to see it")
+                call.report(DispatchQueue.main.sync { "\(run.done) of \(run.expected > 0 ? String(run.expected) : "?") tests done, \(run.failed) failed" })
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
         return DispatchQueue.main.sync { Self.describe(run) }
     }
 
@@ -733,7 +746,7 @@ extension AgentTools {
         guard let wb = workbench else { throw Failure(message: "Greenroom is not ready") }
         let review = DispatchQueue.main.sync { wb.snapshotReview }   // built when first asked for, which is the main thread's to do
         let action = args["action"] as? String ?? "status"
-        let timeout = Double(min(max(args["timeout_s"] as? Int ?? 200, 10), 200))
+        let timeout = Double(min(max(args["timeout_s"] as? Int ?? AgentCall.longestWait, 10), AgentCall.longestWait))
         func setup() -> String {
             DispatchQueue.main.sync {
                 guard let spec = review.specURL else { return "no spec: the owner chooses one in Greenroom's Snapshots" }
@@ -754,7 +767,11 @@ extension AgentTools {
         }
         func waitForRun() -> Bool {
             let deadline = Date().addingTimeInterval(timeout)
-            while DispatchQueue.main.sync(execute: { review.run?.isRunning == true }), Date() < deadline { Thread.sleep(forTimeInterval: 0.5) }
+            while DispatchQueue.main.sync(execute: { review.run?.isRunning == true }), Date() < deadline {
+                if AgentCall.current?.cancelled == true { return false }
+                AgentCall.current?.report("the screenshot tests are running")
+                Thread.sleep(forTimeInterval: 0.5)
+            }
             return DispatchQueue.main.sync { review.run?.isRunning != true }
         }
         switch action {

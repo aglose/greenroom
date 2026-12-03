@@ -399,7 +399,7 @@ final class AgentTools {
             + "The session's simulator then reloads on it with its data kept. The remote recipe needs the person's yes in Greenroom "
             + "(an agent cannot give it); ci never starts a workflow from here.",
          schema(["recipe": ["type": "string", "description": "local, pr-script, ci, remote or a custom recipe's name (default: the workspace's)"],
-                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the build goes on, and calling build again joins it"], "worktree": worktree], sim: false)),
+                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200; up to 600 when your client shows progress); the build goes on, and calling build again joins it"], "worktree": worktree], sim: false)),
         ("link_apk", "Link a local .apk file on disk to this worktree's session and/or a pull request number (e.g. an APK fetched by a local Artifactory script). "
             + "Files it in Greenroom's store, updates the session/PR row, and reloads any running simulator (or launches it when open is true).",
          schema(["apk": ["type": "string", "description": "path to the local .apk file"],
@@ -410,7 +410,7 @@ final class AgentTools {
             + "When both builds have a stored map the answer comes from history and its first line says so: no walk is started. Otherwise it walks both builds. "
             + "Screen ids in [brackets] go to screenshot's screen. An unbuilt base is answered as text saying what would build it; nothing is started.",
          schema(["base": ["type": "string", "description": "default: the workspace's base branch. Or session:BRANCH, pr:NUMBER, a branch/tag/commit, the path of an .apk, or snapshot:COMMIT (the stored map of that commit; no build needed)"],
-                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200); the walk goes on, and calling changes again joins it"],
+                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200; up to 600 when your client shows progress); the walk goes on, and calling changes again joins it"],
                  "criterion": ["type": "string", "description": "tick this spec criterion from the screen diff (passes when 0 crashes; with expect_unchanged, also 0 differing screens)"],
                  "expect_unchanged": ["type": "boolean", "description": "with criterion: require zero differing screens against base"],
                  "worktree": worktree], sim: false)),
@@ -1407,6 +1407,7 @@ final class AgentTools {
                 return answer(s, head: head, before: before, size: size)
             }
             if let stop = interrupted?() { throw stop }
+            try AgentCall.current?.check("nothing was waited for further")
             if Date().timeIntervalSince(start) > timeout {
                 throw Failure(message: "\(ScreenNode.quote(t)) was \(gone ? "still" : "not") on screen after \(Int(timeout * 1000)) ms | \(activity(s))")
             }
