@@ -3906,16 +3906,16 @@ extension Workbench {
 
     private func openQRLink(_ codes: [QRCodes.Code]?, answer: String) {
         guard let codes else {
-            toast.show("Could not read the screen: " + answer.replacingOccurrences(of: "error: ", with: ""), problem: true)
+            toast.show("Could not read the screen" + (answer.hasPrefix("error") ? ": " + answer.replacingOccurrences(of: "error: ", with: "") : ""), problem: true)
             return
         }
         if let url = codes.lazy.compactMap({ QRCodes.link($0.payload) }).first {
             NSWorkspace.shared.open(url)
-            toast.show("Opened \(url.host ?? url.absoluteString) from the QR code")
+            toast.show("Opened \(url.host ?? url.absoluteString) from the QR code" + (codes.count > 1 ? " (the first link of \(codes.count) codes)" : ""))
         } else if let code = codes.first {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(code.payload, forType: .string)
-            toast.show("The QR code holds no web link: its text was copied")
+            toast.show(codes.count > 1 ? "No QR code holds a web link: the first one's text was copied" : "The QR code holds no web link: its text was copied")
         } else {
             toast.show("No QR code on the screen", problem: true)
         }

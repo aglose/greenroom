@@ -13,34 +13,41 @@ enum QRCodes {
         let rect: CGRect
     }
 
-    /// The QR codes in a picture, top to bottom and then left to right, each once. Vision reads them; where it cannot
-    /// (it has failed to start its model in a virtual machine), Core Image's older detector does.
+    /// The QR codes in a picture, top to bottom and then left to right, each once. Vision reads them; where it finds
+    /// none or cannot run (its model can fail to start in a virtual machine, as CI's are), Core Image's older detector
+    /// has a go. Both run on this Mac.
     static func decode(_ image: CGImage) -> [Code] {
-        let size = CGSize(width: image.width, height: image.height)
-        var found: [Code] = []
-        let request = VNDetectBarcodesRequest()
-        request.symbologies = [.qr]
-        do {
-            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-            for o in request.results ?? [] {
-                guard let payload = o.payloadStringValue else { continue }
-                // Vision's box is a share of the picture with its origin at the bottom left.
-                let b = o.boundingBox
-                found.append(Code(payload: payload, rect: CGRect(x: b.minX * size.width, y: (1 - b.maxY) * size.height,
-                                                                 width: b.width * size.width, height: b.height * size.height).integral))
-            }
-        } catch {
-            let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
-            for case let f as CIQRCodeFeature in detector?.features(in: CIImage(cgImage: image)) ?? [] {
-                guard let payload = f.messageString else { continue }
-                let b = f.bounds   // pixels, origin at the bottom left
-                found.append(Code(payload: payload, rect: CGRect(x: b.minX, y: size.height - b.maxY, width: b.width, height: b.height).integral))
-            }
-        }
+        var found = vision(image)
+        if found.isEmpty { found = coreImage(image) }
         // Vision can report one code twice (once per revision of its reader): one payload at one place is one code.
         var unique: [Code] = []
         for c in found where !unique.contains(where: { $0.payload == c.payload && $0.rect.intersects(c.rect) }) { unique.append(c) }
-        return unique.sorted { abs($0.rect.minY - $1.rect.minY) > 8 ? $0.rect.minY < $1.rect.minY : $0.rect.minX < $1.rect.minX }
+        // Rows 32 px apart: codes side by side, whose tops differ by a pixel or two, read left to right.
+        func row(_ c: Code) -> Int { Int(c.rect.minY / 32) }
+        return unique.sorted { row($0) != row($1) ? row($0) < row($1) : $0.rect.minX < $1.rect.minX }
+    }
+
+    static func vision(_ image: CGImage) -> [Code] {
+        let size = CGSize(width: image.width, height: image.height)
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        guard (try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])) != nil else { return [] }
+        return (request.results ?? []).compactMap { o in
+            guard let payload = o.payloadStringValue else { return nil }
+            // Vision's box is a share of the picture with its origin at the bottom left.
+            let b = o.boundingBox
+            return Code(payload: payload, rect: CGRect(x: b.minX * size.width, y: (1 - b.maxY) * size.height,
+                                                       width: b.width * size.width, height: b.height * size.height).integral)
+        }
+    }
+
+    static func coreImage(_ image: CGImage) -> [Code] {
+        let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+        return (detector?.features(in: CIImage(cgImage: image)) ?? []).compactMap { f in
+            guard let q = f as? CIQRCodeFeature, let payload = q.messageString else { return nil }
+            let b = q.bounds   // pixels, origin at the bottom left
+            return Code(payload: payload, rect: CGRect(x: b.minX, y: CGFloat(image.height) - b.maxY, width: b.width, height: b.height).integral)
+        }
     }
 
     /// The link a code holds that may go to the browser: http or https with a host. Anything else (an app's own scheme,
@@ -75,7 +82,7 @@ enum QRCodes {
 extension AgentTools {
     static let qrTool: Tool = ("qr", "Decode the QR codes on the screen, such as an app's \"scan to sign in\" or \"scan to activate\" code meant for a "
         + "phone: answers each code's text and where it is (device pixels), top to bottom. open: true also opens the first http(s) link in "
-        + "the Mac's default browser, as the person scanning it with a phone would; other kinds of code are only answered.",
+        + "the Mac's default browser (the person's own, signed in to their sites), as the person scanning it with a phone would; other kinds of code are only answered.",
         schema(["open": ["type": "boolean", "description": "open the first http(s) link among them in the Mac's default browser"]]))
 
     func qr(_ args: [String: Any]) throws -> String {
