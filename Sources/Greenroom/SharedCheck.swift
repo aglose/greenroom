@@ -8,7 +8,9 @@ import AppKit
 /// the other and back where it stands; an activity that is not exported is refused; the test app binds the peer's
 /// service, uses its content provider and pings its receiver, with the peer in the background; the peer opened for no
 /// result is left with Back; Home shows the home screen with both apps' own icons, and an icon opens its app; then the same
-/// through the agent tools: `launch` with `with`, a `tap` whose answer says the other app came to the front, `apps`.
+/// through the agent tools: `launch` with `with`, a `tap` whose answer says the other app came to the front, `apps`;
+/// and, with `quiet-app.apk` beside PEER (an app with no launcher activity, which `testapps/peerapp/build.sh` makes
+/// too), `apps open` by the package of an app that has not run, and on the app that has no screen (issue 220).
 /// One `[greenroom] shared: ok|FAIL ...` line a step, the window captured where there is something to see.
 enum SharedCheck {
     static func run(workbench wb: Workbench, dir: URL, apk: URL, peer: URL, capture: @escaping (URL) -> Void) {
@@ -68,6 +70,20 @@ enum SharedCheck {
             expect(SharedDevice.isNumber("12") && !SharedDevice.isNumber("1;2") && !SharedDevice.isNumber(""), "an id is digits")
             expect(SharedDevice.deviceOptions(["--data-slots", "s", "--device", "tablet", "--fresh", "--locale", "de-DE", "--rec", "all"]) == ["--device", "tablet", "--locale", "de-DE"],
                    "the other apps take the first one's device and language, not its data or recorder")
+
+            // An APK's own manifest says its package and whether it has a screen to open (APKIdentity), before it runs.
+            let quiet = peer.deletingLastPathComponent().appendingPathComponent("quiet-app.apk")
+            let hasQuiet = fm.isReadableFile(atPath: quiet.path)
+            expect(APKIdentity.package(of: peer) == "dev.apksim.peer" && APKIdentity.hasLauncher(of: peer) == true, "the peer's APK names its package and has a launcher activity")
+            expect(APKIdentity.package(of: apk) == "dev.apksim.composeapp" && APKIdentity.hasLauncher(of: apk) == true, "and so does the test app's, a Gradle build's")
+            let junk = dir.appendingPathComponent("junk.apk")
+            try? Data("not an apk".utf8).write(to: junk)
+            expect(APKIdentity.hasLauncher(of: junk) == nil && APKIdentity.package(of: junk) == nil, "a file that is no APK says neither")
+            if hasQuiet {
+                expect(APKIdentity.package(of: quiet) == "dev.apksim.quiet" && APKIdentity.hasLauncher(of: quiet) == false, "an APK of a service alone names its package and has no launcher activity")
+            } else {
+                say("note: no quiet-app.apk beside the peer (testapps/peerapp/build.sh makes both): the steps for an app with no screen are left out")
+            }
 
             // 1. A device of two apps: the first runs, the second waits to be opened.
             wb.window.setContentSize(NSSize(width: 1200, height: 900))
@@ -213,6 +229,29 @@ enum SharedCheck {
             expect(sims.contains("on a device shared with ComposeApp: in front") && sims.contains("on a device shared with Peer: in the background"), "simulators says where each app stands")
             try? await Task.sleep(nanoseconds: 400_000_000)
             capture(dir.appendingPathComponent("3-agent.png"))
+
+            // 8. `apps open` by package for an app that has not run, and on an app with no screen (issue 220): the
+            // first answered "no app dev.apksim.peer on this device", the second ended while starting, exit 2.
+            guard hasQuiet else { finish() }
+            if let shown = SharedDevice.all.first?.shown { wb.close(device: shown) }
+            expect(await wait("the device to close", 30, { Engine.shared.simulators.isEmpty && SharedDevice.all.isEmpty }), "the agent's device is closed")
+            let three = await tool("launch", ["apk": apk.path, "with": [peer.path, quiet.path]])
+            expect(three.contains("shares its device with"), "launch with two other apps: \(three.split(separator: "\n").first ?? "")")
+            let waiting = await tool("apps", [:])
+            expect(waiting.contains("device of 3 apps") && waiting.contains("Peer | not started (apps open starts it)")
+                   && waiting.contains("quiet-app | not started (no launcher activity: it has no screen to open)"),
+                   "apps lists the app with no launcher activity as one with no screen: \(waiting.replacingOccurrences(of: "\n", with: " / "))")
+            let noScreen = await tool("apps", ["action": "open", "app": "dev.apksim.quiet"])
+            expect(noScreen.hasPrefix("FAILED: quiet-app has no screen to open") && noScreen.contains("no launcher activity"),
+                   "apps open on it, by its package, says it has no screen: \(noScreen)")
+            expect(Engine.shared.simulators.count == 1 && SharedDevice.all.first?.front?.apk == apk, "and nothing was started for it: the test app is in front still")
+            let byPackage = await tool("apps", ["action": "open", "app": "dev.apksim.peer"])
+            expect(byPackage.contains("is in front") && byPackage.contains("sees the test app: no") && SharedDevice.all.first?.front?.apk == peer,
+                   "apps open by the package of an app that has not run starts it in front: \(byPackage.split(separator: "\n").first ?? "")")
+            let unknown = await tool("apps", ["action": "open", "app": "dev.apksim.nobody"])
+            expect(unknown.hasPrefix("FAILED: no app dev.apksim.nobody on this device"), "a package no app here has is still refused: \(unknown)")
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            capture(dir.appendingPathComponent("4-agent-by-package.png"))
             finish()
         }
     }

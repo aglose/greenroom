@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An app with no screen: a service another app binds, and no activity at all, so no launcher one. The peer's own
+     service class under a package of its own, so it shares a device with the peer. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.apksim.quiet" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
+    <application android:label="Quiet" android:icon="@mipmap/ic_launcher">
+        <service android:name="dev.apksim.peer.PeerService" android:exported="true">
+            <intent-filter>
+                <action android:name="dev.apksim.quiet.BIND" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

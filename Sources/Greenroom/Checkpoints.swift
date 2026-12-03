@@ -407,8 +407,9 @@ enum Checkpoints {
     }
 }
 
-/// What an APK says it is: its package and who signed it, from the file itself. Read so one app's saved data goes to that
-/// app alone (Checkpoints). Every offset comes from the file, so every read is checked.
+/// What an APK says it is: its package, who signed it and whether it has a screen to open, from the file itself. Read so
+/// one app's saved data goes to that app alone (Checkpoints), and so an app that has not run yet can be told by its
+/// package (AgentDeviceTools). Every offset comes from the file, so every read is checked.
 enum APKIdentity {
     /// Little-endian reads that answer nil outside the bytes.
     private struct Bytes {
@@ -444,8 +445,8 @@ enum APKIdentity {
         }
     }
 
-    /// The package the APK's manifest names (a zip entry of binary XML).
-    static func package(of apk: URL) -> String? {
+    /// The APK's manifest, unpacked: a zip entry of binary XML.
+    private static func manifest(of apk: URL) -> [UInt8]? {
         guard let f = File(apk), let (at, n) = f.directory(), n <= 64 << 20, let dir = f.read(at, n) else { return nil }
         let wanted = Array("AndroidManifest.xml".utf8)
         var pos = 0
@@ -454,21 +455,75 @@ enum APKIdentity {
             if name == wanted.count, dir.d[pos + 46 ..< pos + 46 + name].elementsEqual(wanted) {
                 guard packed <= 8 << 20, full > 0, full <= 16 << 20, let head = f.read(local, 30), let a = head.u16(26), let b = head.u16(28),
                       let raw = f.read(local + 30 + a + b, packed) else { return nil }
-                if method == 0 { return package(manifest: raw.d) }
+                if method == 0 { return raw.d }
                 guard method == 8 else { return nil }
                 var out = [UInt8](repeating: 0, count: full)   // never more than it says it is
                 let got = compression_decode_buffer(&out, full, raw.d, packed, nil, COMPRESSION_ZLIB)
-                return got == full ? package(manifest: out) : nil
+                return got == full ? out : nil
             }
             pos += 46 + name + extra + comment
         }
         return nil
     }
 
+    /// The package the APK's manifest names.
+    static func package(of apk: URL) -> String? { manifest(of: apk).flatMap { package(manifest: $0) } }
+
+    /// Whether the APK has an activity a home screen starts: one, or an alias of one, with an intent filter of the
+    /// action MAIN and the category LAUNCHER or HOME. The engine starts an app on that activity and on no other, so
+    /// an app without one (services, content providers and receivers alone) has no screen to open (issue 220). One
+    /// that is there but disabled counts: whether it is can be a resource's value, and the engine says so itself.
+    /// nil when the manifest cannot be read to its end.
+    static func hasLauncher(of apk: URL) -> Bool? { manifest(of: apk).flatMap { hasLauncher(manifest: $0) } }
+
     static func package(manifest: [UInt8]) -> String? {
+        var found: String?
+        elements(of: manifest) { name, attributes in   // the first element: <manifest package="…">
+            if name == "manifest" { found = attributes?["package"] }
+            return false
+        }
+        return found
+    }
+
+    static func hasLauncher(manifest: [UInt8]) -> Bool? {
+        var first = true, activity = false, filter = false, main = false, home = false
+        var answer: Bool?
+        elements(of: manifest) { name, attributes in
+            if first {
+                first = false
+                guard name == "manifest", attributes != nil else { return false }
+            }
+            if let attributes {
+                switch name {
+                case "activity", "activity-alias": activity = true
+                case "intent-filter": if activity { (filter, main, home) = (true, false, false) }
+                case "action": if filter, attributes["android:name"] == "android.intent.action.MAIN" { main = true }
+                case "category":
+                    if filter, let c = attributes["android:name"], c == "android.intent.category.LAUNCHER" || c == "android.intent.category.HOME" { home = true }
+                default: break
+                }
+                return true
+            }
+            switch name {
+            case "activity", "activity-alias": activity = false
+            case "intent-filter":
+                if filter, main, home { answer = true; return false }
+                filter = false
+            case "manifest": answer = false; return false   // read to its end, and none was found
+            default: break
+            }
+            return true
+        }
+        return answer
+    }
+
+    /// Reads a manifest's elements in their order until `each` answers false: an element's start with its name and its
+    /// attributes' values (`package`, and `android:name` for one in a namespace), its end with its name and no
+    /// attributes. It stops, without a word, where the bytes are not what they say they are.
+    private static func elements(of manifest: [UInt8], _ each: (_ name: String, _ attributes: [String: String]?) -> Bool) {
         let b = Bytes(d: manifest)
-        guard b.u16(0) == 0x0003 else { return nil }
-        var pos = 8, pool: Int?
+        guard b.u16(0) == 0x0003 else { return }
+        var pos = 8, pool: Int?, ids: (at: Int, count: Int)?
         func string(_ i: Int) -> String? {
             guard let pool, let count = b.u32(pool + 8), i >= 0, i < count, let flags = b.u32(pool + 16), let start = b.u32(pool + 20),
                   let header = b.u16(pool + 2), let offset = b.u32(pool + header + 4 * i) else { return nil }
@@ -490,21 +545,34 @@ enum APKIdentity {
             guard at + 2 * n <= b.d.count else { return nil }
             return String(decoding: (0..<n).compactMap { b.u16(at + 2 * $0).map(UInt16.init) }, as: UTF16.self)
         }
-        while let type = b.u16(pos), let header = b.u16(pos + 2), let size = b.u32(pos + 4), size >= 8, pos + size <= manifest.count {
+        /// An attribute's name. A manifest whose names were stripped still has android:name's number (0x01010003) in
+        /// its resource map, at the name's place in the pool.
+        func key(_ i: Int) -> String? {
+            if let ids, i >= 0, i < ids.count, b.u32(ids.at + 4 * i) == 0x0101_0003 { return "name" }
+            return string(i)
+        }
+        while let type = b.u16(pos), let header = b.u16(pos + 2), let size = b.u32(pos + 4), size >= 8, header >= 8, header <= size, pos + size <= manifest.count {
             if type == 0x0001, pool == nil { pool = pos }
-            if type == 0x0102 {   // the first element: <manifest package="…">
+            if type == 0x0180, ids == nil { ids = (pos + header, (size - header) / 4) }
+            if type == 0x0102 {   // an element's start
                 let e = pos + header
-                guard let name = b.u32(e + 4), string(name) == "manifest", let first = b.u16(e + 8), let step = b.u16(e + 10), step >= 20, let count = b.u16(e + 12) else { return nil }
+                guard let name = b.u32(e + 4).flatMap(string), let first = b.u16(e + 8), let step = b.u16(e + 10), step >= 20, let count = b.u16(e + 12) else { return }
+                var attributes: [String: String] = [:]
                 for i in 0..<count {
                     let a = e + first + i * step
-                    guard let ns = b.u32(a), let key = b.u32(a + 4), let raw = b.u32(a + 8), let value = b.u32(a + 16) else { return nil }
-                    if ns == 0xffff_ffff, string(key) == "package" { return string(raw == 0xffff_ffff ? value : raw) }
+                    guard let ns = b.u32(a), let k = b.u32(a + 4), let raw = b.u32(a + 8), let value = b.u32(a + 16) else { return }
+                    // Its text as written, else its value when that is a string (type 3): a number or a reference is left out.
+                    guard let k = key(k), let v = raw != 0xffff_ffff ? string(raw) : b.d[a + 15] == 3 ? string(value) : nil else { continue }
+                    attributes[ns == 0xffff_ffff ? k : "android:" + k] = v
                 }
-                return nil
+                if !each(name, attributes) { return }
+            }
+            if type == 0x0103 {   // its end
+                guard let name = b.u32(pos + header + 4).flatMap(string) else { return }
+                if !each(name, nil) { return }
             }
             pos += size
         }
-        return nil
     }
 
     /// The SHA-256 of each signer's certificate, sorted: from the APK Signing Block (v3.1, else v3, else v2). Empty when
