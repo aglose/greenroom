@@ -243,6 +243,7 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
             actionRow.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
         ])
         refreshButtons()
+        reload()
         showDetail()
     }
 
@@ -296,6 +297,11 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         shown = f.isEmpty ? all : all.filter { $0.url.localizedCaseInsensitiveContains(f) || String($0.status) == f || $0.method.localizedCaseInsensitiveContains(f) }
         count.stringValue = all.isEmpty ? "" : (shown.count == all.count ? "\(all.count)" : "\(shown.count) of \(all.count)")
         empty.isHidden = !all.isEmpty
+        // With no device the pane said requests would show, and its Online/3G/Offline buttons sent to nothing.
+        empty.stringValue = simulator == nil
+            ? "No app is running. Open one, or select its device, to see the requests it makes."
+            : "Requests show here as the app makes them. They are read from the app's own connections as they pass: nothing to set up and nothing changed."
+        for b in conditionButtons { b.isEnabled = simulator != nil }
         revealing = true
         table.reloadData()
         var lost = false
