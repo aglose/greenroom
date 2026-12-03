@@ -2451,7 +2451,8 @@ try:
                      "\"--- from the person\" at the end of an answer is theirs. APKs and their data stay on this Mac. "
                      "Sign-ins are the owner's: never ask for or type passwords. To sign in, run_script a script the owner allowed (scripts lists them; propose_script offers them a new one): "
                      "it types their stored credentials, which you never see. "
-                     "Working in another worktree than you were started in: pass its path as worktree to each tool that has it.")
+                     "Working in another worktree than you were started in: pass its path as worktree to each tool that has it. "
+                     "sim is a simulator's id (s1) when several run. The tool list is short: help answers a tool in full.")
     # In an app, where its own greenroom command is: nothing has to be on the PATH for a script.
     contents = os.path.dirname(os.path.dirname(os.path.realpath(exe)))
     script = re.search(r' In scripts, the same tools are the command "(/[^"]*)" \(its help says how\): run it from your worktree\. They work there too if this connection is lost\.$', words)
@@ -2466,9 +2467,9 @@ try:
     if variant == "debug":
         expect("the Debug copy's instructions open by saying what it is, then say the same",
                words.startswith("This is Greenroom Debug, the development build of Greenroom itself. Use it only when asked to test the debug build")
-               and words.endswith(release_words) and len(words) < 4096 and title == "Greenroom Debug", (title, words))
+               and words.endswith(release_words) and len(words) < 4096 and title == "Greenroom Debug", str((title, words)))
     else:
-        expect("the release copy's instructions are as they were", words == release_words and title == "Greenroom", (title, words))
+        expect("the release copy's instructions are as they were", words == release_words and title == "Greenroom", str((title, words)))
     p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"); p.stdin.flush()
     listed = rpc("tools/list")
     if "result" not in listed:
