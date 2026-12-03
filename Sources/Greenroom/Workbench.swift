@@ -566,6 +566,13 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     func select(_ sim: Simulator?) {
+        // An app of a device several share that is behind another is brought to the device's front, which is what is
+        // selected: selected as it was, it showed as a device of its own, where Back did nothing.
+        var sim = sim
+        if let s = sim, let device = SharedDevice.of(s), device.shown !== s, let app = device.app(of: s), s.isAlive {
+            device.open(app)
+            sim = device.shown
+        }
         selected = sim
         window.subtitle = sim?.effectiveLabel ?? ""
         sessions.selected(sim)
@@ -782,7 +789,13 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     func reload() {
         let sims = Engine.shared.simulators
-        if let s = selected, !sims.contains(where: { $0 === s }) { selected = sims.last; window.subtitle = selected?.name ?? "" }
+        if let s = selected, !sims.contains(where: { $0 === s }) {
+            // The next one is a device that runs and shows itself: not one that ended while another runs, nor an app
+            // behind another on a device they share.
+            func ownTile(_ x: Simulator) -> Bool { SharedDevice.of(x).map { $0.shown === x } ?? true }
+            selected = sims.last { $0.isAlive && ownTile($0) } ?? sims.last(where: ownTile) ?? sims.last
+            window.subtitle = selected?.name ?? ""
+        }
         refreshGrid()
         memoryMeter.watch(sims)
         // An app that opens takes the stage back from the APK screen. With nothing running the stage waits for an agent.
