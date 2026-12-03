@@ -147,6 +147,8 @@ struct SettingsView: View {
     @State private var t3Sessions = T3Sessions.shared.enabled
     @State private var reopenLast = LastOpened.enabled
     @State private var startsMuted = LaunchSettings.startsMuted
+    @State private var showsStatusBar = SystemBarsShown.status
+    @State private var showsGestureBar = SystemBarsShown.nav
     @State private var autoArchive = UserDefaults.standard.object(forKey: SessionsController.completeOnMergeKey) as? Bool ?? true
     @State private var notifySessions = Notifier.enabled
     @State private var groupByRepository = CheckedDefault.bool(SessionsController.groupByRepositoryKey)
@@ -173,6 +175,8 @@ struct SettingsView: View {
         automatic = Updates.shared.checksAutomatically
         reopenLast = LastOpened.enabled
         startsMuted = LaunchSettings.startsMuted
+        showsStatusBar = SystemBarsShown.status
+        showsGestureBar = SystemBarsShown.nav
         sessionsWarm = max(1, min(6, UserDefaults.standard.object(forKey: "sessionsWarm") as? Int ?? 3))
         variableCount = Variables.shared.names().count
         let scripts = Scripts.list(in: Scripts.folder)
@@ -301,7 +305,7 @@ struct SettingsView: View {
                 Text("General")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(SettingsTheme.ink)
-                Text("App icon, simulator lifecycle, and updates.")
+                Text("App icon, simulator lifecycle, the bars drawn over devices, and updates.")
                     .font(.system(size: 12))
                     .foregroundStyle(SettingsTheme.mute)
             }
@@ -324,6 +328,22 @@ struct SettingsView: View {
                     isOn: $startsMuted
                 )
                 .onChange(of: startsMuted) { _, on in LaunchSettings.startsMuted = on }
+            }
+
+            SettingsCard {
+                settingsToggleRow(
+                    title: "Show the status bar",
+                    subtitle: "The clock, Wi-Fi and battery drawn over the top of each device's screen. Off, the app still leaves the room the bar takes; the Device pane's Status bar takes the bar from one device, its room too.",
+                    isOn: $showsStatusBar
+                )
+                .onChange(of: showsStatusBar) { _, on in SystemBarsShown.status = on }
+
+                settingsToggleRow(
+                    title: "Show the gesture bar",
+                    subtitle: "The handle drawn over the bottom of each device's screen. A swipe in from the screen's left or right edge is Back either way; the Device pane's Navigation bar takes the bar from one device, its room too.",
+                    isOn: $showsGestureBar
+                )
+                .onChange(of: showsGestureBar) { _, on in SystemBarsShown.nav = on }
             }
 
             SettingsCard {
