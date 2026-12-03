@@ -91,11 +91,12 @@ enum T3Reader {
         var shows = 0
         var reached = false
         var seen = Set<String>()
+        var unanswered = false
         for root in roots {
             let r = run(exe, ["thread", "list", "--project", root.path, "--json"], in: root, env: env)
             // A repository that is not a T3 Code project has no threads, but T3 Code answered.
             if r.status != 0, r.error.contains("No T3 Code project matches") { reached = true; continue }
-            guard r.status == 0, let items = parseList(r.output) else { continue }   // no server, or a shape not read
+            guard r.status == 0, let items = parseList(r.output) else { unanswered = true; continue }   // no server, or a shape not read
             reached = true
             // Prioritize active / unsettled threads when calling `thread show` so running work never misses its worktree.
             let prioritized = items.sorted { a, b in
@@ -127,7 +128,9 @@ enum T3Reader {
                 if let session = session(item, detail: effectiveDetail, root: root) { out.append(session) }
             }
         }
-        cache = cache.filter { seen.contains($0.key) }
+        // A repository whose list did not come this time keeps its threads' details: dropped, each was asked for
+        // again (up to 24 answers of some MB) at the next read.
+        if !unanswered { cache = cache.filter { seen.contains($0.key) } }
         return Result(sessions: out, note: reached || roots.isEmpty ? nil : "T3 Code did not answer: is it running?")
     }
 

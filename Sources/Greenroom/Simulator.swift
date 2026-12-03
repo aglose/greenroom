@@ -338,7 +338,12 @@ final class Simulator {
             }
         }
         do { try process.run() } catch {
+            // Only the termination handler cleaned up, and a process that never started has none: its token file
+            // (a secret), the open log and the pipe's reader stayed.
             process.terminationHandler = nil
+            output.readabilityHandler = nil
+            if let file = tokenFile { try? FileManager.default.removeItem(at: file) }
+            outputLock.lock(); try? logHandle?.close(); logHandle = nil; outputLock.unlock()
             throw error
         }
     }

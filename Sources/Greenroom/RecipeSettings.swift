@@ -249,10 +249,27 @@ enum GitHubRemote {
 
     /// The GitHub `owner/repo`s of a repository's remotes. A few milliseconds of `git config` the first time, kept
     /// for a minute (a menu asks, so this is synchronous and never talks to the network).
+    ///
+    /// Only the first ask waits for git. Later, an answer older than a minute is given as it is and read again on a
+    /// queue of its own: the CI watch asks every 15 s on the main thread, and waited there for git once a minute for
+    /// each repository (`waitUntilExit` runs the run loop, so other work ran inside its loop meanwhile).
     static func slugs(of root: URL) -> [String] {
         lock.lock()
-        if let c = cache[root.path], Date().timeIntervalSince(c.at) < 60 { lock.unlock(); return c.slugs }
+        if let c = cache[root.path] {
+            if Date().timeIntervalSince(c.at) >= 60, !rereading.contains(root.path) {
+                rereading.insert(root.path)
+                DispatchQueue.global(qos: .utility).async { _ = read(root) }
+            }
+            lock.unlock()
+            return c.slugs
+        }
         lock.unlock()
+        return read(root)
+    }
+
+    private static var rereading = Set<String>()
+
+    private static func read(_ root: URL) -> [String] {
         var found: [String] = []
         if Git.available {
             let p = Process()
@@ -272,7 +289,7 @@ enum GitHubRemote {
                 }
             }
         }
-        lock.lock(); cache[root.path] = (found, Date()); lock.unlock()
+        lock.lock(); cache[root.path] = (found, Date()); rereading.remove(root.path); lock.unlock()
         return found
     }
 
