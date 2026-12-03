@@ -481,11 +481,11 @@ beside the first, so the same build can be driven on a phone and a tablet at onc
 ### Telling simulators apart
 
 Under each simulator the person reads what it runs: the session's pull request and branch (`#366 Draft ·
-feat-login · 753faed`), or the APK's name, then the kind of device. `simulators` answers the same for each one, with
-its session's worktree:
+feat-login`), or the APK's name, then the kind of device. The commit its build is of is not in that label: it is in
+the caption's tooltip. `simulators` answers both for each one, with its session's worktree:
 
 ```
-s2 /…/builds/9c1e/app.apk (session feat-login) running 1080x2400 | MainActivity [--data-slots …] | shown as "#366 Draft · feat-login · 753faed" | name "Checkout flow" | status "ready for review on the Pages screen" | worktree /…/wt/feat-login
+s2 /…/builds/9c1e/app.apk (session feat-login) running 1080x2400 | MainActivity [--data-slots …] | shown as "#366 Draft · feat-login" | commit 753faed | name "Checkout flow" | status "ready for review on the Pages screen" | worktree /…/wt/feat-login
 ```
 
 `label` adds two things to that, for the person:

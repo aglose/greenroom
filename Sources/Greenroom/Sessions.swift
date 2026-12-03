@@ -158,16 +158,17 @@ struct Session {
         if let b = branch { return b }
         return shortHead.isEmpty ? worktree.lastPathComponent : "(detached \(shortHead))"
     }
-    /// Short, unmistakable label for a simulator running this session's build.
+    /// Short label for a simulator running this session's build: its pull request, or its branch.
     var simLabel: String {
         if let pr = githubPR {
             let draft = pr.isDraft ? " Draft" : ""
             let tail = branch ?? (shortHead.isEmpty ? worktree.lastPathComponent : shortHead)
             return "#\(pr.number)\(draft) · \(tail)"
         }
-        let base = branch ?? title
-        return shortHead.isEmpty ? base : "\(base) · \(shortHead)"
+        return branch ?? title
     }
+    /// The commit beside that label (Simulator.commit): the one the worktree is at when its build is launched.
+    var simCommit: String? { shortHead.isEmpty ? nil : shortHead }
     var shortHead: String { String(head.prefix(7)) }
     /// The engine's data slot for this worktree: its own app data, kept across rebuilds and restarts.
     var slot: String { SessionStore.slot(for: worktree) }   // cached by path

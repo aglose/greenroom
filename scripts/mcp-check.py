@@ -181,8 +181,8 @@ cp "{built_apk}" "$GREENROOM_OUT"
         sims, _ = a.call("simulators")
         expect("simulators lists it with its session's branch and data slot",
                "(session feat-a)" in sims and f"--data-slots {slot(trees['a'])}" in sims, sims)
-        expect("... with what the person sees it as, and its worktree",
-               re.search(r' \| shown as "feat-a[^"]*" \| worktree \S*' + re.escape(os.path.basename(trees["a"])) + "$", sims, re.M) is not None, sims)
+        expect("... with what the person sees it as (its branch, the commit apart), and its worktree",
+               re.search(r' \| shown as "feat-a" \| commit [0-9a-f]{7} \| worktree \S*' + re.escape(os.path.basename(trees["a"])) + "$", sims, re.M) is not None, sims)
         t, err = b.call("launch")
         expect("the other worktree gets a simulator of its own", not err and "for feat-b" in t, t)
         sims, _ = b.call("simulators")

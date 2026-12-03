@@ -186,9 +186,19 @@ final class Simulator {
     var agentSession: String?
 
     var name: String { apk.deletingPathExtension().lastPathComponent }
-    /// A human-readable label identifying the branch, PR, or build this simulator runs (e.g. `main · 753faed` or
+    /// A human-readable label identifying the branch, PR, or build this simulator runs (e.g. `main` or
     /// `#366 Draft · demo/greenroom-ui-diff-e2e`). Shown on the stage caption, sidebar Running row, and header chip.
     var displayLabel: String?
+    /// The commit what it runs was built from, short (`753faed`), where that is known. It was the label's second half
+    /// (`main · 753faed`), in the top bar and under the device at once; it says something only when the build is not
+    /// the one expected, so it is in the caption's and the chip's tooltips and in what `simulators` answers an agent.
+    var commit: String?
+    /// The label and the commit of `other`: what a simulator relaunched in its place goes on being.
+    func labelled(as other: (label: String?, commit: String?)) {
+        displayLabel = other.label
+        commit = other.commit
+    }
+    var labelling: (label: String?, commit: String?) { (displayLabel, commit) }
     /// A matrix wall cell's combination ("Dark · German"), shown under its picture instead of the APK's name.
     var cellLabel: String?
     /// A name an agent (the `label` tool) or the person (the device's menu) gave this simulator: shown first, before

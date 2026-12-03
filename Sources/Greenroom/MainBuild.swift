@@ -455,10 +455,12 @@ final class MainBuilds {
         change()
         if openWhenReady.remove(ws.root.path) != nil { open(ws) }
         else if let sim = simulator(of: ws.root), sim.apk.resolvingSymlinksInPath().path != b.apk.resolvingSymlinksInPath().path {
-            let label = "\(names[ws.root.path] ?? Self.shortName(ws.baseRef))" + (b.sha.map { " · \(String($0.prefix(7)))" } ?? "")
+            let label = names[ws.root.path] ?? Self.shortName(ws.baseRef)
+            let commit = b.sha.flatMap { $0.isEmpty ? nil : String($0.prefix(7)) }
             DevHooks.shared.relaunch(sim, apk: b.apk, options: sim.options) { [weak self] new in
                 if let new {
                     new.displayLabel = label
+                    new.commit = commit
                     self?.sessions?.workbench?.refreshCaptions()
                     self?.sessions?.workbench?.toast.show("Reloaded \(self?.names[ws.root.path] ?? "main") on its newest build")
                 }
@@ -497,7 +499,8 @@ final class MainBuilds {
             let extra = sessions?.signInLaunchOptions(forWorkspace: ws.root, targetSlot: s) ?? []
             let own = sessions?.launchOptions(forWorkspace: ws.root) ?? []
             let sim = wb.open(b.apk, remember: false, options: ["--data-slots", s] + extra + own)
-            sim?.displayLabel = "\(row.name)" + (row.sha.map { " · \(String($0.prefix(7)))" } ?? "")
+            sim?.displayLabel = row.name
+            sim?.commit = row.sha.flatMap { $0.isEmpty ? nil : String($0.prefix(7)) }
             wb.refreshCaptions()
             if row.current == nil, row.isBusy { wb.toast.show("Opened the previous \(row.name) build; it reloads on the newest when that is built") }
             return

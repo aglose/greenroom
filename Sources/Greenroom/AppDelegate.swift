@@ -578,7 +578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func sessionsCheckIfAsked() {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--sessions-check"), i + 2 < args.count else { return }
-        SessionsCheck.run(workbench: workbench, dir: URL(fileURLWithPath: args[i + 1]), apk: URL(fileURLWithPath: args[i + 2]))
+        SessionsCheck.run(workbench: workbench, dir: URL(fileURLWithPath: args[i + 1]), apk: URL(fileURLWithPath: args[i + 2])) { [weak self] in self?.captureWindow(to: $0) }
     }
 
     /// `Greenroom --recipes-check DIR APK`: see RecipesCheck.

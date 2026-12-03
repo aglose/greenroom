@@ -1073,6 +1073,7 @@ final class SessionsController {
         let own = launchOptions(forWorkspace: session.workspace)
         guard let wb = workbench, let sim = wb.open(apk, remember: remember, options: ["--data-slots", session.slot] + signInOpts + LaunchSettings.layered(own, options), fromAgent: fromAgent) else { return nil }
         sim.displayLabel = session.simLabel
+        sim.commit = session.simCommit
         wb.refreshCaptions()
         launched[session.slot] = Self.modified(apk)
         show(session)   // started from the palette, ⌘n or an agent: it is in use, so it is in the sidebar
@@ -1436,6 +1437,7 @@ final class SessionsController {
             if self.reloading[session.slot] == path { self.reloading[session.slot] = nil }
             guard let new else { return }
             new.displayLabel = session.simLabel
+            new.commit = session.simCommit
             self.workbench?.refreshCaptions()
             self.workbench?.toast.show("Reloaded \(session.title) on its new build")
             self.onReload?(session, new)

@@ -498,7 +498,7 @@ final class SimulatorView: NSView {
         }
         guard detail else { return }
         let size = sim.deviceSize
-        var lines = [sim.givenName, sim.displayLabel, sim.status, describe?(sim)].compactMap { $0 }
+        var lines = [sim.givenName, sim.displayLabel, sim.commit.map { "Commit \($0)" }, sim.status, describe?(sim)].compactMap { $0 }
         if let act = tileBadge.agentActivity { lines.append("Agent: \(act)") }
         if tileBadge.isTakenOver { lines.append("You have control (agent paused)") }
         if tileBadge.isAudioMuted { lines.append(tileBadge.isAudioOff ? "Audio off (--audio off)" : "Audio muted") }
@@ -511,6 +511,10 @@ final class SimulatorView: NSView {
     /// The caption as a person reads it, and the status under it (for the checks).
     var captionText: String { caption.stringValue }
     var statusText: String { statusLabel.isHidden ? "" : statusLabel.stringValue }
+    /// The caption's tooltip (for the checks).
+    var captionTip: String { caption.toolTip ?? "" }
+    /// Which of the corner's buttons are shown now: close, and the resize grip (for the checks).
+    var cornerButtons: (close: Bool, grip: Bool) { (!closeChip.isHidden, !gripChip.isHidden) }
 
     private func updateOutline() {
         CATransaction.begin()
@@ -738,8 +742,9 @@ final class SimulatorView: NSView {
         b.frame = CGRect(x: (r.midX - w / 2).rounded(), y: (r.maxY - size.height - max(16, r.height * 0.06)).rounded(), width: w, height: size.height)
     }
 
-    /// Corner chips: close and resize on hover while arrangeable; audio mute and per-session agent takeover on hover,
-    /// and pinned visible whenever muted, taken over, or actively driven by an agent.
+    /// Corner chips: close on hover, and resize on hover while arrangeable; audio mute and per-session agent takeover
+    /// on hover, and pinned visible whenever muted, taken over, or actively driven by an agent. Close was shown only
+    /// while arrangeable, as resize is: a simulator alone on the stage then had no close button on it at all.
     private func updateChips() {
         let hasSim = simulator != nil
         let arrangeOn = arrangeable && hasSim && (hovering || arranging != nil)
@@ -751,12 +756,15 @@ final class SimulatorView: NSView {
         chipsApplied = state
         closeChip.toolTip = simulator.map { "Close \($0.effectiveLabel)" }
         gripChip.toolTip = "Drag to resize"
-        for chip in [closeChip, gripChip] as [NSView] {
-            if arrangeOn { chip.isHidden = false }
-            Design.animate(Design.snap, { chip.animator().alphaValue = arrangeOn ? 1 : 0 }, done: {
-                if !(self.arrangeable && self.simulator != nil && (self.hovering || self.arranging != nil)) { chip.isHidden = true }
-            })
-        }
+        let closeOn = hasSim && (hovering || arranging != nil)
+        if closeOn { closeChip.isHidden = false }
+        Design.animate(Design.snap, { self.closeChip.animator().alphaValue = closeOn ? 1 : 0 }, done: {
+            if !(self.simulator != nil && (self.hovering || self.arranging != nil)) { self.closeChip.isHidden = true }
+        })
+        if arrangeOn { gripChip.isHidden = false }
+        Design.animate(Design.snap, { self.gripChip.animator().alphaValue = arrangeOn ? 1 : 0 }, done: {
+            if !(self.arrangeable && self.simulator != nil && (self.hovering || self.arranging != nil)) { self.gripChip.isHidden = true }
+        })
 
         let chipSym = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         let muteOn = hasSim && (hovering || tileBadge.isAudioMuted)
