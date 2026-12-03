@@ -6,6 +6,7 @@ import AVFoundation
 /// stream's size, a duration within 0.3 s of the time recorded (counting the continuation file the rotation makes),
 /// enough samples, a sync first sample, a mid-file frame that is not black, both chapters, no `.part` left. Then a
 /// still screen for 5 s (still about 5 s); closing the simulator mid-recording (the file is finished and plays);
+/// the engine ending the screen stream mid-recording (it is asked for again, and the picture and the recording go on);
 /// the app restarting its own process mid-recording (it goes on); the engine quitting mid-recording (it ends there); a folder that cannot be written (ends with a message, no file);
 /// the menu item's title; distinct names. One `[greenroom] recorder: ok|FAIL` line per step, then
 /// `recorder check: PASS|FAIL`; exits 0 or 1. Files go to a store of DIR's own; no player window is opened.
@@ -167,6 +168,38 @@ enum RecorderCheck {
                 let playable = (try? await AVURLAsset(url: f).load(.isPlayable)) ?? false
                 expect(playable && abs(d - closed) <= 0.4, String(format: "it plays, %.2f s against %.2f s", d, closed))
             }
+
+            // 3b. The engine ending the screen stream while the app runs on, as it does when its encoder fails five times
+            // in a row (#216: the window froze on an old picture while `shot` showed the app): it is asked for again,
+            // and the window's picture and the recording go on, the taps after it included.
+            clear()
+            guard let sim6 = await openSim() else { finish() }
+            sim = sim6
+            wb.toggleScreenRecording(nil)
+            let f0 = Date()
+            await sleep(2)
+            delegate?.captureWindow(to: out.appendingPathComponent("stream-0-before.png"))   // pictures for a person to compare
+            let opened0 = sim.streamsOpened
+            sim.endStreamAsEngine()
+            let shown0 = sim.framesShown   // the ended stream gives no more
+            let reopened = await wait("the stream to be asked for again", 10) { sim.streamsOpened == opened0 + 1 && sim.framesShown > shown0 }
+            let shown1 = sim.framesShown
+            for x in [540, 900] {
+                sim.send("tap \(x) 1690")
+                await sleep(1)
+            }
+            let moved = await wait("frames after the taps", 5) { sim.framesShown > shown1 + 1 }
+            delegate?.captureWindow(to: out.appendingPathComponent("stream-1-after.png"))
+            let viewed = wb.stage.view(for: sim) != nil && sim.onSample != nil
+            await toggleAndSettle(sim, expecting: 1)
+            let fRan = Date().timeIntervalSince(f0)
+            var fFilmed = 0.0
+            for f in mp4s() { fFilmed += await duration(f) }
+            expect(reopened && moved && viewed && sim.state == .running,
+                   "a screen stream the engine ended is asked for again: \(sim.streamsOpened - opened0) more, \(sim.framesShown - shown0) frames since, the window's view listening: \(viewed)")
+            expect(!mp4s().isEmpty && noPart() && abs(fFilmed - fRan) < 0.6,
+                   String(format: "and the recording goes on over it: %d file(s), %.2f s of %.2f s", mp4s().count, fFilmed, fRan))
+            Engine.shared.close(sim)
 
             // 4. The app restarting its own process (the test app's own screen for it): the engine goes and another comes,
             // and the recording goes on, in one file or, if its encoder's parameters are others, a second.

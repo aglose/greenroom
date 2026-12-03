@@ -568,7 +568,7 @@ final class Simulator {
     /// Opens the channels of the engine that named `port`, unless the app has restarted since.
     private func connect(port: Int, generation: Int) {
         let opened = ControlChannel(port: port, token: token, onEnd: { [weak self] in self?.catchUp() })
-        guard let control = opened, let frames = FrameChannel(port: port, kbps: 24_000, token: token) else {
+        guard let control = opened, let frames = openFrames(port: port, generation: generation) else {
             opened?.close()
             catchUp()
             DispatchQueue.main.async { [weak self] in
@@ -578,8 +578,42 @@ final class Simulator {
             }
             return
         }
+        // The app's requests, when the engine was started with its network inspector (a third connection; none otherwise).
+        let feed = options.contains("--network-inspect") ? NetFeed(port: port, token: token) : nil
+        feed?.start(into: activity, engine: generation)
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            // The engine ended, or the app restarted, while its channels were being opened: its end found none to
+            // close, so they are closed here, and the state is left as it is.
+            var over = !self.isCurrent(generation)
+            if case .ended = self.state { over = true }
+            if over { frames.close(); control.close(); feed?.close(); return }
+            // Kept on the main thread, which closes them when the engine ends.
+            self.frames = frames
+            self.streamOpened = Date()
+            self.streamsOpened += 1
+            self.netFeed = feed
+            self.control = control
+            self.connected = generation
+            self.state = .running
+            frames.start()
+            control.send("redraw")   // a frame for the new subscriber, even if the screen is still
+            self.lookAtBars()
+            self.watchNotifications()
+            self.askAudio(keeping: generation > 0 ? self.audio : nil)
+            if self.quitting { control.send("quit") }
+            guard generation > 0 else { return }
+            self.onSize?(self.deviceSize)   // a device or a skin chosen since the launch is the launch's again
+            self.askDevice()
+        }
+    }
+
+    /// A screen stream from the engine that named `port`, its frames decoded and handed on, not yet started. Off the
+    /// main thread: it waits for the engine's answer.
+    private func openFrames(port: Int, generation: Int, patience: Int? = nil) -> FrameChannel? {
+        guard let frames = FrameChannel(port: port, kbps: 24_000, token: token, patience: patience) else { return nil }
         let decoder = VideoDecoder()
-        // The channel keeps this closure, so the closure must not keep the channel: neither would ever be released.
+        // The channel keeps these closures, so they must not keep the channel: neither would ever be released.
         frames.onFrame = { [weak self, weak frames] frame in
             // A picture of the app that has gone is not shown over the one that came.
             guard let self, self.isCurrent(generation) else { return }
@@ -597,33 +631,60 @@ final class Simulator {
                 frames?.requestKeyframe()
             }
         }
-        // The app's requests, when the engine was started with its network inspector (a third connection; none otherwise).
-        let feed = options.contains("--network-inspect") ? NetFeed(port: port, token: token) : nil
-        feed?.start(into: activity, engine: generation)
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            // The engine ended, or the app restarted, while its channels were being opened: its end found none to
-            // close, so they are closed here, and the state is left as it is.
-            var over = !self.isCurrent(generation)
-            if case .ended = self.state { over = true }
-            if over { frames.close(); control.close(); feed?.close(); return }
-            // Kept on the main thread, which closes them when the engine ends.
-            self.frames = frames
-            self.netFeed = feed
-            self.control = control
-            self.connected = generation
-            self.state = .running
-            frames.start()
-            control.send("redraw")   // a frame for the new subscriber, even if the screen is still
-            self.lookAtBars()
-            self.watchNotifications()
-            self.askAudio(keeping: generation > 0 ? self.audio : nil)
-            if self.quitting { control.send("quit") }
-            guard generation > 0 else { return }
-            self.onSize?(self.deviceSize)   // a device or a skin chosen since the launch is the launch's again
-            self.askDevice()
+        frames.onEnd = { [weak self, weak frames] in
+            guard let self, let frames, !frames.isClosed else { return }
+            self.catchUp()   // a restart's line, which the engine prints before it ends its connections
+            DispatchQueue.main.async { self.streamEnded(frames, port: port, generation: generation) }
+        }
+        return frames
+    }
+
+    /// The engine ended the screen stream while it runs on (issue #216). It does that to every H.264 stream when its
+    /// encoder fails five times in a row, about a second, and expects the viewer to ask again, as its own web viewer
+    /// does. Nothing here did: the window kept the last picture for good while `shot`, on the control channel, went on
+    /// showing the app. Asked again after half a second (an engine that is quitting or restarting says so first, and
+    /// is not asked), then after twice as long each time, up to 15 s, unless the stream that ended had held for a
+    /// minute. Main thread.
+    private func streamEnded(_ ended: FrameChannel, port: Int, generation: Int) {
+        guard frames === ended, isCurrent(generation), state == .running, !quitting else { return }
+        ended.close()   // a stream whose reader stopped at a bad frame is still open at the engine's end
+        frames = nil
+        // A stream that ends a second after each reopen is asked for less and less often, even if it showed a frame.
+        if let opened = streamOpened, Date().timeIntervalSince(opened) > 60 { streamRetries = 0 }
+        reopenFrames(port: port, generation: generation)
+    }
+
+    /// How often in a row the screen stream was asked for again (main thread only).
+    private var streamRetries = 0
+    /// When the stream that is open, or was last, was opened (main thread only).
+    private var streamOpened: Date?
+    /// The screen streams opened, the first included (main thread only): a check counts them.
+    private(set) var streamsOpened = 0
+
+    private func reopenFrames(port: Int, generation: Int) {
+        let wait = min(15, 0.5 * pow(2, Double(streamRetries)))
+        streamRetries += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, self.frames == nil, self.isCurrent(generation), self.state == .running, !self.quitting else { return }
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self else { return }
+                // An engine that takes the connection and never answers would hold the retries up for good.
+                let opened = self.openFrames(port: port, generation: generation, patience: 10)
+                DispatchQueue.main.async {
+                    guard self.frames == nil, self.isCurrent(generation), self.state == .running, !self.quitting else { opened?.close(); return }
+                    guard let opened else { self.reopenFrames(port: port, generation: generation); return }
+                    self.frames = opened
+                    self.streamOpened = Date()
+                    self.streamsOpened += 1
+                    opened.start()
+                    self.control?.send("redraw")   // a frame now, even if the screen is still
+                }
+            }
         }
     }
+
+    /// Ends the screen stream as the engine does when its encoder fails (for a check).
+    func endStreamAsEngine() { frames?.endAsEngine() }
 
     func requestKeyframe() { frames?.requestKeyframe() }
 
