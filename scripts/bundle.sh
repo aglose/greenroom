@@ -190,10 +190,10 @@ if [[ -n "$CHECK" ]]; then
   # cleanup quits its app and removes its folder.
   trap 'if [[ -n "$SESSIONS" ]]; then kill "$SESSIONS" 2>/dev/null || true; wait "$SESSIONS" 2>/dev/null || true; fi
         rm -rf "$CONNECT_DIR" "$PLAIN_STATE" "$SCRIPTS_DIR" "$WAITING_DIR" "$ATTENTION_DIR" "$REVIEW_DIR" "$SUMMARY_DIR" "$SESSIONS_LOG"' EXIT
-  # The agent tied to its worktree's session: two worktrees, a state folder of its own. In main's build job on GitHub's
-  # Macs it took 10:50 of 21 minutes, after 4:05 of the checks below. It runs beside them, and its lines are printed
-  # when it is over. It walks, and none of them walks or only looks (docs/CHECKS.md): a check that does goes after the
-  # wait for it.
+  # The agent tied to its worktree's session: two worktrees, a state folder of its own. In main's last eight build jobs,
+  # all in the Mac runner's VM, it took 10:04 to 12:29 of 19 to 24 minutes, after 3:41 to 4:22 of the checks below.
+  # It runs beside them, and its lines are printed when it is over. It walks, and none of them walks or only looks
+  # (docs/CHECKS.md): a check that does goes after the wait for it.
   SESSIONS_LOG=$(mktemp /tmp/grsessions.XXXXXX)
   "$ROOT/scripts/mcp-check.py" "$C/MacOS/Greenroom" "$C/Resources/engine-testapp.apk" --sessions > "$SESSIONS_LOG" 2>&1 &
   SESSIONS=$!
