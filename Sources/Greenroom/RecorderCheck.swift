@@ -6,7 +6,8 @@ import AVFoundation
 /// stream's size, a duration within 0.3 s of the time recorded (counting the continuation file the rotation makes),
 /// enough samples, a sync first sample, a mid-file frame that is not black, both chapters, no `.part` left. Then a
 /// still screen for 5 s (still about 5 s); closing the simulator mid-recording (the file is finished and plays);
-/// the engine ending the screen stream mid-recording (it is asked for again, and the picture and the recording go on);
+/// the engine ending the screen stream mid-recording (the window says its picture is paused while none comes; it is asked
+/// for again, and the picture and the recording go on);
 /// the app restarting its own process mid-recording (it goes on); the engine quitting mid-recording (it ends there); a folder that cannot be written (ends with a message, no file);
 /// the menu item's title; distinct names. One `[greenroom] recorder: ok|FAIL` line per step, then
 /// `recorder check: PASS|FAIL`; exits 0 or 1. Files go to a store of DIR's own; no player window is opened.
@@ -180,22 +181,33 @@ enum RecorderCheck {
             await sleep(2)
             delegate?.captureWindow(to: out.appendingPathComponent("stream-0-before.png"))   // pictures for a person to compare
             let opened0 = sim.streamsOpened
+            // Held back for a while first, as a stream the engine cannot send again: the window says its picture is old.
+            let view = wb.stage.view(for: sim)
+            let quiet = view?.staleNoticeShown == false
+            sim.holdStreamForCheck = true
             sim.endStreamAsEngine()
             let shown0 = sim.framesShown   // the ended stream gives no more
-            let reopened = await wait("the stream to be asked for again", 10) { sim.streamsOpened == opened0 + 1 && sim.framesShown > shown0 }
+            let noticed = await wait("the notice over the old picture", 5) { view?.staleNoticeShown == true && sim.pictureStopped }
+            await sleep(0.6)   // the picture's dimming
+            delegate?.captureWindow(to: out.appendingPathComponent("stream-1-stopped.png"))
+            expect(quiet && noticed && sim.streamsOpened == opened0 && sim.framesShown == shown0,
+                   "while no frame comes after the engine ended the stream, the window says its picture is paused")
+            sim.holdStreamForCheck = false
+            let reopened = await wait("the stream to be asked for again", 15) { sim.streamsOpened == opened0 + 1 && sim.framesShown > shown0 }
+            let cleared = await wait("the notice to go", 2) { view?.staleNoticeShown == false && !sim.pictureStopped }
             let shown1 = sim.framesShown
             for x in [540, 900] {
                 sim.send("tap \(x) 1690")
                 await sleep(1)
             }
             let moved = await wait("frames after the taps", 5) { sim.framesShown > shown1 + 1 }
-            delegate?.captureWindow(to: out.appendingPathComponent("stream-1-after.png"))
+            delegate?.captureWindow(to: out.appendingPathComponent("stream-2-after.png"))
             let viewed = wb.stage.view(for: sim) != nil && sim.onSample != nil
             await toggleAndSettle(sim, expecting: 1)
             let fRan = Date().timeIntervalSince(f0)
             var fFilmed = 0.0
             for f in mp4s() { fFilmed += await duration(f) }
-            expect(reopened && moved && viewed && sim.state == .running,
+            expect(reopened && cleared && moved && viewed && sim.state == .running,
                    "a screen stream the engine ended is asked for again: \(sim.streamsOpened - opened0) more, \(sim.framesShown - shown0) frames since, the window's view listening: \(viewed)")
             expect(!mp4s().isEmpty && noPart() && abs(fFilmed - fRan) < 0.6,
                    String(format: "and the recording goes on over it: %d file(s), %.2f s of %.2f s", mp4s().count, fFilmed, fRan))

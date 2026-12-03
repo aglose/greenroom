@@ -324,6 +324,7 @@ final class Simulator {
                 self.control?.close()
                 self.netFeed?.close()
                 self.adbPort = nil
+                self.pictureStopped = false   // the window says the simulator ended instead
                 self.state = .ended(proc.terminationStatus)
                 self.bars = nil   // a new app, or none: not one in the background
                 Reports.shared.engineEnded(status: proc.terminationStatus)
@@ -497,6 +498,7 @@ final class Simulator {
     private func restarted(_ now: Int) {
         if case .ended = state { return }
         frames?.close(); frames = nil
+        pictureStopped = false   // the window says the app is restarting instead
         control?.close(); control = nil
         netFeed?.close(); netFeed = nil
         tree.forget()
@@ -613,10 +615,15 @@ final class Simulator {
     private func openFrames(port: Int, generation: Int, patience: Int? = nil) -> FrameChannel? {
         guard let frames = FrameChannel(port: port, kbps: 24_000, token: token, patience: patience) else { return nil }
         let decoder = VideoDecoder()
+        var first = true   // the reader's thread only
         // The channel keeps these closures, so they must not keep the channel: neither would ever be released.
         frames.onFrame = { [weak self, weak frames] frame in
             // A picture of the app that has gone is not shown over the one that came.
             guard let self, self.isCurrent(generation) else { return }
+            if first {
+                first = false
+                DispatchQueue.main.async { self.pictureStopped = false }
+            }
             let size = CGSize(width: frame.width, height: frame.height)
             if size != self.deviceSize {
                 self.deviceSize = size
@@ -649,6 +656,13 @@ final class Simulator {
         guard frames === ended, isCurrent(generation), state == .running, !quitting else { return }
         ended.close()   // a stream whose reader stopped at a bad frame is still open at the engine's end
         frames = nil
+        // The window says its picture is old once no frame has come for a while: a reopen that works takes half a
+        // second, and a notice that blinks for that long says nothing.
+        let shown = framesShown
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.framesShown == shown, self.isCurrent(generation), self.state == .running else { return }
+            self.pictureStopped = true
+        }
         // A stream that ends a second after each reopen is asked for less and less often, even if it showed a frame.
         if let opened = streamOpened, Date().timeIntervalSince(opened) > 60 { streamRetries = 0 }
         reopenFrames(port: port, generation: generation)
@@ -660,12 +674,22 @@ final class Simulator {
     private var streamOpened: Date?
     /// The screen streams opened, the first included (main thread only): a check counts them.
     private(set) var streamsOpened = 0
+    /// The engine ended the screen stream and no frame has come since (main thread only): what the window shows is
+    /// an old picture, and it says so (SimulatorView).
+    private(set) var pictureStopped = false {
+        didSet { if pictureStopped != oldValue { NotificationCenter.default.post(name: Self.pictureChanged, object: self) } }
+    }
+    /// Posted (main thread) when `pictureStopped` changes; the object is the simulator.
+    static let pictureChanged = Notification.Name("GreenroomSimulatorPictureChanged")
+    /// A check holds the stream back, to see the window while it is away: each reopen counts as one that failed.
+    var holdStreamForCheck = false
 
     private func reopenFrames(port: Int, generation: Int) {
         let wait = min(15, 0.5 * pow(2, Double(streamRetries)))
         streamRetries += 1
         DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.frames == nil, self.isCurrent(generation), self.state == .running, !self.quitting else { return }
+            if self.holdStreamForCheck { self.reopenFrames(port: port, generation: generation); return }
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self else { return }
                 // An engine that takes the connection and never answers would hold the retries up for good.

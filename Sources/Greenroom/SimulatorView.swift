@@ -169,6 +169,12 @@ final class SimulatorView: NSView {
     private var shadeView: NotificationShadeView?
     private var quickSettings = QuickSettings()
     private var notificationsObserver: NSObjectProtocol?
+    /// Over a picture that stopped coming: the engine ended the screen stream and has not sent it again yet (#216).
+    /// The app may well run on, and agents still see it: only this picture is old.
+    private let staleNotice = NSView()
+    private let staleLabel = NSTextField(labelWithString: "Picture paused · reconnecting…")
+    private var pictureObserver: NSObjectProtocol?
+    var staleNoticeShown: Bool { !staleNotice.isHidden }
     /// What is over the picture now, for a check.
     var headsUpShown: HeadsUpView? { headsUpView }
     var shadeShown: NotificationShadeView? { shadeView }
@@ -209,6 +215,7 @@ final class SimulatorView: NSView {
         if let o = clockObserver { NotificationCenter.default.removeObserver(o) }
         if let o = shownObserver { NotificationCenter.default.removeObserver(o) }
         if let o = notificationsObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = pictureObserver { NotificationCenter.default.removeObserver(o) }
         if usesClock { SystemBarsClock.use(false) }
     }
 
@@ -271,6 +278,16 @@ final class SimulatorView: NSView {
         message.alignment = .center
         message.translatesAutoresizingMaskIntoConstraints = false
         addSubview(message)
+        staleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        staleLabel.textColor = .white
+        staleLabel.alignment = .center
+        staleNotice.wantsLayer = true
+        staleNotice.layer?.backgroundColor = NSColor(white: 0.08, alpha: 0.9).cgColor
+        staleNotice.layer?.borderColor = NSColor(white: 1, alpha: 0.22).cgColor
+        staleNotice.layer?.borderWidth = 1
+        staleNotice.isHidden = true
+        staleNotice.addSubview(staleLabel)
+        addSubview(staleNotice)
         caption.font = .systemFont(ofSize: 12, weight: .regular)
         caption.textColor = Design.mute
         caption.alignment = .center
@@ -356,6 +373,13 @@ final class SimulatorView: NSView {
         headsUpView?.removeFromSuperview()
         headsUpView = nil
         if let o = notificationsObserver { NotificationCenter.default.removeObserver(o); notificationsObserver = nil }
+        if let o = pictureObserver { NotificationCenter.default.removeObserver(o); pictureObserver = nil }
+        if let sim {
+            pictureObserver = NotificationCenter.default.addObserver(forName: Simulator.pictureChanged, object: sim, queue: .main) { [weak self] _ in
+                self?.updateStaleNotice()
+            }
+        }
+        updateStaleNotice()
         if let sim {
             notificationsObserver = NotificationCenter.default.addObserver(forName: Simulator.notificationsChanged, object: sim, queue: .main) { [weak self] note in
                 self?.notificationsChanged(popped: note.userInfo?["headsUp"] as? DeviceNotification)
@@ -435,6 +459,15 @@ final class SimulatorView: NSView {
     }
 
     func setMessage(_ text: String) { message.stringValue = text }
+
+    /// The old picture dims under the notice, so it does not pass for the app as it is: on a dark app the notice
+    /// alone was easy to miss. One that has not shown its first frame keeps the placeholder's fade.
+    private func updateStaleNotice() {
+        let stopped = simulator?.pictureStopped == true
+        staleNotice.isHidden = !stopped
+        if !waitingForFirstFrame { display.opacity = stopped ? 0.4 : 1 }
+        needsLayout = true
+    }
 
     /// The first picture cross-fades over the breathing placeholder.
     private func firstFrameArrived() {
@@ -756,6 +789,14 @@ final class SimulatorView: NSView {
         CATransaction.commit()
         // The caption reaches a little past the body on each side, not to the frame's edge: frames stand closer than
         // their padding once an arrangement is made smaller, and two captions then ran into each other.
+        if !staleNotice.isHidden {
+            // In the middle of the dimmed picture, as narrow as its words.
+            let text = staleLabel.intrinsicContentSize
+            let w = min(text.width.rounded(.up) + 32, r.width - 16), h: CGFloat = 32
+            staleNotice.frame = CGRect(x: (r.midX - w / 2).rounded(), y: (r.midY - h / 2).rounded(), width: w, height: h)
+            staleNotice.layer?.cornerRadius = h / 2
+            staleLabel.frame = CGRect(x: 16, y: ((h - text.height) / 2).rounded(), width: w - 32, height: text.height)
+        }
         caption.frame = CGRect(x: 16, y: rimRect.maxY + 12, width: max(bounds.width - 32, 0), height: 18)
         caption.isHidden = !hasDevice
         // The status under it, as wide as its words: in the padding the frame already has below the caption.
