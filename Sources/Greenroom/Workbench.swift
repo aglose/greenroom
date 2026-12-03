@@ -3149,8 +3149,9 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     /// For a check: right-clicks the sidebar at a row (nil: in the empty space under the last), as the person does,
     /// and while the menu is open writes a picture of it over the window to `file`; then closes it. Answers the items
-    /// the menu showed, a separator as "—". A menu is a window of its own that `captureWindow` does not see.
-    func photographSidebarMenu(at row: Int?, to file: URL) -> [String] {
+    /// the menu showed, a separator as "—". A menu is a window of its own that `captureWindow` does not see. Nil: the
+    /// rows fill the sidebar, so there is no space under them to click (a small screen's window).
+    func photographSidebarMenu(at row: Int?, to file: URL) -> [String]? {
         guard let menu = table.menu, !rows.isEmpty else { return [] }
         if let row { table.scrollRowToVisible(row) }
         let point: NSPoint
@@ -3160,6 +3161,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         } else {
             let last = table.rect(ofRow: rows.count - 1)
             point = NSPoint(x: last.minX + 60, y: min(last.maxY + 30, table.visibleRect.maxY - 4))
+            guard table.row(at: point) < 0, point.y > last.maxY else { return nil }
         }
         let inWindow = table.convert(point, to: nil)
         guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: inWindow, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
