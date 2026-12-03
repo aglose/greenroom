@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         paletteCheckIfAsked()
         mockCheckIfAsked()
         extrasCheckIfAsked()
+        barsCheckIfAsked()
         devHooksCheckIfAsked()
         sessionsCheckIfAsked()
         scriptsCheckIfAsked()

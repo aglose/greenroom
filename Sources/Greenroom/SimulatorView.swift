@@ -134,6 +134,17 @@ final class SimulatorView: NSView {
     private enum Arranging { case move, resize }
     private var arranging: Arranging?
     private let outlineLayer = CAShapeLayer()
+    /// The status bar and gesture handle over the app, and the cover of an app in the background (SystemBars.swift).
+    private let barsLayer = SystemBarsLayer()
+    private var clockObserver: NSObjectProtocol?
+    /// Whether this view holds the bars' clock (SystemBarsClock): while it draws a status bar.
+    private var usesClock = false {
+        didSet { if usesClock != oldValue { SystemBarsClock.use(usesClock) } }
+    }
+    /// A press at the screen's left or right edge: Back once it moves inward, as Android's gesture navigation has it,
+    /// or a touch after all once it goes another way. `sent`: the touch's down went to the app.
+    private var edgePress: (start: CGPoint, sent: Bool)?
+    private var edgeBack = false
     private var tracking: NSTrackingArea?
     private let boxLayer = CAShapeLayer()
     private let areaLayer = CAShapeLayer()
@@ -164,6 +175,13 @@ final class SimulatorView: NSView {
         if let o = recorderObserver { NotificationCenter.default.removeObserver(o) }
         if let o = flushObserver { NotificationCenter.default.removeObserver(o) }
         if let o = highlightObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = clockObserver { NotificationCenter.default.removeObserver(o) }
+        if usesClock { SystemBarsClock.use(false) }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { usesClock = false } else { needsLayout = true }   // a tile off screen keeps no clock going
     }
 
     override init(frame: NSRect) {
@@ -207,7 +225,10 @@ final class SimulatorView: NSView {
         placeholderLayer.backgroundColor = NSColor(srgbRed: 0.10, green: 0.105, blue: 0.12, alpha: 1).cgColor
         placeholderLayer.cornerCurve = .continuous
         placeholderLayer.isHidden = true
-        for l in [ringLayer, rimLayer, bezelLayer, placeholderLayer, display, hingeLayer, cameraLayer] { layer?.addSublayer(l) }
+        for l in [ringLayer, rimLayer, bezelLayer, placeholderLayer, display, barsLayer, hingeLayer, cameraLayer] { layer?.addSublayer(l) }
+        clockObserver = NotificationCenter.default.addObserver(forName: SystemBarsClock.tick, object: nil, queue: .main) { [weak self] _ in
+            self?.barsLayer.updateClock()
+        }
 
         message.font = .systemFont(ofSize: 15, weight: .medium)
         message.textColor = Design.mute
@@ -287,7 +308,11 @@ final class SimulatorView: NSView {
         if sim !== simulator { quickSignIn = nil }
         simulator?.onSample = nil
         simulator?.onSize = nil
+        simulator?.onBars = nil
         simulator = sim
+        sim?.onBars = { [weak self] _ in self?.needsLayout = true }
+        edgePress = nil
+        edgeBack = false
         display.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
         if let o = flushObserver { NotificationCenter.default.removeObserver(o); flushObserver = nil }
         if let sim {
@@ -365,6 +390,7 @@ final class SimulatorView: NSView {
     /// The first picture cross-fades over the breathing placeholder.
     private func firstFrameArrived() {
         waitingForFirstFrame = false
+        needsLayout = true   // the bars, which wait for the app's first picture
         let d = Design.reduceMotion ? 0.12 : 0.22 * Design.slow
         CATransaction.begin()
         CATransaction.setAnimationDuration(d)
@@ -607,6 +633,12 @@ final class SimulatorView: NSView {
         cameraLayer.cornerRadius = cam / 2
         hingeLayer.frame = body == .fold ? CGRect(x: r.midX - 1, y: r.minY, width: 2, height: r.height) : .zero
         for l in [rimLayer, bezelLayer, cameraLayer, hingeLayer, display] as [CALayer] { l.isHidden = !hasDevice }
+        barsLayer.frame = r
+        barsLayer.cornerRadius = screenR
+        let bars = waitingForFirstFrame ? nil : simulator?.bars
+        barsLayer.show(bars, size: r.size, device: simulator?.deviceSize ?? .zero, name: simulator?.effectiveLabel ?? "",
+                       scale: window?.backingScaleFactor ?? 2)
+        usesClock = (bars?.status ?? 0) > 0 && window != nil
         // The marks, from device pixels to where the picture is drawn.
         let size = simulator?.deviceSize ?? .zero
         func path(_ rects: [CGRect]) -> CGPath {
@@ -1025,8 +1057,54 @@ final class SimulatorView: NSView {
             return
         }
         guard pictureRect.contains(p) else { return }
+        // An app in the background: the click brings it back, and is not the app's.
+        if simulator?.bars?.background == true { emit(.command("resume")); return }
+        if let f = fraction(event), simulator?.bars != nil, f.x < Self.edge || f.x > 1 - Self.edge {
+            edgePress = (f, false)
+            edgeBack = false
+            return
+        }
         touching = true
         touch("down", event)
+    }
+
+    /// How far in from the left or right of the screen a press starts Back, as a part of the screen's width: about
+    /// 14 dp on a phone, a little less than Android's own 24 dp, so what an app has at its edge still takes a click.
+    private static let edge: CGFloat = 0.035
+
+    /// A press at the screen's edge that moved: Back once it has gone inward farther than it went up or down, else a
+    /// touch after all, which starts where the press did.
+    private func edgeDragged(_ event: NSEvent) {
+        guard let press = edgePress, !press.sent, !edgeBack, let f = fraction(event) else {
+            if edgePress?.sent == true { touch("move", event) }
+            return
+        }
+        let inward = press.start.x < 0.5 ? f.x - press.start.x : press.start.x - f.x
+        let across = abs(f.y - press.start.y)
+        if inward > 0.06, inward > across {
+            edgeBack = true
+        } else if across > 0.03 || inward < -0.01 {
+            edgePress = (press.start, true)
+            touching = true
+            emit(.touch("down", press.start))
+            touch("move", event)
+        }
+    }
+
+    /// The press at the edge ended: Back, or the touch it was, or a tap where it was pressed.
+    private func edgeReleased(_ event: NSEvent) {
+        guard let press = edgePress else { return }
+        edgePress = nil
+        if edgeBack {
+            edgeBack = false
+            emit(.command("back"))
+        } else if press.sent {
+            touch("up", event)
+            touching = false
+        } else {
+            emit(.touch("down", press.start))
+            emit(.touch("up", press.start))
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -1038,6 +1116,7 @@ final class SimulatorView: NSView {
             arranger?.beginArranging(self, at: press.event, resizing: press.resizing)
         }
         if arranging != nil { arranger?.continueArranging(self, at: event); return }
+        if edgePress != nil { edgeDragged(event); return }
         if touching { touch("move", event) }
     }
 
@@ -1051,6 +1130,7 @@ final class SimulatorView: NSView {
             updateChips()
             return
         }
+        if edgePress != nil { edgeReleased(event); return }
         if touching { touch("up", event); touching = false }
     }
 

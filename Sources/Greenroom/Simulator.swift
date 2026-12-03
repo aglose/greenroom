@@ -104,6 +104,13 @@ final class Simulator {
     /// What an agent is pointing out on this screen for the person (main thread only); nil until one first does.
     var highlights: Highlights?
     var onSize: ((CGSize) -> Void)?
+    /// Its system bars, and whether its app went to the background, as the engine last said (`sysbars`, SystemBars.swift).
+    /// Main thread only; nil until asked, and from an engine that has no such command.
+    var bars: SystemBars? { didSet { if bars != oldValue { onBars?(bars) } } }
+    /// Called on the main thread when `bars` changes.
+    var onBars: ((SystemBars?) -> Void)?
+    /// The series of looks at the bars under way (SystemBars.swift): a newer command's series ends the one before.
+    var barsLook = 0
 
     private let process = Process()
     // An app that restarts its own process (a developer screen that switches a feature flag or the backend) is launched
@@ -288,6 +295,7 @@ final class Simulator {
                 self.netFeed?.close()
                 self.adbPort = nil
                 self.state = .ended(proc.terminationStatus)
+                self.bars = nil   // a new app, or none: not one in the background
                 Reports.shared.engineEnded(status: proc.terminationStatus)
                 self.process.terminationHandler = nil
             }
@@ -459,6 +467,7 @@ final class Simulator {
         restarts += 1
         lastRestart = Date()
         state = .restarting
+        bars = nil   // a new app, or none: not one in the background
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.restartLimit) { [weak self] in
             guard let self, self.state == .restarting, self.isCurrent(now) else { return }
             self.endReason = "the app restarted its own process and did not answer again within \(Int(Self.restartLimit)) s"
@@ -536,7 +545,7 @@ final class Simulator {
             let size = CGSize(width: frame.width, height: frame.height)
             if size != self.deviceSize {
                 self.deviceSize = size
-                DispatchQueue.main.async { self.onSize?(size); Engine.shared.onChange?(); self.askDevice() }
+                DispatchQueue.main.async { self.onSize?(size); Engine.shared.onChange?(); self.askDevice(); self.lookAtBars() }
             }
             if let sample = decoder.sampleBuffer(for: frame) {
                 self.lock.lock(); self.shown += 1; self.lock.unlock()
@@ -565,6 +574,7 @@ final class Simulator {
             self.state = .running
             frames.start()
             control.send("redraw")   // a frame for the new subscriber, even if the screen is still
+            self.lookAtBars()
             self.askAudio(keeping: generation > 0 ? self.audio : nil)
             if self.quitting { control.send("quit") }
             guard generation > 0 else { return }
@@ -584,6 +594,7 @@ final class Simulator {
             }
             return
         }
+        if SystemBars.mayChange(command) { lookAtBars() }
         let switches = command.hasPrefix("device ") || command.hasPrefix("skin "), sounds = command.hasPrefix("audio "), to = connected
         let skinCommand = command.hasPrefix("skin ") ? String(command.dropFirst(5)).trimmingCharacters(in: .whitespaces) : nil
         control.send(command, reply: reply == nil && !switches && !sounds ? nil : { [weak self] answer in
