@@ -301,7 +301,7 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         empty.stringValue = simulator == nil
             ? "No app is running. Open one, or select its device, to see the requests it makes."
             : "Requests show here as the app makes them. They are read from the app's own connections as they pass: nothing to set up and nothing changed."
-        for b in conditionButtons { b.isEnabled = simulator != nil }
+        if conditionButtons.contains(where: { $0.isEnabled != (simulator != nil) }) { refreshButtons() }
         revealing = true
         table.reloadData()
         var lost = false
@@ -347,9 +347,11 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
     private func refreshButtons() {
         for b in conditionButtons {
             // The chosen condition is lit: green while online, the warning tint while the network is held back.
-            let on = b.identifier?.rawValue == condition
+            // With no device none is lit: a lit button that could not be pressed was green with no legible title.
+            let on = simulator != nil && b.identifier?.rawValue == condition
             b.style = on && condition != "online" ? .record : .plain
             b.isOn = on
+            b.isEnabled = simulator != nil
         }
         for b in tabButtons { b.isOn = b.tag == tab }
     }
