@@ -4,8 +4,9 @@ import AVFoundation
 /// `Greenroom --recorder-check DIR APK`: File > Record Screen (`ScreenRecording`, as the menu runs it) on the test app.
 /// Ten seconds with taps, two chapter marks and a rotation, read back with AVFoundation: one H.264 track at the
 /// stream's size, a duration within 0.3 s of the time recorded (counting the continuation file the rotation makes),
-/// enough samples, a sync first sample, a keyframe every two seconds of frames (#222), a mid-file frame that is not black, both chapters, no `.part` left. Then a
-/// still screen for 5 s (still about 5 s); closing the simulator mid-recording (the file is finished and plays);
+/// enough samples, a sync first sample, a keyframe every two seconds of frames in each file (#222), a mid-file frame
+/// that is not black, both chapters, no `.part` left. Then a still screen for 5 s (still about 5 s); closing the
+/// simulator mid-recording (the file is finished and plays);
 /// the engine ending the screen stream mid-recording (the window says its picture is paused while none comes; it is asked
 /// for again, and the picture and the recording go on);
 /// the app restarting its own process mid-recording (it goes on); the engine quitting mid-recording (it ends there); a folder that cannot be written (ends with a message, no file);
@@ -118,25 +119,42 @@ enum RecorderCheck {
                     let o = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
                     reader.add(o)
                     reader.startReading()
-                    // #222: one keyframe at 0:00 made every seek decode from the start. A keyframe is asked for once
-                    // a frame comes `keyframeInterval` after the last one, and the next frame or two bring it: what matters to a
-                    // seek is how many frames lie after a keyframe, not how long (a still screen sends none).
-                    var n = 0, firstSync = false, syncs = 0, lastSync = 0.0, run = 0, longestRun = 0, late = 0, mostLate = 0
+                    var n = 0, firstSync = false
+                    while let s = o.copyNextSampleBuffer() { if n == 0 { firstSync = Recorder.isSync(s) }; n += 1 }
+                    expect(n > 20, "\(n) samples")
+                    expect(firstSync, "the first sample is a sync sample")
+                } else { expect(false, "could not read samples") }
+                // #222: one keyframe at 0:00 made every seek decode from the start. A keyframe is asked for once a
+                // frame comes `keyframeInterval` after the last one, and it comes within the next frame or two: what
+                // a seek pays is the frames after a keyframe, not the time (a still screen sends none). So a frame
+                // late by more than half a second after the first late one means the ask went unanswered.
+                for f in files {
+                    let a = AVURLAsset(url: f)
+                    guard let t = try? await a.loadTracks(withMediaType: .video).first, let r = try? AVAssetReader(asset: a) else {
+                        expect(false, "could not read the samples of \(f.lastPathComponent)"); continue
+                    }
+                    let o = AVAssetReaderTrackOutput(track: t, outputSettings: nil)
+                    r.add(o)
+                    r.startReading()
+                    var n = 0, syncs = 0, lastSync = 0.0, run = 0, longestRun = 0, firstLate = Double.nan, unanswered = 0
                     while let s = o.copyNextSampleBuffer() {
-                        let t = CMSampleBufferGetPresentationTimeStamp(s).seconds
-                        if n == 0 { firstSync = Recorder.isSync(s) }
-                        if Recorder.isSync(s) { syncs += 1; lastSync = t; run = 0; late = 0 }
+                        let at = CMSampleBufferGetPresentationTimeStamp(s).seconds
+                        if Recorder.isSync(s) { syncs += 1; lastSync = at; run = 0; firstLate = .nan }
                         else {
                             run += 1; longestRun = max(longestRun, run)
-                            if t - lastSync > Recorder.keyframeInterval { late += 1; mostLate = max(mostLate, late) }
+                            if at - lastSync > Recorder.keyframeInterval {
+                                if firstLate.isNaN { firstLate = at } else if at - firstLate > 0.5 { unanswered += 1 }
+                            }
                         }
                         n += 1
                     }
-                    expect(n > 20, "\(n) samples")
-                    expect(firstSync, "the first sample is a sync sample")
-                    let size = ((try? fm.attributesOfItem(atPath: first.path)[.size]) as? Int) ?? 0
-                    expect(syncs >= 3 && mostLate <= 3, "\(syncs) sync samples in \(n), at most \(longestRun) frames after one, at most \(mostLate) more than \(Int(Recorder.keyframeInterval)) s after it (\(size / 1024) KB)")
-                } else { expect(false, "could not read samples") }
+                    let size = ((try? fm.attributesOfItem(atPath: f.path)[.size]) as? Int) ?? 0
+                    let span = n > 0 ? ((try? await a.load(.duration).seconds) ?? 0) : 0
+                    // The first file has taps all through; the continuation may be a still screen with one keyframe.
+                    expect(unanswered == 0 && (f != first || syncs >= 3),
+                           String(format: "%@: %d sync samples in %d over %.1f s, at most %d frames after one, %d frames after an unanswered ask (%d KB)",
+                                  f.lastPathComponent, syncs, n, span, longestRun, unanswered, size / 1024))
+                }
                 let gen = AVAssetImageGenerator(asset: asset)
                 gen.requestedTimeToleranceBefore = .positiveInfinity
                 gen.requestedTimeToleranceAfter = .positiveInfinity

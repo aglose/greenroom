@@ -178,7 +178,11 @@ final class Recorder {
             guard CMTimeCompare(pts, seg.lastPTS) > 0 else { return }   // the stream's times only go forward
             if dims.width != seg.width || dims.height != seg.height || !seg.takes(desc) {
                 // A new size, or the encoder of another engine (the app restarted its own process): only a keyframe may begin the continuation. The old file holds its last picture to here.
-                guard isKey else { simulatorAsksKey(); return }
+                guard isKey else {
+                    // Once each half second, not at every frame that comes before the keyframe.
+                    if arrival - lastKeyAsk >= 0.5 { lastKeyAsk = arrival; simulatorAsksKey() }
+                    return
+                }
                 closeSegment(at: pts)
                 guard openSegment(first: sample, desc: desc, pts: pts) else { return }
             } else {
@@ -195,7 +199,10 @@ final class Recorder {
         if isKey { lastKeyPTS = pts }
         else if lastKeyPTS.isValid, CMTimeSubtract(pts, lastKeyPTS).seconds >= Self.keyframeInterval, arrival - lastKeyAsk >= 0.5 {
             // Frames are coming, so the next one or two bring the keyframe: no redraw is asked for. Asked again only
-            // if half a second goes by without one.
+            // if half a second goes by without one. Through the main queue, as every ask is: made straight from this
+            // queue, the recorder check's step that closes a simulator while its app restarts failed two runs in
+            // three (three of three passed through the main queue), likely a write to the going engine holding the
+            // recorder's queue.
             lastKeyAsk = arrival
             DispatchQueue.main.async { self.simulator.requestKeyframe() }
         }
