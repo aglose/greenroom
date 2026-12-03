@@ -152,6 +152,9 @@ wanted() { # NAME WHO KIND
 
 LOGS=; FAILED=0; RAN=0; SKIPPED=0
 BAD='(^|[^A-Za-z])FAIL([^A-Za-z]|$)|: failed$'
+# A step that passed says ok first, and may quote a FAIL it expected (`review`: "ok   a fail keeps what was said:
+# FAIL | ..."): that line is not a failure.
+OK='^\[greenroom\] [A-Za-z0-9 -]+: ok '
 SCRATCH=
 cleanup() {
   # Whatever a check left running that names its scratch folder (an engine, a recipe), and the engine's standbys.
@@ -294,7 +297,7 @@ for row in $CHECKS; do
   [[ "$others" != 0 ]] || others=$(other_walks)
   # What a check says of a step that failed: the word FAIL in its line (not a stand-in's "BUILD FAILED"), or a last
   # line `failed`.
-  bad=$(grep -cE "$BAD" "$log" || true)
+  bad=$(grep -E "$BAD" "$log" | grep -cvE "$OK" || true)
   if [[ -n "$late" ]]; then verdict="still running after $limit s, stopped"
   elif [[ "$status" != 0 ]]; then verdict="exit $status"
   elif [[ "$bad" != 0 ]]; then verdict="$bad failing line(s)"
@@ -305,7 +308,7 @@ for row in $CHECKS; do
   else
     FAILED=$((FAILED + 1))
     printf 'FAIL  %-14s %4d s  %s\n' "$name" "$took" "$verdict"
-    grep -E "$BAD|timed out" "$log" | head -8 | cut -c1-300 | sed 's/^/        /'
+    grep -E "$BAD|timed out" "$log" | grep -vE "$OK" | head -8 | cut -c1-300 | sed 's/^/        /'
     case "$kind" in apk|apkst|dirapk)
       [[ "$others" == 0 ]] || echo "        (another Greenroom was walking on this Mac meanwhile: run it again when none is, docs/CHECKS.md)" ;;
     esac

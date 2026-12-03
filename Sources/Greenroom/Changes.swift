@@ -263,6 +263,13 @@ struct ChangeSet {
     }
 
     /// A stored crash finding of the comparison: new, fixed, or still there.
+    /// Whether the head build crashed: a crash of the head's walk, or one history finds new or still there (not one
+    /// the head fixed).
+    var headCrashed: Bool {
+        if let diff { return diff.findings.contains { ($0.kind == "crash" || $0.kind == "compare") && $0.status != .fixed } }
+        return crashes.contains { $0.side == .head }
+    }
+
     func crashStatus() -> [(status: String, detail: String)] {
         (diff?.findings ?? []).filter { $0.kind == "crash" || $0.kind == "compare" }.map {
             ($0.status == .new ? "new" : $0.status == .fixed ? "fixed" : "still there", $0.detail.split(separator: "\n").first.map(String.init) ?? $0.detail)

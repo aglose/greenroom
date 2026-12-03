@@ -205,7 +205,7 @@ extension AgentTools {
         // Capture a still frame off the main thread when a real screen check names a criterion, so the Session panel
         // shows instant visual proof even if screen recording is off or mid-segment (docs/SDLC-PLAN.md, S3).
         var capturedPicture: String?
-        if let named, !named.trimmingCharacters(in: .whitespaces).isEmpty, !word, let sim, sim.state == .running {
+        if let named, !named.trimmingCharacters(in: .whitespaces).isEmpty, !word, let sim, mainSync({ sim.state == .running }) {
             let targetInfo: (path: String, build: String?, format: EvidenceImageFormat)? = mainSync {
                 guard let sessions = self.workbench?.sessions,
                       let s = owner ?? connection.session,
@@ -312,8 +312,10 @@ extension AgentTools {
         guard let raw = (args["criterion"] as? String) ?? (args["criterion"] as? Int).map(String.init),
               !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let isRepro = (args["phase"] as? String)?.lowercased() == "repro"
-        let sim = try? pick(args)
-        let owner = sim.flatMap { sessionOf($0) }
+        // A tool that observed a simulator proves its session's criterion; one that takes none (changes, tests,
+        // snapshots, replay) only the caller's own: `pick` would find the one simulator running, another session's.
+        let observesSimulator = proof == "network" || proof == "accessibility"
+        let owner = observesSimulator ? (try? pick(args)).flatMap { sessionOf($0) } : nil
         guard let target = owner ?? connection.session else {
             return "criterion: this call is not tied to a session (name worktree or run from one)"
         }
