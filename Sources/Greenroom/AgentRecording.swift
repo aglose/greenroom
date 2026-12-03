@@ -109,6 +109,7 @@ final class AgentRecording {
             let n = (args["text"] as? String)?.count ?? 0
             return "type: typed \(n) characters"
         case "open_url": return "open_url: " + linkShape(args["url"] as? String)
+        case "qr": return args["open"] as? Bool == true ? "qr: read and open" : "qr: read"
         case "broadcast":
             let action = (args["action"] as? String) ?? ""
             return "broadcast: " + (Broadcast.isAction(action) ? action : "an action")

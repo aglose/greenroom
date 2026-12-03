@@ -282,6 +282,7 @@ The answers are built to be cheap to read:
 | `notifications` | the notifications the app posted, and the person's touches on them: `open`, `action` with `key`, `dismiss`, `clear` (below) |
 | `set` | appearance, locale, font scale, rotation, network, device, time zone, animation scale, permissions, GPS location (`"LAT LON"` or a moving route `run`/`bike`/`drive`, `none` clears it), `skin NAME` or `off` (this simulator only); home, resume, lock, unlock, recreate, restart, process-death |
 | `screen`, `check`, `wait_for`, `screenshot`, `logs` | reading and verifying |
+| `qr` | the QR codes on the screen, decoded on the Mac (an app's "scan to sign in" or "scan to activate" code meant for a phone): each code's text and where it is, top to bottom, `(link)` after an http(s) one. `open: true` also opens the first http(s) link in the Mac's default browser, as the person's Device > Open QR Code Link does; any other kind of code is only answered. Without `open` it only reads |
 | `sequence` | `steps`, run in order on one simulator (below) |
 | `highlight` | points something out on the screen to the person, or lays out `steps` for them to repeat what the agent verified; nothing is sent to the app (below) |
 | `session` | this worktree's session: branch and commit, clean or not, its build (age, source, current or stale), the default recipe, the base, the repository's skin and launch options, whether its simulator runs, the Claude session's title when known |
@@ -895,7 +896,7 @@ beside it (one line per call: time, seconds into the video, tool, a short descri
 What is written about a call is its shape, never its content: `type` is "typed 14 characters"; `open_url` is the
 scheme alone for an app's own link and, for an http(s) link, host and path without query or fragment (a long or
 token-looking path segment becomes "…"); `broadcast` is its action without the extras; `notifications` is what was done (listed, opened one, tapped an action, dismissed one, cleared) without which; `set` is the setting's name (only if it is one of the known settings) without
-the value; `swipe` is its direction; a tapped or awaited text is "text of N characters"; `check` is how many texts and properties it
+the value; `swipe` is its direction; `qr` is "read", or "read and open", never what a code holds; a tapped or awaited text is "text of N characters"; `check` is how many texts and properties it
 looked for. Typed text, query strings and values are not in `steps.jsonl` or the chapter names. The video itself is
 the screen as it was, so what was on screen is in it.
 

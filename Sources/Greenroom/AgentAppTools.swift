@@ -58,6 +58,7 @@ extension AgentTools {
         case "snapshots": return action == nil || action == "status"
         case "tests": return args["test_apk"] == nil && args["stop"] == nil
         case "clipboard": return args["text"] == nil
+        case "qr": return args["open"] as? Bool != true
         case "background": return args["run_job"] == nil
         case "highlight": return highlightReads(args)
         case "notifications": return (try? notificationRequest(args)).map { if case .list = $0 { return true } else { return false } } ?? false
