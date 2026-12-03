@@ -311,18 +311,25 @@ final class AgentServer {
                 // A turn's end, from a hook that can pass an answer on (`answers`): what the person said and the
                 // agent has not been given goes back with it, and the harness carries on with the turn.
                 var say: String?
+                var handed: (String, (answer: Work.Review?, comments: [Work.Comment]))?
                 if params["answers"] as? Bool == true, HookSessions.kind(event.event) == .turnEnd,
                    let s = self.tools.workbench?.sessions.session(containing: event.cwd) {
                     var parts: [String] = []
                     if let notice = self.tools.takeNotice(s.worktree.path) { parts.append("From Greenroom: " + notice) }
                     if let given = WorkStore.shared.deliver(s.worktree.path, via: "turn end") {
                         parts.append("The person at the Mac answered in Greenroom.\n" + WorkStore.words(given, paths: true).text)
+                        handed = (s.worktree.path, given)
                     }
                     if !parts.isEmpty { say = parts.joined(separator: "\n") }
                 }
                 HookSessions.shared.heard(event, continues: say != nil)
                 self.tools.workbench?.agentChanged()
-                if let say { self.respond(connection, 200, json: ["say": say]) } else { self.respond(connection, 202, "") }
+                if let say {
+                    // A hook that gave up waiting does not carry it: it is put back, for the agent's next call.
+                    self.respond(connection, 200, json: ["say": say]) { sent in
+                        if !sent, let (path, given) = handed { DispatchQueue.main.async { WorkStore.shared.undeliver(path, given) } }
+                    }
+                } else { self.respond(connection, 202, "") }
             }
             return
         }
@@ -353,7 +360,12 @@ final class AgentServer {
             let args = (message["params"] as? [String: Any])?["arguments"] as? [String: Any] ?? [:]
             let who = isCall ? self.connect(hint, worktree: AgentServer.named(args, hint), &spent) : self.note(hint)
             let found = Date()
-            let answer = AgentCall.run(key: callKey, reportsProgress: shown) { self.dispatch(message, connection: who) }
+            var cancelled = false
+            let answer = AgentCall.run(key: callKey, reportsProgress: shown) { () -> [String: Any]? in
+                let a = self.dispatch(message, connection: who)
+                cancelled = AgentCall.current?.cancelled ?? false   // its helper drops the answer of a cancelled call
+                return a
+            }
                 ?? ["jsonrpc": "2.0", "id": message["id"] ?? NSNull(),
                     "result": ["resultType": "complete", "isError": true, "content": [["type": "text", "text": "cancelled by the agent before it began: nothing was done"]]]]
             spent.tool = Date().timeIntervalSince(found)
@@ -361,8 +373,15 @@ final class AgentServer {
                AgentTools.tools.contains(where: { $0.name == name }), let line = spent.line(name) {   // a tool's own name only: never text a caller made up
                 AgentServer.log.notice("\(line, privacy: .public)")
             }
-            if let answer { self.respond(connection, 200, json: answer) }
-            else { self.respond(connection, 202, "") }   // a notification: nothing to answer
+            // The person's words this call handed over count as given only once its answer has left: one the agent's
+            // helper no longer waited for puts them back, for the next call to carry.
+            let handed = AgentTools.takeHanded()
+            if let answer {
+                self.respond(connection, 200, json: answer) { sent in
+                    guard !sent || cancelled, !handed.isEmpty else { return }
+                    DispatchQueue.main.async { for (path, given) in handed { WorkStore.shared.undeliver(path, given) } }
+                }
+            } else { self.respond(connection, 202, "") }   // a notification: nothing to answer
         }
         if isSlow { slow.async(execute: run); return }
         router.async { [weak self] in
@@ -560,20 +579,28 @@ final class AgentServer {
         return diff == 0
     }
 
-    private func respond(_ connection: NWConnection, _ status: Int, json: [String: Any]) {
+    /// `sent` hears whether the answer left: not when the caller had gone (it closed the connection, or it failed).
+    private func respond(_ connection: NWConnection, _ status: Int, json: [String: Any], sent: ((Bool) -> Void)? = nil) {
         let data = (try? JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])) ?? Data("{}".utf8)
-        send(connection, status, "application/json", data)
+        send(connection, status, "application/json", data, sent: sent)
     }
 
     private func respond(_ connection: NWConnection, _ status: Int, _ text: String) {
         send(connection, status, "text/plain; charset=utf-8", Data(text.utf8))
     }
 
-    private func send(_ connection: NWConnection, _ status: Int, _ type: String, _ body: Data) {
+    private func send(_ connection: NWConnection, _ status: Int, _ type: String, _ body: Data, sent: ((Bool) -> Void)? = nil) {
         let reason = [200: "OK", 202: "Accepted", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 413: "Too Large"][status] ?? "Error"
         var out = Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n".utf8)
         out.append(body)
-        connection.send(content: out, completion: .contentProcessed { _ in connection.cancel() })
+        switch connection.state {
+        case .failed, .cancelled: sent?(false); return
+        default: break
+        }
+        connection.send(content: out, completion: .contentProcessed { error in
+            sent?(error == nil)
+            connection.cancel()
+        })
     }
 
     // MARK: The protocol

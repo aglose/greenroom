@@ -566,6 +566,17 @@ final class WorkStore {
         return (answer, comments)
     }
 
+    /// What one `deliver` gave, put back as not given: the answer that carried it never reached the agent (its helper
+    /// had given up waiting, or the harness's hook its few seconds). It is then handed over again, by the next call,
+    /// `feedback` or turn's end, instead of being lost while it said it had been given.
+    func undeliver(_ worktree: String, _ given: (answer: Work.Review?, comments: [Work.Comment])) {
+        let ids = Set(given.comments.map(\.id))
+        change(worktree) { w in
+            if given.answer != nil { w.review?.delivered = false }
+            for i in w.comments.indices where ids.contains(w.comments[i].id) { w.comments[i].delivered = nil; w.comments[i].via = nil }
+        }
+    }
+
     /// What `deliver` would hand over, in words, for an agent: the answer first, then each comment, a pinned one with
     /// its node. `pictures` are the files of the pinned ones' pictures, in order.
     /// `paths`: say where each picture is on disk (for a harness's hook, which carries words only).

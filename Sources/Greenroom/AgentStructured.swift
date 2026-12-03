@@ -16,6 +16,23 @@ extension AgentTools {
         return Thread.current.threadDictionary[structuredKey] as? [String: Any]
     }
 
+    // MARK: What the person said, handed over by this call
+
+    private static let handedKey = "greenroom.handed"
+
+    /// What a call handed over of the person's words (WorkStore.deliver), so it can be put back if its answer never
+    /// leaves (AgentServer). Called on the call's own thread.
+    static func handed(_ worktree: String, _ given: (answer: Work.Review?, comments: [Work.Comment])) {
+        var list = Thread.current.threadDictionary[handedKey] as? [(String, (answer: Work.Review?, comments: [Work.Comment]))] ?? []
+        list.append((worktree, given))
+        Thread.current.threadDictionary[handedKey] = list
+    }
+
+    static func takeHanded() -> [(String, (answer: Work.Review?, comments: [Work.Comment]))] {
+        defer { Thread.current.threadDictionary[handedKey] = nil }
+        return Thread.current.threadDictionary[handedKey] as? [(String, (answer: Work.Review?, comments: [Work.Comment]))] ?? []
+    }
+
     private static let string: [String: Any] = ["type": "string"]
     private static let integer: [String: Any] = ["type": "integer"]
     private static let number: [String: Any] = ["type": "number"]

@@ -437,6 +437,7 @@ extension AgentTools {
             }
         }
         let given = mainSync { WorkStore.shared.deliver(path, via: "review") }
+        if let given { AgentTools.handed(path, given) }
         if let given, given.answer != nil { return Self.blocks(given) }
         if let given {
             // A comment with no answer yet: the request stays open, and the session ready for review.
@@ -471,7 +472,8 @@ extension AgentTools {
         let (s, _) = try tied(connection)
         let path = s.worktree.path
         if args["all"] as? Bool == true {
-            let w = mainSync { () -> Work in _ = WorkStore.shared.deliver(path, via: "feedback"); return WorkStore.shared.work(path) }
+            let (given, w) = mainSync { (WorkStore.shared.deliver(path, via: "feedback"), WorkStore.shared.work(path)) }
+            if let given { AgentTools.handed(path, given) }   // on this call's thread, not the main one
             var lines: [String] = []
             if let r = w.review {
                 switch r.answer {
@@ -488,7 +490,9 @@ extension AgentTools {
             blocks[0] = ["type": "text", "text": lines.joined(separator: "\n")]
             return blocks
         }
-        guard let given = mainSync({ WorkStore.shared.deliver(path, via: "feedback") }) else {
+        let handed = mainSync { WorkStore.shared.deliver(path, via: "feedback") }
+        if let handed { AgentTools.handed(path, handed) }
+        guard let given = handed else {
             let waiting = mainSync { WorkStore.shared.work(path).reviewWaiting != nil }
             return text(waiting ? "nothing new: the person has not answered your review yet" : "nothing new from the person")
         }
@@ -502,6 +506,7 @@ extension AgentTools {
         var out: [[String: Any]] = []
         if let notice = takeNotice(s.worktree.path) { out.append(["type": "text", "text": "--- from Greenroom\n" + notice]) }
         if let given = mainSync({ WorkStore.shared.deliver(s.worktree.path, via: "tool answer") }) {
+            AgentTools.handed(s.worktree.path, given)
             var blocks = Self.blocks(given)
             if let first = blocks.first?["text"] as? String {
                 blocks[0] = ["type": "text", "text": "--- from the person at the Mac, in Greenroom\n" + first]
