@@ -626,9 +626,10 @@ enum RecipesCheck {
             let known = sessions.sessions
             let listsBefore = ghCalls().filter { $0.hasPrefix("gh run list") }.count
             let r1 = await Bases.resolve(base: .baseBranch, in: wsNow, sessions: known, store: store, worktree: worktree("b"))
-            var r1Key: String?
-            if case .build(let b) = r1 { r1Key = b.key }
-            expect(r1Key == ciKey && ghCalls().filter { $0.hasPrefix("gh run list") }.count == listsBefore, "the base branch: the merge base's stored build is taken first, CI is not asked")
+            // Any stored build of the merge base: since the artifact address and script (#207) stored several builds
+            // of that commit, the newest of them is taken, which need not be the first one GitHub gave.
+            func storedOfMain(_ r: BaseResolution) -> Bool { if case .build(let b) = r { return b.sha == mainSha && b.source == .ci }; return false }
+            expect(storedOfMain(r1) && ghCalls().filter { $0.hasPrefix("gh run list") }.count == listsBefore, "the base branch: the merge base's stored build is taken first, CI is not asked")
             let r2 = await Bases.resolve(base: .ref("main"), in: wsNow, sessions: known, store: store)
             let r3 = await Bases.resolve(base: .session(row("b")!.worktree.path), in: wsNow, sessions: known, store: store)
             let r4 = await Bases.resolve(base: .apk(fileApk), in: wsNow, sessions: known, store: store)
@@ -636,16 +637,14 @@ enum RecipesCheck {
             for r in [r2, r3, r4] { if case .build(let b) = r { keys.append(b.key) } else { keys.append(nil) } }
             var r4Source: Build.Source?
             if case .build(let b) = r4 { r4Source = b.source }
-            expect(keys == [ciKey, ciKey, keyOf(fileApk)] && r4Source == .file, "a branch, another session and an APK file resolve to builds (\(keys); session: \(r3); history \(store.history(of: row("b")!.worktree.path)))")
+            expect(storedOfMain(r2) && keys.dropFirst() == [ciKey, keyOf(fileApk)] && r4Source == .file, "a branch, another session and an APK file resolve to builds (\(keys); session: \(r3); history \(store.history(of: row("b")!.worktree.path)))")
             let r5 = await Bases.resolve(base: .ref("no-such-branch"), in: wsNow, sessions: known, store: store)
             var r5Why = ""
             if case .failed(let w) = r5 { r5Why = w }
             expect(r5Why.contains("No branch or commit called no-such-branch"), "an unknown branch fails plainly (\(r5Why))")
             write(ghState.appendingPathComponent("pr-44.json"), #"{"headRefOid":"\#(mainSha)","headRefName":"feature-z","title":"Same commit"}"# + "\n")
             let r6 = await Bases.resolve(base: .pullRequest(44), in: wsNow, sessions: known, store: store)
-            var r6Key: String?
-            if case .build(let b) = r6 { r6Key = b.key }
-            expect(r6Key == ciKey && ghCalls().contains("gh pr view 44 -R example/app --json headRefOid,headRefName,title,isCrossRepository,state,isDraft,url"), "a pull request number resolves through gh pr view, then to its commit's stored build")
+            expect(storedOfMain(r6) && ghCalls().contains("gh pr view 44 -R example/app --json headRefOid,headRefName,title,isCrossRepository,state,isDraft,url"), "a pull request number resolves through gh pr view, then to its commit's stored build")
             // A commit nobody has built: CI says no (unpushed), the worktree's APK is older than it: an offer, nothing started.
             let sessionsBefore = Set(known.map(\.worktree.path))
             let r7 = await Bases.resolve(base: .ref("feat-a"), in: wsNow, sessions: known, store: store)
