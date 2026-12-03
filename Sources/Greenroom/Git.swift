@@ -20,6 +20,8 @@ enum Git {
         var ahead: Int
         /// The newest of the head commit's date and the modified times of the changed files.
         var sourcesDate: Date?
+        /// The branch's upstream ("origin/main"), or nil with none: a push or fetch that moves it changes `ahead`.
+        var upstream: String? = nil
     }
 
     private static let git = URL(fileURLWithPath: "/usr/bin/git")
@@ -160,6 +162,7 @@ enum Git {
         async let aheadOut = run(["rev-list", "--count", "@{upstream}..HEAD"], in: worktree, lane: lane)   // fails with no upstream: 0
         async let dateOut = run(["log", "-1", "--format=%ct"], in: worktree, lane: lane)
         async let statusOut = run(["status", "--porcelain=v1", "-z"], in: worktree, lane: lane, timeout: 8)
+        async let upstreamOut = run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], in: worktree, lane: lane)   // fails with none
         let head = (await headOut?.trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
         let branch = await branchOut?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Freshly initialized repositories have an unborn HEAD (branch exists, no commits yet).
@@ -181,7 +184,9 @@ enum Git {
             let f = worktree.appendingPathComponent(rel)
             if let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d > (newest ?? .distantPast) { newest = d }
         }
-        return State(branch: branch?.isEmpty == false ? branch : nil, head: head, dirty: !changed.isEmpty, ahead: ahead, sourcesDate: newest)
+        let upstream = (await upstreamOut)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return State(branch: branch?.isEmpty == false ? branch : nil, head: head, dirty: !changed.isEmpty, ahead: ahead, sourcesDate: newest,
+                     upstream: upstream?.isEmpty == false ? upstream : nil)
     }
 
     /// The remote's default branch as it was last fetched (`origin/HEAD`), or nil when that is not known.
@@ -299,18 +304,54 @@ final class GitTurns: @unchecked Sendable {
     }
 }
 
-/// Reports, through FSEvents, when worktrees come or go, or when a worktree's `HEAD` or a branch moves: the
-/// repository's `.git` folder is watched and only those paths count. No polling.
+/// Reports, through FSEvents, what changed in a repository that the sidebar's rows show: worktrees came or went
+/// (`all`), a worktree's `HEAD` moved (`worktrees`, by path), a branch moved (`branches`), a remote's branch moved
+/// (`remotes`), or a worktree's index was written (`indexes`). The repository's `.git` folder is watched and nothing
+/// else in it counts. No polling.
+///
+/// It was "anything under `.git/worktrees/`" once, and each change read every worktree again: an agent's own `git
+/// status` rewrites its worktree's `index`, so with agents at work in a repository of 112 worktrees the sidebar ran a
+/// full `git status` in every one of them without a pause, five at a time (issue 208). Now each change names the
+/// worktrees it is about, and only those are read again.
 final class WorktreeWatcher {
+    struct Change: Equatable {
+        /// A worktree was added, moved or removed: the list is read again.
+        var all = false
+        /// Worktrees whose `HEAD` moved (checked out another branch, or a commit on a detached one), by path with
+        /// symlinks resolved, as `Git.worktrees` gives them.
+        var worktrees = Set<String>()
+        /// Branches that moved (a commit, a reset, a pull): the worktrees that have them checked out.
+        var branches = Set<String>()
+        /// A remote's branches that moved ("origin/main"; a push, a fetch): how far ahead of its upstream a branch is.
+        var remotes = Set<String>()
+        /// Worktrees whose index was written (by path, as `worktrees`): files added, or `git status` finding edits.
+        /// What it may change is whether the worktree has changes, so it is read again, but not at every write.
+        var indexes = Set<String>()
+        var isEmpty: Bool { !all && worktrees.isEmpty && branches.isEmpty && remotes.isEmpty && indexes.isEmpty }
+        mutating func formUnion(_ other: Change) {
+            all = all || other.all
+            worktrees.formUnion(other.worktrees)
+            branches.formUnion(other.branches)
+            remotes.formUnion(other.remotes)
+            indexes.formUnion(other.indexes)
+        }
+    }
+
     let repo: URL
-    /// On the main thread.
-    var onChange: (() -> Void)?
+    /// On `delivery` (the main thread unless a check says otherwise), at most once every 0.3 s, with all that changed since.
+    var onChange: ((Change) -> Void)?
 
     private var stream: FSEventStreamRef?
     private let queue = DispatchQueue(label: "greenroom-worktreewatch", qos: .utility)
+    private let delivery: DispatchQueue
     private var pending: DispatchWorkItem?
+    /// What changed since the last delivery. On `queue`.
+    private var gathered = Change()
 
-    init(repo: URL) { self.repo = repo }
+    init(repo: URL, delivery: DispatchQueue = .main) {
+        self.repo = repo
+        self.delivery = delivery
+    }
 
     deinit { stop() }
 
@@ -318,11 +359,15 @@ final class WorktreeWatcher {
     func start() -> Bool {
         guard stream == nil else { return true }
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
-        let callback: FSEventStreamCallback = { _, info, count, paths, _, _ in
+        let callback: FSEventStreamCallback = { _, info, count, paths, flags, _ in
             guard let info else { return }
             let me = Unmanaged<WorktreeWatcher>.fromOpaque(info).takeUnretainedValue()
             let list = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
-            me.changed(Array(list.prefix(count)))
+            // Events were dropped: what changed is not known, so all of it may have.
+            let lost = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
+                                               | kFSEventStreamEventFlagKernelDropped)
+            let dropped = (0..<count).contains { flags[$0] & lost != 0 }
+            me.changed(Array(list.prefix(count)), dropped: dropped)
         }
         let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer)
         let git = Git.commonDir(of: repo).resolvingSymlinksInPath().path
@@ -340,23 +385,83 @@ final class WorktreeWatcher {
             FSEventStreamRelease(s)
             stream = nil
         }
-        queue.sync { pending?.cancel(); pending = nil }
+        queue.sync { pending?.cancel(); pending = nil; gathered = Change() }
     }
 
-    /// Whether a path under `.git` says a worktree appeared, went, switched branch or got a commit.
-    static func matters(_ path: String) -> Bool {
-        if path.contains("/objects/") { return false }
-        if path.hasSuffix("/HEAD") || path.hasSuffix("/HEAD.lock") { return true }
-        if path.contains("/refs/heads/") { return true }
-        if path.contains("/worktrees/") { return true }
-        return false
+    /// What a path under the `.git` folder, given from that folder on (`worktrees/w1/HEAD`), says changed, or nil
+    /// for what the rows do not show: the logs, `FETCH_HEAD`, `ORIG_HEAD`, objects, the configuration, tags.
+    /// `worktreePath` reads a linked worktree's folder from its `gitdir` file. The main checkout is "".
+    static func change(at relative: String, worktreePath: (String) -> String?) -> Change? {
+        var parts = relative.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        // A ref's lock is the ref: git writes `x.lock` and renames it to `x`, or takes it while it moves another (a
+        // commit locks HEAD to move the branch). Not an index's: `git status` takes `index.lock` at every run and
+        // writes the index only when it found something to note, so only the index itself counts.
+        var locked = false
+        if let last = parts.last, last.hasSuffix(".lock") { parts[parts.count - 1] = String(last.dropLast(5)); locked = true }
+        var c = Change()
+        switch parts.first {
+        case "HEAD" where parts.count == 1:
+            c.worktrees = [""]
+        case "index" where parts.count == 1 && !locked:
+            c.indexes = [""]
+        case "refs" where parts.count > 2 && parts[1] == "heads":
+            c.branches = [parts.dropFirst(2).joined(separator: "/")]
+        case "refs" where parts.count > 3 && parts[1] == "remotes":
+            c.remotes = [parts.dropFirst(2).joined(separator: "/")]
+        case "reftable":
+            c.all = true   // refs in a reftable (`git init --ref-format=reftable`): which moved is not in the name
+        case "worktrees" where parts.count > 2 && parts[2] == "reftable":
+            c.all = true
+        case "worktrees" where parts.count == 3 && parts[2] == "gitdir":
+            c.all = true   // the file that says where a worktree is: written when it is added or moved, gone when it is
+        case "worktrees" where parts.count == 3 && parts[2] == "HEAD":
+            if let path = worktreePath(parts[1]) { c.worktrees = [path] } else { c.all = true }
+        case "worktrees" where parts.count == 3 && parts[2] == "index" && !locked:
+            guard let path = worktreePath(parts[1]) else { return nil }
+            c.indexes = [path]
+        default:
+            return nil
+        }
+        return c
+    }
+
+    /// The part of `path` inside the `.git` folder, or nil for the folder itself. FSEvents gives a path as the disk
+    /// has it (`/private/var/...`), which may not begin as the watched one does (`/var/...`); nothing inside `.git`
+    /// is itself called `.git`, so the last such folder is the one.
+    static func relative(_ path: String) -> String? {
+        guard let r = path.range(of: "/.git/", options: .backwards) else { return nil }
+        return String(path[r.upperBound...])
     }
 
     /// On the event queue.
-    private func changed(_ paths: [String]) {
-        guard paths.contains(where: Self.matters) else { return }
+    private func changed(_ paths: [String], dropped: Bool) {
+        let common = Git.commonDir(of: repo)
+        let main = repo.resolvingSymlinksInPath().path
+        var c = Change()
+        c.all = dropped
+        for path in paths {
+            guard let rel = Self.relative(path), var one = Self.change(at: rel, worktreePath: { name in
+                // "<worktree>/.git" and a newline: the worktree's folder, as `git worktree list` would give it. Relative
+                // to the file's own folder when git was asked for relative paths (`worktree.useRelativePaths`).
+                let admin = common.appendingPathComponent("worktrees/\(name)", isDirectory: true)
+                guard let text = try? String(contentsOf: admin.appendingPathComponent("gitdir"), encoding: .utf8) else { return nil }
+                let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let dotGit = line.hasPrefix("/") ? URL(fileURLWithPath: line) : URL(fileURLWithPath: line, relativeTo: admin).standardizedFileURL
+                return dotGit.deletingLastPathComponent().resolvingSymlinksInPath().path
+            }) else { continue }
+            if one.worktrees.remove("") != nil { one.worktrees.insert(main) }
+            if one.indexes.remove("") != nil { one.indexes.insert(main) }
+            c.formUnion(one)
+        }
+        guard !c.isEmpty else { return }
+        gathered.formUnion(c)
         pending?.cancel()
-        let item = DispatchWorkItem { [weak self] in DispatchQueue.main.async { self?.onChange?() } }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            let change = self.gathered
+            self.gathered = Change()
+            self.delivery.async { self.onChange?(change) }
+        }
         pending = item
         queue.asyncAfter(deadline: .now() + 0.3, execute: item)
     }

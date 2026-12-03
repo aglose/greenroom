@@ -33,6 +33,22 @@ final class SessionsController {
     private var refreshEpoch = 0
     private var refreshing = false
     private var refreshQueued = false
+    /// When the last full pass ended, and whether app activation asked for one since: activation reads every
+    /// worktree again a minute after the last pass at the soonest (`refreshWhenShown`).
+    private var lastPassEnded: Date?
+    private var lastPassStarted = Date.distantPast
+    private var passWanted = false
+    /// How many full passes have started: a row read again on its own is dropped when one started meanwhile.
+    private var passes = 0
+    /// Worktrees (paths) whose row is to be read again on its own (`reread`), and the gate of the read going, if one is.
+    private var stale = Set<String>()
+    private var rereadGate: ScanGate?
+    /// When each worktree was last read again for a write to its index, and those waiting for their turn
+    /// (`indexWritten`): at most once every `indexSpacing` seconds each.
+    private var indexRead: [String: Date] = [:]
+    private var indexWaiting = Set<String>()
+    private var indexTimer: DispatchWorkItem?
+    static let indexSpacing: TimeInterval = 30
     /// Thread-safe cancellation token for the current refresh scan's local APK filesystem walks.
     private final class ScanGate: @unchecked Sendable {
         private let lock = NSLock()
@@ -149,7 +165,7 @@ final class SessionsController {
             return event
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.refresh()   // edits made elsewhere (dirty files) are not watched; looking again when the app is shown is enough
+            self?.refreshWhenShown()
         }
         installBuilds()
         let claude = ClaudeSessions.shared   // W1: Claude Code's sessions, behind the switch in Settings
@@ -632,6 +648,7 @@ final class SessionsController {
         if supersede {
             refreshEpoch += 1
             activeScanGate?.cancelAll()
+            rereadGate?.cancelAll()
             refreshing = false
             refreshQueued = false
         } else if refreshing {
@@ -639,6 +656,10 @@ final class SessionsController {
             return
         }
         refreshing = true
+        passes += 1
+        lastPassStarted = Date()
+        stale = []   // this pass reads them
+        passWanted = false   // and what activation asked for
         let epoch = refreshEpoch
         let gate = ScanGate()
         activeScanGate = gate
@@ -672,9 +693,7 @@ final class SessionsController {
                 for ws in spaces {
                     if gate.isSuperseded { break }   // a newer refresh reads it all again: this one's answer is dropped
                     if !ws.skipLocalAPKScan { _ = AndroidProject.isApp(ws.root) }
-                    let wsModule = ws.module
                     let wsRootPath = ws.root.path
-                    let skipLocalScan = ws.skipLocalAPKScan
                     let list = await Git.worktrees(of: ws.root, lane: .scan)
                     if list.isEmpty {
                         complete = false   // git failed, or the repository moved: do not judge by it
@@ -694,38 +713,19 @@ final class SessionsController {
                     // Scan each workspace's worktrees concurrently so multi-worktree / monorepo scans do not stall, a few
                     // at a time: all of them at once (86 worktrees) was hundreds of git calls and 86 walks of the
                     // disk, which left the agents' own calls waiting for minutes (issue 112).
-                    let results = await withTaskGroup(of: (Int, Session).self) { group -> [(Int, Session)] in
+                    let results = await withTaskGroup(of: (Int, Session?).self) { group -> [(Int, Session)] in
                         var waiting = worktrees.enumerated().makeIterator()
                         func addNext() {
                             guard !gate.isSuperseded, let (idx, wt) = waiting.next() else { return }
                             group.addTask {
-                                let path = wt.path
-                                async let outputsTask: Session.Outputs? = skipLocalScan ? nil : Task.detached(priority: .utility) {
-                                    SessionStore.newestAPK(in: path, module: wsModule, shouldCancel: { gate.isCancelled(workspace: wsRootPath) })
-                                }.value
-                                async let stateTask = Git.state(of: path, lane: .scan)
-                                let (outputs, state) = await (outputsTask, stateTask)
-                                if let state {
-                                    return (idx, Session(worktree: path, workspace: ws.root, branch: state.branch, head: state.head,
-                                                         dirty: state.dirty, ahead: state.ahead, agent: nil, build: known[path.path],
-                                                         simulator: nil, outputs: outputs, sourcesDate: state.sourcesDate))
-                                } else if var old = before.first(where: { $0.worktree.path == path.path }) {
-                                    // One failed call (a lock, a busy disk) must not drop the row, and with it the simulator's.
-                                    old.outputs = outputs
-                                    old.build = known[path.path]
-                                    return (idx, old)
-                                } else {
-                                    // Unborn HEAD or transient git failure: still list the worktree from `git worktree list`.
-                                    let head = wt.head.allSatisfy({ $0 == "0" }) ? "" : wt.head
-                                    return (idx, Session(worktree: path, workspace: ws.root, branch: wt.branch, head: head,
-                                                         dirty: false, ahead: 0, agent: nil, build: known[path.path],
-                                                         simulator: nil, outputs: outputs, sourcesDate: nil))
-                                }
+                                let old = before.first(where: { $0.worktree.path == wt.path.path })
+                                return (idx, await Self.read(wt.path, of: ws, build: known[wt.path.path], old: old, listed: wt,
+                                                             cancelled: { gate.isCancelled(workspace: wsRootPath) }))
                             }
                         }
                         for _ in 0..<Git.scanWidth { addNext() }
                         var collected: [(Int, Session)] = []
-                        for await item in group { collected.append(item); addNext() }
+                        for await item in group { if let s = item.1 { collected.append((item.0, s)) }; addNext() }
                         return collected
                     }
                     for (_, session) in results.sorted(by: { $0.0 < $1.0 }) {
@@ -738,12 +738,14 @@ final class SessionsController {
             await bases.value   // main's rows below are of the base as it was put right
             guard epoch == self.refreshEpoch else { return }
             self.refreshing = false
+            self.lastPassEnded = Date()
             self.scanningWorkspaces = []
             self.activeScanGate = nil
             var live = scanned.live
             let complete = scanned.complete
             let all = scanned.all
             if complete { for old in before where !live.contains(old.worktree.path) { self.evidence.forget(worktree: old.worktree.path); WorkStore.shared.forget(old.worktree.path) } }
+            if complete { self.indexRead = self.indexRead.filter { live.contains($0.key) } }
             self.sessions = self.attachPulls(ClaudeSessions.shared.attach(all))
             self.refreshPulls(for: spaces)
             self.watch(all)
@@ -766,7 +768,170 @@ final class SessionsController {
             if self.refreshQueued {
                 self.refreshQueued = false
                 self.refresh()
+            } else {
+                self.reread([])   // what changed while this pass was going, which it may have read before
             }
+            if self.passWanted { self.passAfterSpacing() }
+        }
+    }
+
+    /// One worktree's row, read from git and its Gradle outputs. A failed read keeps `old`, or else lists the
+    /// worktree as `git worktree list` gave it (`listed`).
+    private static func read(_ path: URL, of ws: Workspace, build: Build?, old: Session?, listed: Git.Worktree?,
+                             cancelled: @escaping @Sendable () -> Bool) async -> Session? {
+        let module = ws.module
+        async let outputsTask: Session.Outputs? = ws.skipLocalAPKScan ? nil : Task.detached(priority: .utility) {
+            SessionStore.newestAPK(in: path, module: module, shouldCancel: cancelled)
+        }.value
+        async let stateTask = Git.state(of: path, lane: .scan)
+        let (outputs, state) = await (outputsTask, stateTask)
+        if let state {
+            return Session(worktree: path, workspace: ws.root, branch: state.branch, head: state.head, dirty: state.dirty,
+                           ahead: state.ahead, agent: nil, build: build, simulator: nil, outputs: outputs, sourcesDate: state.sourcesDate,
+                           upstream: state.upstream)
+        } else if var old {
+            // One failed call (a lock, a busy disk) must not drop the row, and with it the simulator's.
+            old.outputs = outputs
+            old.build = build
+            return old
+        } else if let wt = listed {
+            // Unborn HEAD or transient git failure: still list the worktree from `git worktree list`.
+            let head = wt.head.allSatisfy({ $0 == "0" }) ? "" : wt.head
+            return Session(worktree: path, workspace: ws.root, branch: wt.branch, head: head, dirty: false, ahead: 0,
+                           agent: nil, build: build, simulator: nil, outputs: outputs, sourcesDate: nil)
+        }
+        return nil
+    }
+
+    /// Reads again only the rows of `paths` (and of any left waiting), not every worktree: what a commit, a checkout
+    /// or a build in one worktree changes. With 112 worktrees a full pass took minutes, and running one at every such
+    /// event kept `git status` going in five of them at once without a pause (issue 208). While a full pass is going
+    /// they wait for its end, as it may have read them before they changed; a pass that starts during the read
+    /// reads them after it, and the read's answer is dropped.
+    func reread(_ paths: Set<String>) {
+        stale.formUnion(paths)
+        guard !refreshing, rereadGate == nil, !stale.isEmpty else { return }
+        let wanted = sessions.filter { stale.contains($0.worktree.path) }
+        stale = []
+        guard !wanted.isEmpty else { return }   // not a row (main's own build folder, a worktree a pass is to list)
+        let gate = ScanGate()
+        rereadGate = gate
+        let pass = passes
+        let spaces = workspaces
+        let known = builds
+        Task { @MainActor in
+            let read = await Task.detached(priority: .userInitiated) { () -> [Session] in
+                // A few at a time, as a pass reads them: a fetch can move the upstreams of dozens (issue 112).
+                await withTaskGroup(of: Session?.self) { group in
+                    var waiting = wanted.makeIterator()
+                    func addNext() {
+                        guard !gate.isSuperseded, let s = waiting.next() else { return }
+                        guard let ws = spaces.first(where: { $0.root.path == s.workspace.path }) else { addNext(); return }
+                        let root = ws.root.path
+                        group.addTask { await Self.read(s.worktree, of: ws, build: known[s.worktree.path], old: s, listed: nil,
+                                                        cancelled: { gate.isCancelled(workspace: root) }) }
+                    }
+                    for _ in 0..<Git.scanWidth { addNext() }
+                    var out: [Session] = []
+                    for await s in group { if let s { out.append(s) }; addNext() }
+                    return out
+                }
+            }.value
+            if self.rereadGate === gate { self.rereadGate = nil }
+            guard pass == self.passes, !gate.isSuperseded else { self.reread([]); return }
+            var all = self.sessions
+            var changed = Set<String>()
+            for s in read {
+                guard let i = all.firstIndex(where: { $0.worktree.path == s.worktree.path }) else { continue }   // gone meanwhile
+                all[i] = s
+                changed.insert(s.workspace.path)
+            }
+            if !changed.isEmpty {
+                self.sessions = self.attachPulls(ClaudeSessions.shared.attach(all))
+                self.onChange?()
+                // What a pass also does when it ends, each at most every few minutes: a pushed branch's pull request,
+                // and main's own build once main moved.
+                self.refreshPulls(for: spaces.filter { changed.contains($0.root.path) })
+                self.mainBuilds.ensureAll()
+            }
+            self.reread([])
+        }
+    }
+
+    /// What a repository's watcher saw: worktrees added or removed read every worktree again; a `HEAD`, a branch or
+    /// an upstream that moved reads only the worktrees that have it; a written index reads its worktree, not at once
+    /// at every write (`indexWritten`).
+    private func gitChanged(_ change: WorktreeWatcher.Change, in root: URL) {
+        guard let paths = Self.worktrees(for: change, among: sessions.filter { $0.workspace.path == root.path }) else { refresh(); return }
+        reread(paths)
+        indexWritten(change.indexes.subtracting(paths))
+    }
+
+    /// The worktrees (paths) a change names, among `rows`, apart from those whose index was written; nil when every
+    /// worktree is to be read again.
+    static func worktrees(for change: WorktreeWatcher.Change, among rows: [Session]) -> Set<String>? {
+        if change.all { return nil }
+        var paths = change.worktrees
+        for s in rows {
+            if let b = s.branch, change.branches.contains(b) { paths.insert(s.worktree.path) }
+            // Its upstream moved; or, with none known yet, a remote's branch of its name did (its first `push -u`).
+            if let up = s.upstream, change.remotes.contains(up) { paths.insert(s.worktree.path) }
+            if s.upstream == nil, let b = s.branch, change.remotes.contains(where: { $0.split(separator: "/", maxSplits: 1).last.map(String.init) == b }) {
+                paths.insert(s.worktree.path)
+            }
+        }
+        return paths
+    }
+
+    /// Worktrees whose index was written: each read again at once, or `indexSpacing` seconds after its last such
+    /// read. An agent at work writes its index at every `git add` and at most of its `git status` runs, and each read
+    /// is a whole `git status` of the worktree, which in a large repository walks every folder of it.
+    private func indexWritten(_ paths: Set<String>) {
+        let now = Date()
+        let (due, later) = Self.due(paths, read: &indexRead, now: now)
+        indexWaiting.formUnion(later)
+        reread(due)
+        guard !indexWaiting.isEmpty, indexTimer == nil else { return }
+        let soonest = indexWaiting.compactMap { indexRead[$0] }.min() ?? now
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.indexTimer = nil
+            let waiting = self.indexWaiting
+            self.indexWaiting = []
+            self.indexWritten(waiting)
+        }
+        indexTimer = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, Self.indexSpacing - now.timeIntervalSince(soonest)), execute: item)
+    }
+
+    /// Which of `paths` are read again now (stamped in `read`), and which wait: those read less than `indexSpacing`
+    /// seconds ago.
+    static func due(_ paths: Set<String>, read: inout [String: Date], now: Date) -> (now: Set<String>, later: Set<String>) {
+        var due = Set<String>(), later = Set<String>()
+        for p in paths {
+            if let last = read[p], now.timeIntervalSince(last) < indexSpacing { later.insert(p) } else { read[p] = now; due.insert(p) }
+        }
+        return (due, later)
+    }
+
+    /// App activation. Edits made elsewhere are not all watched (a file saved by an editor, with no git run): the
+    /// worktrees are looked at again when the app is shown. But not within a minute of the last pass, so switching
+    /// between apps does not keep a pass over every worktree going (issue 208): then, or while one is going, one
+    /// pass follows a minute after it.
+    private func refreshWhenShown() {
+        if !refreshing, lastPassEnded.map({ Date().timeIntervalSince($0) >= 60 }) ?? true { refresh(); return }
+        if refreshing, Date().timeIntervalSince(lastPassStarted) < 5 { return }   // it has just begun (the app's launch)
+        guard !passWanted else { return }
+        passWanted = true
+        if !refreshing { passAfterSpacing() }   // else when the pass ends
+    }
+
+    private func passAfterSpacing() {
+        let wait = 60 - (lastPassEnded.map { Date().timeIntervalSince($0) } ?? 60)
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(1, wait)) { [weak self] in
+            guard let self, self.passWanted else { return }
+            self.passWanted = false
+            if !self.refreshing { self.refresh() }   // one going started after it was asked for
         }
     }
 
@@ -985,16 +1150,23 @@ final class SessionsController {
     // MARK: Builds
 
     private func record(apk: URL, for session: Session) {
-        let store = self.store, sha = session.head, ref = session.branch, dirty = session.dirty, path = session.worktree.path
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let build = store.record(apk: apk, source: .local, sha: sha, ref: ref, dirty: dirty) else { return }
-            store.note(build: build.key, of: path)
-            DispatchQueue.main.async {
-                // Builds are filed on a concurrent queue and may arrive reversed: the newer one stays.
-                if let have = self?.builds[path], have.date > build.date { return }
-                self?.builds[path] = build
-                self?.onChange?()
-                self?.buildArrivedForEvidence(path, build)
+        let store = self.store, path = session.worktree.path, worktree = session.worktree
+        Task { @MainActor [weak self] in
+            // The worktree as it is now: its row may be some seconds behind (an index written is read again at
+            // most every `indexSpacing` seconds, issue 208), and a build of uncommitted code filed as clean would
+            // stand for its commit.
+            let now = await Git.state(of: worktree)
+            let sha = now?.head ?? session.head, ref = now.map(\.branch) ?? session.branch, dirty = now?.dirty ?? session.dirty
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                guard let build = store.record(apk: apk, source: .local, sha: sha, ref: ref, dirty: dirty) else { return }
+                store.note(build: build.key, of: path)
+                DispatchQueue.main.async {
+                    // Builds are filed on a concurrent queue and may arrive reversed: the newer one stays.
+                    if let have = self?.builds[path], have.date > build.date { return }
+                    self?.builds[path] = build
+                    self?.onChange?()
+                    self?.buildArrivedForEvidence(path, build)
+                }
             }
         }
     }
@@ -1005,7 +1177,8 @@ final class SessionsController {
         for (path, w) in watchers where !roots.contains(path) { w.stop(); watchers[path] = nil }
         for ws in workspaces where watchers[ws.root.path] == nil {
             let w = WorktreeWatcher(repo: ws.root)
-            w.onChange = { [weak self] in self?.refresh() }
+            let root = ws.root
+            w.onChange = { [weak self] change in self?.gitChanged(change, in: root) }
             if w.start() { watchers[ws.root.path] = w }
         }
         let skippedRoots = Set(workspaces.filter(\.skipLocalAPKScan).map(\.root.path))
@@ -1023,6 +1196,7 @@ final class SessionsController {
     /// Stops any in-flight local APK scan for `root` immediately and enables `skipLocalAPKScan` so local search stays off.
     func stopLocalSearch(for root: URL) {
         activeScanGate?.cancel(workspace: root.path)
+        rereadGate?.cancel(workspace: root.path)
         scanningWorkspaces.remove(root.path)
         setSkipLocalAPKScan(true, for: root, silent: true)
         workbench?.toast.show("Stopped local APK search for \(root.lastPathComponent). Link a local APK or configure a PR APK script instead.")
@@ -1248,7 +1422,7 @@ final class SessionsController {
            Self.modified(file) > launched[session.slot] ?? .distantPast {
             reload(old, of: session, to: file)
         }
-        refresh()
+        reread([session.worktree.path])   // its outputs; the other worktrees did not change
     }
 
     /// The one place a session's simulator is replaced by a new build of it (same options, same data slot). Where hot
@@ -1293,7 +1467,7 @@ final class SessionsController {
            old.apk.resolvingSymlinksInPath().path != build.apk.resolvingSymlinksInPath().path {
             reload(old, of: session, to: build.apk)
         }
-        refresh()
+        reread([path])   // its build; the other worktrees did not change
     }
 
     // MARK: Evidence

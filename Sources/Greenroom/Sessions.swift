@@ -142,6 +142,8 @@ struct Session {
     /// the newest source change (the head commit's date or a changed file's), to tell whether it is stale.
     var outputs: Outputs?
     var sourcesDate: Date?
+    /// The branch's upstream ("origin/main"), or nil with none (`Git.State.upstream`).
+    var upstream: String? = nil
 
     struct Outputs: Equatable {
         var apk: URL
