@@ -379,8 +379,20 @@ extension AgentTools {
         // Only a folder of the worktree, its links followed: the app writes no file an agent names elsewhere
         // (docs/AGENTS-INTERFACE.md, "What an agent cannot do"), and an absolute folder anywhere was taken, its files
         // of these names replaced.
-        let realRoot = s.worktree.resolvingSymlinksInPath().standardizedFileURL.path
-        let real = folder.resolvingSymlinksInPath().standardizedFileURL.path
+        // realpath of the deepest folder that is there, then the rest: Foundation's own resolving drops "/private"
+        // only from a path that exists, so a folder not made yet and its worktree disagreed.
+        func realPath(_ url: URL) -> String {
+            var head = url.standardizedFileURL, tail: [String] = []
+            while !FileManager.default.fileExists(atPath: head.path), head.path != "/" { tail.insert(head.lastPathComponent, at: 0); head.deleteLastPathComponent() }
+            let resolved = head.path.withCString { p -> String in
+                guard let r = realpath(p, nil) else { return head.path }
+                defer { free(r) }
+                return String(cString: r)
+            }
+            return ([resolved] + tail).joined(separator: "/").replacingOccurrences(of: "//", with: "/")
+        }
+        let realRoot = realPath(s.worktree)
+        let real = realPath(folder)
         let inside = real.hasPrefix(realRoot + "/")
         guard inside else {
             throw Failure(message: "folder \(ScreenNode.quote(given)) is outside the worktree: evidence is written only in it (default greenroom-evidence); copy the files elsewhere yourself")
