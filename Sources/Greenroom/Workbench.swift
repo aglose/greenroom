@@ -1987,9 +1987,16 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     func goThere(_ screen: MapScreen, _ map: ScreenMapData, session: Session? = nil, done: ((Bool) -> Void)? = nil) {
         if let session {
             if sessions.simulator(for: session) == nil { sessions.activate(session) }
-            if let sessionSim = sessions.simulator(for: session) {
-                select(sessionSim)
+            guard let sessionSim = sessions.simulator(for: session) else {
+                // Not started yet (its data still held by one closing, no build yet, the launch sheet up): another
+                // device's app must not be sent this route.
+                // A build under way has said so already ("it opens when it is ready").
+                if !sessions.buildQueue.isBuilding(session.worktree.path) {
+                    toast.show("\(session.title)'s simulator is starting: Go There again once it is up", problem: true)
+                }
+                done?(false); return
             }
+            select(sessionSim)
         }
         guard let initialSim = (session.flatMap { sessions.simulator(for: $0) }) ?? selected ?? Engine.shared.simulators.first(where: { $0.isAlive }) else {
             toast.show("Open the app first: the route is replayed on a running device", problem: true); done?(false); return
@@ -2800,7 +2807,6 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         table.delegate = self
         table.target = self
         table.action = #selector(rowClicked)
-        table.doubleAction = #selector(rowDoubleClicked)
         let menu = NSMenu()
         menu.addItem(withTitle: "Close Simulator", action: #selector(closeClicked), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Mark as Reviewed", action: #selector(markReviewedClicked), keyEquivalent: "").target = self
@@ -3067,28 +3073,33 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         if case .recent(let url) = clicked { open(url) }
     }
 
-    @objc private func rowDoubleClicked() {
-        let row = table.clickedRow
-        guard row >= 0, row < rows.count else { return }
-        if case .recent(let url) = rows[row] { open(url) }
-    }
-
     /// The row's context menu: a session's row gets Build, Build with and the log in front (SessionsController).
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.items.filter { $0.tag == 77 }.forEach { menu.removeItem($0) }
         let row = table.clickedRow
-        guard row >= 0, row < rows.count else { return }
+        let fixed: [Selector] = [#selector(closeClicked), #selector(markReviewedClicked), #selector(reopenClicked), #selector(openAgentClicked),
+                                 #selector(removeSessionClicked), #selector(removeRepositoryClicked)]
+        // Below the last row nothing is clicked: none of them would do anything (they showed what the last row left).
+        guard row >= 0, row < rows.count else {
+            for item in menu.items where item.action.map(fixed.contains) == true { item.isHidden = true }
+            return
+        }
+        // Each shown only on a row its action does something for: on a Recent, Review or Running row they did nothing.
+        let clicked = rows[row]
+        func shown(_ action: Selector) -> Bool {
+            switch clicked {
+            case .session: return true
+            case .simulator, .pull: return action == #selector(closeClicked)
+            case .main: return action == #selector(closeClicked) || action == #selector(removeRepositoryClicked)
+            case .suggestion: return action == #selector(removeSessionClicked)
+            case .sessionsHeader, .repository, .addSession: return action == #selector(removeRepositoryClicked)
+            default: return false
+            }
+        }
+        for item in menu.items where item.action.map(fixed.contains) == true { item.isHidden = !shown(item.action!) }
         if let open = menu.items.first(where: { $0.action == #selector(openAgentClicked) }) {
             if case .session(let s) = rows[row], let agent = s.displayAgent ?? s.agent { open.title = "Open in \(agent.appName)" } else { open.title = "Open the Agent's App" }
         }
-        // Main's row, headers and the empty placeholder are not worktrees: hide session-only actions on them.
-        var isMain = false
-        var isWorkspaceOnly = false
-        if case .main = rows[row] { isMain = true }
-        if case .sessionsHeader = rows[row] { isWorkspaceOnly = true }
-        if case .addSession = rows[row] { isWorkspaceOnly = true }
-        if case .repository = rows[row] { isWorkspaceOnly = true }
-        for item in menu.items where [#selector(openAgentClicked), #selector(removeSessionClicked)].contains(item.action) { item.isHidden = isMain || isWorkspaceOnly }
         // "Mark as Reviewed": only on a session that is ready for review.
         for item in menu.items where item.action == #selector(markReviewedClicked) {
             if case .session(let s) = rows[row], sessions.attention(of: s).group == .ready { item.isHidden = false } else { item.isHidden = true }
@@ -3097,7 +3108,6 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         for item in menu.items where item.action == #selector(reopenClicked) {
             if case .session(let s) = rows[row], sessions.isCompleted(s) { item.isHidden = false } else { item.isHidden = true }
         }
-        for item in menu.items where item.action == #selector(closeClicked) { item.isHidden = isWorkspaceOnly }
         var items: [NSMenuItem] = []
         if case .session(let session) = rows[row] { items = sessions.buildMenuItems(for: session) + [.separator()] }
         else if case .pull(let pull) = rows[row] { items = sessions.pullMenuItems(for: pull) + [.separator()] }
