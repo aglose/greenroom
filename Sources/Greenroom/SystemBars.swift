@@ -59,6 +59,31 @@ struct SystemBars: Equatable {
     ]
 }
 
+/// Whether Greenroom draws each bar over the app (Settings > General). Off, the app still leaves the bar's room, as
+/// the device has it: only the drawing goes. The Device pane's Status bar and Navigation bar take a bar from one
+/// device, its room too. Kept apart in a check (CheckedDefault), and stored as "hide" so a new install shows both.
+enum SystemBarsShown {
+    static let changed = Notification.Name("GreenroomSystemBarsShownChanged")
+    private static let hideStatusKey = "hideStatusBar", hideNavKey = "hideGestureBar"
+
+    static var status: Bool {
+        get { !CheckedDefault.bool(hideStatusKey) }
+        set { CheckedDefault.set(!newValue, hideStatusKey); NotificationCenter.default.post(name: changed, object: nil) }
+    }
+    static var nav: Bool {
+        get { !CheckedDefault.bool(hideNavKey) }
+        set { CheckedDefault.set(!newValue, hideNavKey); NotificationCenter.default.post(name: changed, object: nil) }
+    }
+
+    /// `bars` less what the person chose not to see; a backgrounded app's cover stays.
+    static func filter(_ bars: SystemBars?) -> SystemBars? {
+        guard var bars else { return nil }
+        if !status { bars.status = 0 }
+        if !nav { bars.nav = 0 }
+        return bars
+    }
+}
+
 extension Simulator {
     /// Asks the engine for its bars a few times after a command that may have changed them: an app takes its Back a few
     /// to tens of milliseconds, and an app's new screen sets its bars as it is drawn. A later command starts the asking
@@ -99,6 +124,8 @@ final class SystemBarsLayer: CALayer {
     private let coverHint = CATextLayer()
     private var shown: (bars: SystemBars, size: CGSize, device: CGSize, name: String, scale: CGFloat, corner: CGFloat)?
     private var styled: (dark: Bool, size: CGFloat)?
+    /// What is drawn now, for a check: the status bar, the handle.
+    var drawn: (status: Bool, handle: Bool) { (!isHidden && !statusLayer.isHidden, !isHidden && !handleLayer.isHidden) }
 
     override init() {
         super.init()
@@ -148,7 +175,9 @@ final class SystemBarsLayer: CALayer {
         let W = size.width, H = size.height
         // simwindow.m's proportions, for a 24 dp bar: a 12 pt clock, a 24×12 battery and a 15×11 Wi-Fi 16 pt from the
         // edge, a 108×4 handle. Here everything is in steps of the bar, which is 24 points at a density of 1.
-        let u = (sh > 0 ? sh : nh) / 24
+        // Points per dp. Both bars may be away (the device has none, the app hid them, or Settings): the cover still
+        // needs one, and a phone is about 411 dp wide.
+        let u = sh > 0 ? sh / 24 : nh > 0 ? nh / 24 : W / 411
         // In from the screen's rounded corners, as a phone's status bar is: at 16 dp the clock's first digit was cut
         // off by the corner of a phone drawn with large ones.
         let side = max(16 * u, cornerRadius * 0.55)

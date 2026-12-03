@@ -136,7 +136,10 @@ final class SimulatorView: NSView {
     private let outlineLayer = CAShapeLayer()
     /// The status bar and gesture handle over the app, and the cover of an app in the background (SystemBars.swift).
     private let barsLayer = SystemBarsLayer()
+    /// What of the bars is drawn now (SystemBarsCheck).
+    var barsDrawn: (status: Bool, handle: Bool) { barsLayer.drawn }
     private var clockObserver: NSObjectProtocol?
+    private var shownObserver: NSObjectProtocol?
     /// Whether this view holds the bars' clock (SystemBarsClock): while it draws a status bar.
     private var usesClock = false {
         didSet { if usesClock != oldValue { SystemBarsClock.use(usesClock) } }
@@ -176,6 +179,7 @@ final class SimulatorView: NSView {
         if let o = flushObserver { NotificationCenter.default.removeObserver(o) }
         if let o = highlightObserver { NotificationCenter.default.removeObserver(o) }
         if let o = clockObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = shownObserver { NotificationCenter.default.removeObserver(o) }
         if usesClock { SystemBarsClock.use(false) }
     }
 
@@ -228,6 +232,9 @@ final class SimulatorView: NSView {
         for l in [ringLayer, rimLayer, bezelLayer, placeholderLayer, display, barsLayer, hingeLayer, cameraLayer] { layer?.addSublayer(l) }
         clockObserver = NotificationCenter.default.addObserver(forName: SystemBarsClock.tick, object: nil, queue: .main) { [weak self] _ in
             self?.barsLayer.updateClock()
+        }
+        shownObserver = NotificationCenter.default.addObserver(forName: SystemBarsShown.changed, object: nil, queue: .main) { [weak self] _ in
+            self?.needsLayout = true
         }
 
         message.font = .systemFont(ofSize: 15, weight: .medium)
@@ -677,7 +684,7 @@ final class SimulatorView: NSView {
         for l in [rimLayer, bezelLayer, cameraLayer, hingeLayer, display] as [CALayer] { l.isHidden = !hasDevice }
         barsLayer.frame = r
         barsLayer.cornerRadius = screenR
-        let bars = waitingForFirstFrame ? nil : simulator?.bars
+        let bars = waitingForFirstFrame ? nil : SystemBarsShown.filter(simulator?.bars)
         barsLayer.show(bars, size: r.size, device: simulator?.deviceSize ?? .zero, name: simulator?.effectiveLabel ?? "",
                        scale: window?.backingScaleFactor ?? 2)
         usesClock = (bars?.status ?? 0) > 0 && window != nil

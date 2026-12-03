@@ -4,7 +4,8 @@ extension AppDelegate {
     /// `Greenroom --bars-check DIR APK`: opens the app and checks what SystemBars.swift draws over it: the status bar and
     /// the gesture handle as the engine says them, a bar the `bars` command takes away, Back by a swipe in from the
     /// screen's left edge, the cover of an app that went to the background that way, and a click that brings it back.
-    /// Captures the window with the bars, and with the cover, in DIR. Prints one `[greenroom] bars:` line per step and
+    /// Then turns each bar's drawing off in Settings > General and on again. Captures the window with the bars, with the
+    /// cover and with both bars off, and the Settings window, in DIR. Prints one `[greenroom] bars:` line per step and
     /// exits 1 when one failed.
     func barsCheckIfAsked() {
         let args = CommandLine.arguments
@@ -32,6 +33,12 @@ extension AppDelegate {
         }
         func capture(_ name: String) async {
             await withCheckedContinuation { done in captureWindow(to: dir.appendingPathComponent(name)) { done.resume() } }
+        }
+        func captureOther(_ w: NSWindow, to file: URL) {
+            typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+            guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+                  let image = unsafeBitCast(sym, to: Capture.self)(.null, 8, UInt32(w.windowNumber), 9)?.takeRetainedValue() else { return }
+            try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
         }
         func view() -> SimulatorView? {
             func find(_ v: NSView) -> SimulatorView? {
@@ -78,6 +85,23 @@ extension AppDelegate {
             // A click on the cover brings it back.
             drag(v, from: CGPoint(x: 0.5, y: 0.5), to: CGPoint(x: 0.5, y: 0.5))
             step(await until(5) { sim.bars?.background == false }, "a click on the cover brings the app back")
+            // Settings > General can take either bar's drawing away, and give it back.
+            SystemBarsShown.status = false
+            v.layoutSubtreeIfNeeded()
+            step(!v.barsDrawn.status && v.barsDrawn.handle, "Settings' Show the status bar, off: the status bar is not drawn, the handle is")
+            SystemBarsShown.nav = false
+            v.layoutSubtreeIfNeeded()
+            step(!v.barsDrawn.status && !v.barsDrawn.handle, "Show the gesture bar, off: neither is drawn")
+            SettingsWindow.shared.show(tab: .general, activate: false)
+            SettingsWindow.shared.window?.setContentSize(NSSize(width: 760, height: 1000))   // both switches in the picture
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            await capture("3-bars-off.png")
+            if let w = SettingsWindow.shared.window { captureOther(w, to: dir.appendingPathComponent("4-settings.png")) }
+            SettingsWindow.shared.window?.close()
+            SystemBarsShown.status = true
+            SystemBarsShown.nav = true
+            v.layoutSubtreeIfNeeded()
+            step(v.barsDrawn.status && v.barsDrawn.handle, "both on again: both are drawn")
             // A drag from the edge that goes down is the app's, not Back.
             drag(v, from: CGPoint(x: 0.01, y: 0.3), to: CGPoint(x: 0.02, y: 0.6))
             try? await Task.sleep(nanoseconds: 1_500_000_000)
