@@ -2829,7 +2829,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         menu.addItem(withTitle: "Remove from Sidebar", action: #selector(removeSessionClicked), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Remove Repository from Sessions", action: #selector(removeRepositoryClicked), keyEquivalent: "").target = self
         menu.delegate = self
-        sessions.evidence.menuItems().forEach(menu.addItem)   // Walk Again, Stop Walking, ... (Evidence.swift)
+        // Walk Again, Stop Walking, ... (Evidence.swift), tagged: they act on a session's row and are hidden on others.
+        sessions.evidence.menuItems().forEach { $0.tag = 78; menu.addItem($0) }
         table.menu = menu
         table.registerForDraggedTypes([.fileURL])   // a folder dropped here is a repository to add
 
@@ -3095,9 +3096,13 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                                  #selector(removeSessionClicked), #selector(removeRepositoryClicked)]
         // Below the last row nothing is clicked: none of them would do anything (they showed what the last row left).
         guard row >= 0, row < rows.count else {
-            for item in menu.items where item.action.map(fixed.contains) == true { item.isHidden = true }
+            for item in menu.items where item.action.map(fixed.contains) == true || item.tag == 78 { item.isHidden = true }
             return
         }
+        var isSession = false
+        if case .session = rows[row] { isSession = true }
+        // A row with nothing for them (Recent, a group's header, a repository) showed all fifteen, greyed out.
+        for item in menu.items where item.tag == 78 { item.isHidden = !isSession }
         // Each shown only on a row its action does something for: on a Recent, Review or Running row they did nothing.
         let clicked = rows[row]
         func shown(_ action: Selector) -> Bool {
@@ -3128,6 +3133,75 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         else if case .main(let m) = rows[row] { items = sessions.mainMenuItems(m) + [.separator()] }
         else { return }
         for (i, item) in items.enumerated() { item.tag = 77; menu.insertItem(item, at: i) }
+    }
+
+    // MARK: The sidebar's context menu, for a check
+
+    /// The first sidebar row of a kind: `session`, `main`, `recent`, `repository`, `header` (a group's), for a check.
+    func sidebarRow(_ kind: String) -> Int? {
+        rows.firstIndex { row in
+            switch (kind, row) {
+            case ("session", .session), ("main", .main), ("recent", .recent), ("repository", .repository), ("header", .attentionHeader): return true
+            default: return false
+            }
+        }
+    }
+
+    /// For a check: right-clicks the sidebar at a row (nil: in the empty space under the last), as the person does,
+    /// and while the menu is open writes a picture of it over the window to `file`; then closes it. Answers the items
+    /// the menu showed, a separator as "—". A menu is a window of its own that `captureWindow` does not see.
+    func photographSidebarMenu(at row: Int?, to file: URL) -> [String] {
+        guard let menu = table.menu, !rows.isEmpty else { return [] }
+        if let row { table.scrollRowToVisible(row) }
+        let point: NSPoint
+        if let row, row < rows.count {
+            let r = table.rect(ofRow: row)
+            point = NSPoint(x: r.minX + 60, y: r.midY)
+        } else {
+            let last = table.rect(ofRow: rows.count - 1)
+            point = NSPoint(x: last.minX + 60, y: min(last.maxY + 30, table.visibleRect.maxY - 4))
+        }
+        let inWindow = table.convert(point, to: nil)
+        guard let event = NSEvent.mouseEvent(with: .rightMouseDown, location: inWindow, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return [] }
+        final class Seen { var titles: [String] = [] }
+        let seen = Seen()
+        // The menu is tracked in a loop of its own, inside rightMouseDown: a timer of the common modes runs there.
+        let timer = Timer(timeInterval: 0.8, repeats: false) { [weak self] _ in
+            seen.titles = menu.items.filter { !$0.isHidden }.map { $0.isSeparatorItem ? "—" : $0.title }
+            self?.photographMenuWindow(to: file)
+            menu.cancelTracking()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        table.rightMouseDown(with: event)
+        timer.invalidate()
+        return seen.titles
+    }
+
+    /// The window and the menu open over it, as one picture: each is captured as a window of this app (never the
+    /// screen, which holds the person's other windows), and laid where it is on screen.
+    private func photographMenuWindow(to file: URL) {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return }
+        let capture = unsafeBitCast(sym, to: Capture.self)
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        let mine = list.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == getpid() }
+        func bounds(_ info: [String: Any]) -> CGRect? { (info[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
+        guard let main = mine.first(where: { ($0[kCGWindowNumber as String] as? Int) == window.windowNumber }), let mainBounds = bounds(main),
+              let menuInfo = mine.filter({ ($0[kCGWindowLayer as String] as? Int ?? 0) > 0 }).max(by: { ($0[kCGWindowLayer as String] as? Int ?? 0) < ($1[kCGWindowLayer as String] as? Int ?? 0) }),
+              let menuBounds = bounds(menuInfo), let menuNumber = menuInfo[kCGWindowNumber as String] as? Int,
+              let back = capture(.null, 8, UInt32(window.windowNumber), 9)?.takeRetainedValue(),
+              let front = capture(.null, 8, UInt32(menuNumber), 9)?.takeRetainedValue() else { return }
+        let scale = CGFloat(back.width) / max(mainBounds.width, 1)
+        let all = mainBounds.union(menuBounds)
+        guard let ctx = CGContext(data: nil, width: Int(all.width * scale), height: Int(all.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        // Screen bounds run down from the top; the picture's lines run up from the bottom.
+        func place(_ b: CGRect) -> CGRect { CGRect(x: (b.minX - all.minX) * scale, y: (all.maxY - b.maxY) * scale, width: b.width * scale, height: b.height * scale) }
+        ctx.draw(back, in: place(mainBounds))
+        ctx.draw(front, in: place(menuBounds))
+        guard let image = ctx.makeImage() else { return }
+        try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
     }
 
     @objc private func closeClicked() {
