@@ -215,7 +215,7 @@ final class AgentTools {
         "unlock": "^$", "recreate": "^$", "restart": "^$", "process-death": "^$",
         "skin": "^([a-z0-9-]{1,64}|off)$",
         // The Device pane's controls (DevicePane.swift), each one engine command (`engineCommand`).
-        "statusbar": "^(on|off)$", "navbar": "^(gesture|off)$", "keyboard": "^(on|off)$", "layoutbounds": "^(on|off)$",
+        "statusbar": "^(on|off)$", "navbar": "^(gesture|buttons|off)$", "keyboard": "^(on|off)$", "layoutbounds": "^(on|off)$",
         "clock": "^(real|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(Z|[+-][0-9]{2}:?[0-9]{2})?)$",
         "thermal": "^(none|light|moderate|severe|critical)$", "bluetooth": "^(on|off)$", "fold": "^(closed|half|open)$",
         "tilt": "^-?[0-9]{1,3} -?[0-9]{1,3}$", "shake": "^$", "light": "^[0-9]{1,6}$", "proximity": "^(far|near)$",
@@ -250,7 +250,7 @@ final class AgentTools {
     }
 
     /// The tools that act on a simulator and so are recorded (launch is noted when it has made one).
-    static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
+    static let driving: Set<String> = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "notifications", "set", "screen", "check", "wait_for", "screenshot", "logs", "run_script",
                                        "network", "network_rule", "perf", "accessibility", "background", "clipboard", "inspect", "tree", "recompositions", "sequence", "highlight"]
 
     /// Whether this call acts on a simulator (`screenshot` with `screen` reads a stored picture).
@@ -345,11 +345,12 @@ final class AgentTools {
         ("back", "Press Back.", acting()),
         ("open_url", "Open a deep link in the app.", acting(["url": str], required: ["url"])),
         broadcastTool,
+        notificationsTool,
         ("set", "Change the device or app state: appearance dark|light, locale fr-FR, fontscale 1.3, rotate left|right|portrait|"
             + "landscape, network online|offline|3g|lossy, device phone|tablet|..., timezone, animscale, permission allow|deny|"
             + "grant NAME|revoke NAME|reset, "
             + "location \"LAT LON\" (37.7749 -122.4194) or a moving route run|bike|drive, none clears it; skin NAME|off (a stored device skin, "
-            + "this simulator only: launch_settings changes the repository's); statusbar on|off, navbar gesture|off, keyboard on|off (soft keyboard), "
+            + "this simulator only: launch_settings changes the repository's); statusbar on|off, navbar gesture|buttons|off (three-button navigation), keyboard on|off (soft keyboard), "
             + "layoutbounds on|off, clock ISO-8601 time|real, thermal none|light|moderate|severe|critical, bluetooth on|off, fold closed|half|open, "
             + "tilt \"PITCH ROLL\", light LUX, proximity far|near, camera pattern|off, biometrics match|nomatch, audio mute|unmute (what the person hears of the app), push BODY (a notification); "
             + "and (no value) home, resume, lock, unlock, recreate, restart, process-death, shake, lowmemory, notification (opens the last one).",
@@ -578,6 +579,7 @@ final class AgentTools {
         case "back": return text(try act(try sim(args), "back", head: "back", size: try listing(args)))
         case "open_url": return text(try openURL(args))
         case "broadcast": return text(try sendBroadcast(args))
+        case "notifications": return text(try notificationsCall(args))
         case "set": return text(try set(args))
         case "screen": return text(try screen(args))
         case "check": return text(try check(args))

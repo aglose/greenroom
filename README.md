@@ -90,6 +90,14 @@ version of it and adds the workbench.
   screen leaves it. A simulator alone has the home screen too: Home shows it with its one app, and the app's icon
   brings it back. The log, the network pane and the inspector follow the app in front. Not yet, as the engine has
   none of it: two apps on screen at once (split screen, overlays, a system bar drawn by an app).
+- **A phone's system around the app**: the status bar and the gesture handle are drawn over it (Settings > General
+  turns either off). Back swipes in from either edge and is predictive: the app gets the swipe as it goes, so its
+  own back animation (Compose's PredictiveBackHandler, Navigation's pop) follows the pointer, and Back that leaves
+  the app shrinks it toward home. The Device pane's Navigation chooses Gestures, 3-button (Back, Home and Recents
+  drawn and clickable) or None. The app's notifications show as on a phone: their icons in the status bar, an
+  urgent one dropping in as a heads-up, and the shade (a click or pull on the status bar, or Device > Notifications)
+  with each notification's text, progress and actions, ✕ and Clear all, and quick settings (Internet, mobile data,
+  Bluetooth, airplane mode, dark theme, Do Not Disturb) that the app follows. With apksim 0.80.0 and later.
 - **Side by Side** (⌘\\) shows every running simulator at once, sized so a phone and a tablet get about the same
   area. Device > Open Beside As starts the same APK again as another device. Drag a device by its body to move it
   (it snaps to the stage's edges and the other devices), by the grip at its corner to resize it (its shape kept, never

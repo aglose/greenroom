@@ -104,11 +104,14 @@ and merges: no tool does either.
 - **On another screen** a long diff is replaced by its main nodes: what can be tapped or typed in, then texts.
   `changes` on an action asks for less or more: `none` while walking a known path, `summary`, or `full`.
 - **`wait_for`** waits for a text to appear or go. Never sleep.
-- **`sequence`** runs up to 20 steps (`tap`, `type`, `key`, `swipe`, `back`, `open_url`, `broadcast`, `set`, `wait_for`,
-  `check`, `run_script`) one right after the other and answers once. Use it when steps cannot wait for you in between, as with
+- **`sequence`** runs up to 20 steps (`tap`, `type`, `key`, `swipe`, `back`, `open_url`, `broadcast`, `notifications`, `set`,
+  `wait_for`, `check`, `run_script`) one right after the other and answers once. Use it when steps cannot wait for you in between, as with
   a code that expires. It stops at the first that fails and says what did not run.
 - **`broadcast`** sends the running app a broadcast intent (a debug receiver's action and typed extras) without
   restarting it.
+- **`notifications`** lists what the app posted (titles, texts, progress, action buttons, keys), and `open`, `action`
+  with `key`, `dismiss` or `clear` act on them as the person's touches on the shade do. An app that targets Android 13
+  or later needs `set permission grant android.permission.POST_NOTIFICATIONS` first.
 - **`logs`** gives the app's log lines since the last call: look there after a crash (`level: "E"`). `tag`, `level`, `filter` and `match` narrow them; `match` with `group` answers only what it found.
 - With several simulators running, each tool takes `sim` (`s1`, `s2`...).
 - **`label`** tells the person which simulator is which and which one waits for them: `name` is a short name of your

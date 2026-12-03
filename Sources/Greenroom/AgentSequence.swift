@@ -6,7 +6,7 @@ import Foundation
 /// checked again when it runs). Every step is checked before the first one runs; the first that fails ends it; and
 /// the person can stop it between any two, by pausing agents or taking the device.
 extension AgentTools {
-    static let sequenceSteps = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "set", "wait_for", "check", "run_script"]
+    static let sequenceSteps = ["tap", "type", "key", "swipe", "back", "open_url", "broadcast", "notifications", "set", "wait_for", "check", "run_script"]
     static let sequenceLimit = 20
     /// Seconds all steps may take together. The shim waits longer for a sequence (AgentShim.timeout): a step begun
     /// just before the end, a script's variable the person has to approve in 1Password, a turn behind another call.
@@ -47,8 +47,8 @@ extension AgentTools {
             guard let p = props[key] as? [String: Any] else {
                 throw Failure(message: "\(name) has no \(ScreenNode.quote(key)): it takes \(props.keys.filter { !["sim", "worktree", "changes"].contains($0) }.sorted().joined(separator: ", "))")
             }
-            // check takes a criterion's number as a number too.
-            guard AgentTools.fits(value, p) || (key == "criterion" && AgentTools.fits(value, AgentTools.int)) else {
+            // check takes a criterion's number as a number too, and notifications a notification's.
+            guard AgentTools.fits(value, p) || (["criterion", "open", "dismiss", "key"].contains(key) && AgentTools.fits(value, AgentTools.int)) else {
                 let type = p["type"] as? String ?? "string"
                 let kind = (p["enum"] as? [String])?.joined(separator: ", ") ?? (type == "array" ? ((p["items"] as? [String: Any])?["type"] as? String == "object" ? "a list of objects" : "a list of strings") : "a value of type \(type)")
                 throw Failure(message: "\(name)'s \(key) is \((p["enum"] as? [String]) == nil ? "" : "one of ")\(kind)")
@@ -62,6 +62,9 @@ extension AgentTools {
         case "key": _ = try AgentTools.keyName(args)
         case "open_url": _ = try AgentTools.link(args)
         case "broadcast": _ = try AgentTools.broadcast(args)
+        case "notifications":
+            // A step acts: the list is for a call of its own, whose answer the agent reads.
+            if case .list = try AgentTools.notificationRequest(args) { throw Failure(message: "notifications in a sequence needs open, action, dismiss or clear: list them in a call of its own") }
         case "set": _ = try AgentTools.settingAndValue(args)
         case "wait_for" where (args["text"] as? String)?.isEmpty ?? true: throw Failure(message: "wait_for needs text")
         case "check":

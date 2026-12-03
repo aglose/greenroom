@@ -9,6 +9,9 @@ import AppKit
 /// And Back on the app's root activity moves its task to the back as Android 12 and later do: the app stops and its
 /// window is hidden, but the frames simply stop coming, so the tile went on showing the last screen of an app that was
 /// no longer there, and every command after that seemed to do nothing.
+///
+/// From apksim 0.80.0 navigation can be three buttons (`bars nav buttons`), which Greenroom draws and acts on itself:
+/// the engine takes their touches only in its own window, and Greenroom's engines are headless.
 struct SystemBars: Equatable {
     /// Heights in device pixels, 0 for a bar the device does not have or the app hid.
     var status: Int
@@ -18,6 +21,10 @@ struct SystemBars: Equatable {
     var darkNav: Bool
     /// The app went to the background (Back on its root activity, or `home`): a click brings it back (`resume`).
     var background: Bool
+    /// Navigation is three buttons (Back, Home, Recents in a 48 dp bar, apksim 0.80.0's `bars nav buttons`) rather
+    /// than the gesture handle. `sysbars` does not say which: the `bars` answer does ("nav buttons (shown)"), asked
+    /// when the bar's height changes (`lookAtBars`).
+    var buttons = false
 
     /// `status=48 nav=48 darkStatus=0 darkNav=0 hidden=none`; nil for an answer that is not one (an older engine's
     /// "unknown command", or an error).
@@ -49,6 +56,7 @@ struct SystemBars: Equatable {
     static func mayChange(_ command: String) -> Bool {
         let verb = command.prefix { $0 != " " }
         if verb == "touch" { return command.hasPrefix("touch up") }
+        if verb == "backgesture" { return command == "backgesture commit" }   // not each step of the swipe
         return changing.contains(String(verb))
     }
 
@@ -57,6 +65,22 @@ struct SystemBars: Equatable {
         "restart", "recreate", "process-death", "appearance", "device", "skin", "rotate", "fold", "fontscale", "locale",
         "notifications", "permission", "push", "system",
     ]
+
+    /// Whether the `bars` answer says the navigation is three buttons: "status on (shown), nav buttons (shown)".
+    static func buttons(inBarsAnswer answer: String) -> Bool { answer.contains("nav buttons") }
+
+    /// Which of the three buttons a point of the screen is on (fractions of its width and height), as SystemUI lays
+    /// them out and apksim's window takes them: Back, Home and Recents centred at 0.3, 0.5 and 0.7 of the width, each
+    /// 0.2 wide. Nil off the bar or between the buttons; the bar takes such a touch all the same (`onNavBar`).
+    func button(at f: CGPoint, deviceHeight: CGFloat) -> String? {
+        guard onNavBar(f, deviceHeight: deviceHeight), f.x >= 0.2, f.x <= 0.8 else { return nil }
+        return f.x < 0.4 ? "back" : f.x < 0.6 ? "home" : "recents"
+    }
+
+    /// Whether a point is on a three-button bar, which takes every touch on it as a device's does: not the app's.
+    func onNavBar(_ f: CGPoint, deviceHeight: CGFloat) -> Bool {
+        buttons && nav > 0 && !background && deviceHeight > 0 && f.y >= 1 - CGFloat(nav) / deviceHeight
+    }
 }
 
 /// Whether Greenroom draws each bar over the app (Settings > General). Off, the app still leaves the bar's room, as
@@ -103,7 +127,18 @@ extension Simulator {
                         now.darkStatus = before.darkStatus
                         now.darkNav = before.darkNav
                     }
+                    // Gestures or buttons: kept while the bar's height is, asked again when it changes (a `bars nav`
+                    // command, a rotation, another device).
+                    let before = self.bars
+                    now.buttons = before?.buttons ?? false
                     self.bars = now
+                    if now.nav > 0, now.nav != before?.nav || before == nil {
+                        self.send("bars") { [weak self] answer in
+                            guard let self, var bars = self.bars, !answer.hasPrefix("error") else { return }
+                            bars.buttons = SystemBars.buttons(inBarsAnswer: answer)
+                            self.bars = bars
+                        }
+                    }
                 }
             }
         }
@@ -124,8 +159,18 @@ final class SystemBarsLayer: CALayer {
     private let coverHint = CATextLayer()
     private var shown: (bars: SystemBars, size: CGSize, device: CGSize, name: String, scale: CGFloat, corner: CGFloat)?
     private var styled: (dark: Bool, size: CGFloat)?
-    /// What is drawn now, for a check: the status bar, the handle.
+    /// Three-button navigation's Back, Home and Recents, in place of the handle (`SystemBars.buttons`).
+    private let navButtons = (0..<3).map { _ in CAShapeLayer() }
+    /// The notifications' small icons after the clock, newest first, as a phone's status bar shows them: each a white
+    /// mask (the engine draws them so, `notifications shell`) over a layer of the icons' colour.
+    private var iconLayers: [CALayer] = []
+    private var icons: [CGImage] = []
+    /// The status bar's unit (points per dp), the inset from its sides and its height, for laying the icons out.
+    private var statusGeometry: (u: CGFloat, side: CGFloat, height: CGFloat, dark: Bool) = (1, 16, 0, false)
+    /// What is drawn now, for a check: the status bar, the handle (or the three buttons in its place).
     var drawn: (status: Bool, handle: Bool) { (!isHidden && !statusLayer.isHidden, !isHidden && !handleLayer.isHidden) }
+    var drawnButtons: Bool { !isHidden && !navButtons[0].isHidden }
+    var drawnIcons: Int { isHidden || statusLayer.isHidden ? 0 : iconLayers.filter { !$0.isHidden }.count }
 
     override init() {
         super.init()
@@ -144,6 +189,13 @@ final class SystemBarsLayer: CALayer {
         statusLayer.addSublayer(wifiLayer)
         statusLayer.addSublayer(batteryLayer)
         addSublayer(handleLayer)
+        for b in navButtons {
+            b.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "path": NSNull(), "strokeColor": NSNull(), "lineWidth": NSNull()]
+            b.fillColor = nil
+            b.lineJoin = .round
+            b.isHidden = true
+            addSublayer(b)
+        }
         // The engine's own home placeholder's colour, so the two read as the same thing.
         coverLayer.backgroundColor = NSColor(srgbRed: 28 / 255, green: 32 / 255, blue: 38 / 255, alpha: 1).cgColor
         coverLayer.isHidden = true
@@ -189,9 +241,20 @@ final class SystemBarsLayer: CALayer {
         clockLayer.frame = CGRect(x: side, y: (sh - font * 1.25) / 2, width: 60 * u, height: font * 1.3)
         batteryLayer.frame = CGRect(x: W - side - 24 * u, y: (sh - 12 * u) / 2, width: 24 * u, height: 12 * u)
         wifiLayer.frame = CGRect(x: W - side - 44 * u, y: (sh - 11 * u) / 2, width: 15 * u, height: 11 * u)
-        handleLayer.isHidden = nh == 0 || bars.background
+        handleLayer.isHidden = nh == 0 || bars.background || bars.buttons
         handleLayer.frame = CGRect(x: (W - 108 * u) / 2, y: H - nh / 2 - 2 * u, width: 108 * u, height: 4 * u)
         handleLayer.cornerRadius = 2 * u
+        // simwindow.m's buttons: 24 dp boxes centred at 0.3, 0.5 and 0.7 of the width, in the middle of the 48 dp bar.
+        // The bar's unit is the status bar's: with no status bar, the nav bar is 48 dp.
+        let bu = sh > 0 ? u : nh / 48
+        for (i, b) in navButtons.enumerated() {
+            b.isHidden = nh == 0 || bars.background || !bars.buttons
+            let box = 24 * bu
+            b.frame = CGRect(x: W * (0.3 + 0.2 * CGFloat(i)) - box / 2, y: H - nh / 2 - box / 2, width: box, height: box)
+            b.path = Self.buttonPath(i, box)
+            b.lineWidth = 1.8 * bu
+            b.contentsScale = scale
+        }
         // Over a backgrounded app: its name a third of the way down, and the way back near the bottom.
         coverLayer.isHidden = !bars.background
         coverLayer.frame = bounds
@@ -216,6 +279,79 @@ final class SystemBarsLayer: CALayer {
             batteryLayer.contentsScale = scale
         }
         handleLayer.backgroundColor = (bars.darkNav ? NSColor(white: 0, alpha: 0.75) : NSColor(white: 1, alpha: 0.85)).cgColor
+        let stroke = (bars.darkNav ? NSColor(white: 0.1, alpha: 0.85) : NSColor(white: 1, alpha: 0.9)).cgColor
+        for b in navButtons { b.strokeColor = stroke }
+        statusGeometry = (u, side, sh, dark)
+        layoutIcons()
+    }
+
+    /// The buttons' shapes in a box `s` points square (y down): a triangle pointing left, a circle and a square with
+    /// rounded corners, as SystemUI's and apksim's window's.
+    private static func buttonPath(_ i: Int, _ s: CGFloat) -> CGPath {
+        let p = CGMutablePath(), c = s / 2
+        switch i {
+        case 0:
+            p.move(to: CGPoint(x: c - s * 0.24, y: c))
+            p.addLine(to: CGPoint(x: c + s * 0.18, y: c - s * 0.25))
+            p.addLine(to: CGPoint(x: c + s * 0.18, y: c + s * 0.25))
+            p.closeSubpath()
+        case 1: p.addEllipse(in: CGRect(x: c - s * 0.25, y: c - s * 0.25, width: s * 0.5, height: s * 0.5))
+        default: p.addRoundedRect(in: CGRect(x: c - s * 0.21, y: c - s * 0.21, width: s * 0.42, height: s * 0.42), cornerWidth: s * 0.05, cornerHeight: s * 0.05)
+        }
+        return p
+    }
+
+    /// The notifications' icons, newest first (`Simulator.notifications`). Four at most, as a phone keeps room for the
+    /// clock; the rest are a dot, as Android's "more" is.
+    func showIcons(_ images: [CGImage]) {
+        guard images.count != icons.count || zip(images, icons).contains(where: { $0 !== $1 }) else { return }
+        icons = images
+        layoutIcons()
+    }
+
+    private func layoutIcons() {
+        let (u, side, sh, dark) = statusGeometry
+        let shownCount = min(icons.count, 4), more = icons.count > 4
+        while iconLayers.count < shownCount + 1 {
+            let l = CALayer()
+            l.contentsGravity = .resizeAspect
+            l.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "backgroundColor": NSNull(), "contents": NSNull()]
+            statusLayer.addSublayer(l)
+            iconLayers.append(l)
+        }
+        let fg = dark ? NSColor(white: 0.1, alpha: 1) : NSColor.white
+        // After the clock ("12:34" is about 30 dp at 12 dp), 17 dp apart.
+        let size = 14 * u, x0 = side + 36 * u
+        for (i, l) in iconLayers.enumerated() {
+            let dot = more && i == shownCount
+            l.isHidden = sh == 0 || (i >= shownCount && !dot)
+            guard !l.isHidden else { continue }
+            if dot {
+                l.contents = nil
+                l.backgroundColor = fg.cgColor
+                l.frame = CGRect(x: x0 + CGFloat(i) * 17 * u + 4 * u, y: (sh - 4 * u) / 2, width: 4 * u, height: 4 * u)
+                l.cornerRadius = 2 * u
+            } else {
+                l.backgroundColor = nil
+                l.cornerRadius = 0
+                l.frame = CGRect(x: x0 + CGFloat(i) * 17 * u, y: (sh - size) / 2, width: size, height: size)
+                l.contents = Self.tinted(icons[i], fg)
+            }
+        }
+    }
+
+    /// A white mask (a notification's small icon) in `color`: drawn once, not masked at each frame, and a check's
+    /// picture drawn off screen shows it (Core Animation does not draw masks there).
+    static func tinted(_ image: CGImage, _ color: NSColor) -> CGImage? {
+        let w = image.width, h = image.height
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let r = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.draw(image, in: r)
+        ctx.setBlendMode(.sourceIn)
+        ctx.setFillColor(color.usingColorSpace(.sRGB)?.cgColor ?? color.cgColor)
+        ctx.fill(r)
+        return ctx.makeImage()
     }
 
     /// The clock reads the Mac's time, to the minute: set when the bars are drawn and when the minute turns (SystemBarsClock).

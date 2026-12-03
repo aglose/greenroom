@@ -279,6 +279,7 @@ The answers are built to be cheap to read:
 | `type` | `text`, into the field named by `ref` or `tap_text`; `enter` |
 | `key`, `back`, `swipe`, `open_url` | keys, Back, a swipe by `direction` or coordinates, a deep link |
 | `broadcast` | a broadcast intent to the running app, without a restart (below) |
+| `notifications` | the notifications the app posted, and the person's touches on them: `open`, `action` with `key`, `dismiss`, `clear` (below) |
 | `set` | appearance, locale, font scale, rotation, network, device, time zone, animation scale, permissions, GPS location (`"LAT LON"` or a moving route `run`/`bike`/`drive`, `none` clears it), `skin NAME` or `off` (this simulator only); home, resume, lock, unlock, recreate, restart, process-death |
 | `screen`, `check`, `wait_for`, `screenshot`, `logs` | reading and verifying |
 | `sequence` | `steps`, run in order on one simulator (below) |
@@ -308,6 +309,25 @@ The answers are built to be cheap to read:
   repository's options or a profile) sends one after the app's `Application.onCreate` and before its first screen. A value there has
   no `;` in it and the action only letters, digits, `.`, `_` and `$`; the engine's `broadcast ACTION: result=N` line in `logs` says the result.
 
+### The app's notifications
+
+```json
+{"action": 1, "key": "2"}
+```
+
+- `notifications` with no arguments lists what the app has posted, newest first, a line each, as the notification shade
+  has them (apksim 0.80.0 and later): `1 "Downloading maps" — "Lisbon, 40%" | progress 40% | actions 1 "Pause", 2
+  "Cancel" | key "0|com.example|12|null|10123"`, with the expanded text and sub text when there are, `ongoing (cannot
+  be dismissed)` and `heads-up` (one that pops up over the screen). The small icon is not answered.
+- A notification is named by its key or by its number in the list as it is now (`"1"` is the newest). `open` taps it
+  (`last`: the last one shown as a heads-up), `action` with `key` taps its action button of that number (from 1),
+  `dismiss` swipes it away and `clear: true` removes them all. Each answers with what changed on screen, as the other
+  actions do. An ongoing one cannot be dismissed, and the answer says so; `clear` removes it too, as the app's own
+  `cancelAll` would. One the app made to cancel itself goes when it is opened.
+- An app that targets Android 13 or later shows none without `POST_NOTIFICATIONS`, and the list is then empty: `set
+  permission grant android.permission.POST_NOTIFICATIONS`, or `launch` with `options` `--permissions grant`. `set
+  notification` still opens the last one shown, as the Device pane's button does.
+
 ### Several steps in one call
 
 ```json
@@ -317,8 +337,8 @@ The answers are built to be cheap to read:
            {"tool": "check", "absent": ["Code expired"]}]}
 ```
 
-- A step is a tool and its arguments beside it: `tap`, `type`, `key`, `swipe`, `back`, `open_url`, `broadcast`, `set`,
-  `wait_for`, `check` or `run_script`, and nothing else. No step runs a command: `run_script` runs a script the owner allowed, as
+- A step is a tool and its arguments beside it: `tap`, `type`, `key`, `swipe`, `back`, `open_url`, `broadcast`,
+  `notifications` (to act on one, not to list them), `set`, `wait_for`, `check` or `run_script`, and nothing else. No step runs a command: `run_script` runs a script the owner allowed, as
   ever. The sequence takes `sim` and `changes`, its steps do not, and `check`'s own judgement (`passed`) is not a step.
 - Every step is checked before the first one runs, so a wrong name or argument, or a script that is not allowed, is
   answered with `nothing was run`. A script is checked again when its turn comes.
@@ -406,7 +426,7 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
 | `inspect` | one node (`ref` or `text`): kind, text (never a password field's), hint, content description, resource id, bounds, where a tap lands, the box that takes it, and accessibility problems (no label, under 48 dp). From the engine's trees it adds `class:`, `state:` (every flag, focusable and visibility too), `in:` (the classes above it, a window's root first), `children:` and, when a View has the node's bounds and its id or class, `view:` with the view's visibility, alpha, translate, scale, rotation and z. A Compose node has no view of its own and says it is drawn by its Compose host. With apksim 0.77.0 and later it also says what `ui node` has of it (below): `ui:` with its id, its composable and call site, `modifiers:` with their values, `parameters`, `semantics:` and `calls:` with their counts; for a view its layout XML, `layout params:`, `padding:`, `text:` attributes and drawables. `id` (`c220`, `v17` from `tree kind compose`) answers those lines alone |
 | `tree` | the UI as a tree, two spaces a level, where `screen` is a flat list. `kind`: `accessibility` (default), `views`, `windows` or `compose` (below; `id` for one node's subtree there). `ref` or `text` answers one node's subtree and, on a line of its own, the path above it (`in: FrameLayout > ComposeView > View`); `up` starts that many levels higher (the row a text is in); `depth` shows that many levels below the start (`0`: the node alone) and counts what it cut on the line (`(+5 below)`). `all` adds the windows under the one on top; `bounds` adds each node's `[l,t,r,b]`. At most 200 lines: past them the answer says how many more nodes there are and how to narrow it. It asks the engine when called and keeps nothing |
 | `recompositions` | where a Compose app recomposes (apksim 0.77.0 and later): `action` `counts` (default: the composables that ran most, with call sites and node ids), `on`, `off`, `reset`, `names_on`, `names_off`, `recreate`. Below, under Recompositions |
-| `set` | also takes the Device pane's controls: `statusbar`, `navbar`, `keyboard`, `layoutbounds`, `clock` (ISO 8601 or `real`), `thermal`, `bluetooth`, `fold`, `tilt`, `shake`, `light`, `proximity`, `camera`, `biometrics`, `audio` (`mute` or `unmute`, at once; one started with `--audio off` refuses it), `lowmemory`, `push` (a notification's text), `notification` (opens the last) |
+| `set` | also takes the Device pane's controls: `statusbar`, `navbar` (`gesture`, `buttons` for three-button navigation, or `off`), `keyboard`, `layoutbounds`, `clock` (ISO 8601 or `real`), `thermal`, `bluetooth`, `fold`, `tilt`, `shake`, `light`, `proximity`, `camera`, `biometrics`, `audio` (`mute` or `unmute`, at once; one started with `--audio off` refuses it), `lowmemory`, `push` (a notification's text), `notification` (opens the last) |
 | `devtools` | the developer hooks: `status`, `adb_on` (answers `adb connect localhost:PORT`), `adb_off`, `debugger_on` (a JDWP port for Remote JVM Debug), `debugger_off`, `har_record`, `har_save`, `har_stop`, `har_list`, `har_replay` (`name` from `har_list`). Each but the reading ones restarts the app with the same options and data, and the answer starts with the restarted simulator's id. HARs are kept in the engine's `hars` folder; an agent replays only those, never a file it names |
 | `recorder` | the flight recorder: `status`, `on`, `off`, `save` (answers the recording's name), `list` |
 | `replay` | replays a saved recording headless on its own build or `apk`, and answers `same`, `diverged` (point, pixels), `crashed` or `cannot replay`. It waits up to `timeout_s` (200 s); calling again with the same recording joins it |
@@ -874,7 +894,7 @@ beside it (one line per call: time, seconds into the video, tool, a short descri
 
 What is written about a call is its shape, never its content: `type` is "typed 14 characters"; `open_url` is the
 scheme alone for an app's own link and, for an http(s) link, host and path without query or fragment (a long or
-token-looking path segment becomes "…"); `broadcast` is its action without the extras; `set` is the setting's name (only if it is one of the known settings) without
+token-looking path segment becomes "…"); `broadcast` is its action without the extras; `notifications` is what was done (listed, opened one, tapped an action, dismissed one, cleared) without which; `set` is the setting's name (only if it is one of the known settings) without
 the value; `swipe` is its direction; a tapped or awaited text is "text of N characters"; `check` is how many texts and properties it
 looked for. Typed text, query strings and values are not in `steps.jsonl` or the chapter names. The video itself is
 the screen as it was, so what was on screen is in it.

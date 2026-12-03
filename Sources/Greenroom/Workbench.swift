@@ -666,6 +666,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                 guard let s = self?.sessions.session(forSimulator: sim) else { return nil }
                 return "Session \(s.title) · \((s.worktree.path as NSString).abbreviatingWithTildeInPath)"
             }
+            // The three-button bar's Home is the window's Home for this simulator (the click chose it first).
+            view.onHome = { [weak self] in self?.home(nil) }
             view.onRename = { [weak self] v in
                 if let sim = v.simulator { self?.rename(sim) }
             }
@@ -2179,6 +2181,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         if live != nil {
             add("back", "Back", "Device", "chevron.backward", "⌘[") { [weak self] in self?.back(nil) }
             add("home", "Home", "Device", "house", "⇧⌘H") { [weak self] in self?.home(nil) }
+            add("notifications", "Notifications", "Device", "bell", keywords: "shade quick settings notification pull down") { [weak self] in self?.notificationShade(nil) }
             add("rotate", "Rotate", "Device", "rotate.right", "⌘R") { [weak self] in self?.rotate(nil) }
             add("shake", "Shake", "Device", "iphone.radiowaves.left.and.right") { [weak self] in self?.shake(nil) }
             add("shot", "Save screenshot", "Device", "camera", "⌘S", keywords: "capture picture") { [weak self] in self?.screenshot(nil) }
@@ -3781,6 +3784,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         }
     }
 
+    /// Brings the chosen simulator's notification shade down over its screen, or puts it away (SimulatorView).
+    @objc func notificationShade(_ sender: Any?) {
+        guard let sim = selected, let v = grid.views.first(where: { $0.simulator === sim }) else { return }
+        if v.shadeShown != nil { v.closeShade() } else { v.openShade() }
+    }
     @objc func back(_ sender: Any?) { targets.filter(Self.isInFront).forEach { $0.send("back") }; scheduleCompare() }
     /// Home sends an app to the background and shows the device's home screen: on a device several apps share also
     /// when the app in front is still starting and takes no command yet, and on a simulator alone as a device of its
