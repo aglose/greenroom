@@ -507,10 +507,10 @@ extension AgentTools {
     private func devtools(_ args: [String: Any]) throws -> String {
         let action = args["action"] as? String ?? "status"
         if action == "har_list" {
-            let files = (FileManager.default.enumerator(at: Self.hars, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])?.allObjects as? [URL] ?? [])
-                .filter { $0.pathExtension == "har" }
-                .sorted { (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) ?? .distantPast
-                    > (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) ?? .distantPast }
+            // In steps, with their types: as one expression it took the type checker a second of every build.
+            func modified(_ f: URL) -> Date { (try? f.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
+            let found: [URL] = FileManager.default.enumerator(at: Self.hars, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey])?.allObjects as? [URL] ?? []
+            let files = found.filter { $0.pathExtension == "har" }.sorted { modified($0) > modified($1) }
             if files.isEmpty { return "no HARs recorded (devtools har_record records one)" }
             return files.prefix(30).map { f in
                 let size = (try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0

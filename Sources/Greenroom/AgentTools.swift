@@ -1479,10 +1479,11 @@ final class AgentTools {
         // For each text the smallest node on screen it matched: a parent whose label folds its children's in, or a
         // row scrolled away, would stretch the box past what was checked.
         let screen = CGRect(origin: .zero, size: device)
-        let boxes = (visible + absent).compactMap { t in
-            settledNodes.filter { !$0.label.isEmpty && AgentTools.matches($0.label, t, exact: exact) }
-                .map { CGRect(x: $0.left, y: $0.top, width: $0.right - $0.left, height: $0.bottom - $0.top).intersection(screen) }
-                .filter { !$0.isEmpty }.min { $0.width * $0.height < $1.width * $1.height }
+        // With its types: without them this took the type checker half a second of every build.
+        let boxes: [CGRect] = (visible + absent).compactMap { (t: String) -> CGRect? in
+            let rects: [CGRect] = settledNodes.filter { !$0.label.isEmpty && AgentTools.matches($0.label, t, exact: exact) }
+                .map { (n: ScreenNode) -> CGRect in CGRect(x: n.left, y: n.top, width: n.right - n.left, height: n.bottom - n.top).intersection(screen) }
+            return rects.filter { !$0.isEmpty }.min { $0.width * $0.height < $1.width * $1.height }
         }
         if device.width > 0, device.height > 0, let first = boxes.first {
             let box = boxes.dropFirst().reduce(first) { $0.union($1) }

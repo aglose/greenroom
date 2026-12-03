@@ -10,10 +10,13 @@ git tag v0.1.0 && git push origin v0.1.0
 The `release` skill (`.claude/skills/release`) runs the whole thing: merge ready PRs, docs, tag, wait, publish. Its
 mechanical steps live in `scripts/release.sh`.
 
-`scripts/release.sh tag` tags only a commit whose files have passed CI's `build`, and does not wait for a run it
-does not need: a run on main for the commit, a pull request whose head had the very same files when `build` passed
-(a squash merge of an up-to-date branch), or only Markdown and `docs/` on top of such a commit, all count.
-`scripts/release.sh ci` says which it is. Anything else waits for the commit's own run on main, as before.
+`scripts/release.sh tag` tags main's head without waiting for its CI, so the release is built while main's run goes
+on: a draft reaches nobody. It then waits for the release run and for CI's `build` to pass on the tagged files, and
+`scripts/release.sh publish` refuses files that `build` has not passed. A run on main for the commit, a pull request
+whose head had the very same files when `build` passed (a squash merge of an up-to-date branch), or only Markdown and
+`docs/` on top of such a commit, all count; `scripts/release.sh ci` says which it is. A commit whose run on main failed
+is not tagged. Waiting for main's run before tagging put it (20 to 37 minutes) in front of the release run (about 18)
+in five of the nine releases from v0.22.0 to v0.30.0.
 
 A run GitHub cancelled because no Mac took its job in fifteen minutes is run again by itself, up to five attempts in
 all (`.github/workflows/rerun-lost.yml`, `scripts/rerun-lost.sh`); a run that failed or was cancelled for anything else
@@ -59,11 +62,12 @@ NOTARY_PROFILE=greenroom scripts/dmg.sh --identity "Developer ID Application" --
 
 ## What the pipeline does
 
-1. `scripts/bundle.sh`: builds the app with DWARF debug info, extracts `build/Greenroom-VERSION.dSYM.zip` for crash
-   symbolication (`scripts/symbolicate.sh`) and strips debug symbols from the shipped binary, puts the apksim release
-   named in `engine.lock` inside it (hash-checked), signs every binary, the libraries inside jars included, with the
-   hardened runtime and a secure timestamp, then the app; verifies the signatures and runs the bundled test app
-   headless through the app (`--smoke`: the rest of `--check` is CI's, which ran it on the same files).
+1. `scripts/bundle.sh`: builds the app with DWARF line tables (functions, files and lines: what crash symbolication
+   needs), extracts `build/Greenroom-VERSION.dSYM.zip` for `scripts/symbolicate.sh` and strips debug symbols from the
+   shipped binary, puts the apksim release named in `engine.lock` inside it (hash-checked, fetched and signed while
+   the app compiles), signs every binary, the libraries inside jars included, with the hardened runtime and a secure
+   timestamp, then the app. `scripts/smoke.sh` then verifies the signatures and runs the bundled test app headless
+   through the app (the rest of `bundle.sh --check` is CI's, which ran it on the same files).
 2. `scripts/dmg.sh`: builds the disk image with the app and a link to /Applications and signs it. With
    `--notarize` (or `--only-notarize` for an image already built) it sends the image to Apple's notary service,
    staples the ticket to the image (so it opens on a Mac that is offline), checks that Gatekeeper takes the app
@@ -75,10 +79,11 @@ NOTARY_PROFILE=greenroom scripts/dmg.sh --identity "Developer ID Application" --
    checks the appcast's length and signature for the image against the file. The release job attaches the disk
    image, its SHA-256, the `.dSYM.zip`, `appcast.xml`, and the `.delta` files to the draft release.
 
-The release job runs 2 and 3 at once: it builds and signs the image, starts the notarization, and makes the deltas
-from a copy of the image while Apple answers (they depend on the app alone, which notarizing does not change). It
-then runs `appcast.sh` again on the stapled image (`--feed` keeps the deltas), since stapling changes the image's
-length and signature.
+The release job runs 1's smoke, 2 and 3 at once: it builds and signs the image, starts the notarization, and runs
+`scripts/smoke.sh` on the app as signed and makes the deltas from a copy of the image while Apple answers (they depend
+on the app alone, which notarizing does not change). It then restamps the appcast for the stapled image
+(`appcast.sh --restamp` with the `--feed` the first run kept), since stapling changes the image's length and signature
+and nothing else.
 
 ## Homebrew
 

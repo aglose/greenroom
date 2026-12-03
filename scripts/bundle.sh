@@ -13,9 +13,8 @@
 #              "-Xswiftc -no-whole-module-optimization": the module's files compile on every core rather than one,
 #              ~20% faster on a 3-core runner; releases keep whole-module optimization.
 # --check      afterwards, run the bundled training app headless through the app and verify the signatures
-# --smoke      only the start of --check: the signatures, and the training app run through the app twice (about a
-#              minute). For the release build: ci.yml has run all of --check on the same commit, and what differs
-#              here is the Developer ID signature the engine has to load its libraries under.
+# --smoke      only the start of --check (scripts/smoke.sh): the signatures, and the training app run through the app
+#              twice, about half a minute. release.yml runs scripts/smoke.sh itself, while Apple notarizes the image.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IDENTITY=; ENGINE=; TESTAPP=; VERSION=0.1.0; CHECK=; VARIANT=release
@@ -35,16 +34,63 @@ if [[ -z "$IDENTITY" ]]; then
   [[ -n "$IDENTITY" ]] || IDENTITY=-
 fi
 
-if [[ -z "$ENGINE" ]]; then
-  CACHE=$("$ROOT/scripts/fetch-engine.sh"); ENGINE="$CACHE/tree"; TESTAPP="$CACHE/testapp.apk"
-fi
-[[ -x "$ENGINE/apksim" && -f "$ENGINE/work/release" ]] || { echo "error: $ENGINE is not an apksim release" >&2; exit 1; }
-[[ -f "$TESTAPP" ]] || { echo "error: --testapp APK is required with --engine" >&2; exit 1; }
-ENGINE_VERSION=$(tr -d '[:space:]' < "$ENGINE/work/release")
+[[ -z "$ENGINE" || -f "$TESTAPP" ]] || { echo "error: --testapp APK is required with --engine" >&2; exit 1; }
+
+# Signing, inner to outer. Every Mach-O gets the hardened runtime; only the engine's java gets entitlements
+# (JIT, and executable memory for the Android libraries it loads). Library validation stays on with a real
+# identity, so the libraries packed inside jars are signed in place too. An ad hoc signature has no team, so
+# there library validation has to be off.
+SIGN=(codesign --force --sign "$IDENTITY" --options runtime)
+JAVA_ENT=Resources/engine-java.entitlements
+# A secure timestamp only for distribution (it asks Apple's server); a local development build needs none.
+if [[ "$IDENTITY" == - ]]; then JAVA_ENT=Resources/engine-java.dev.entitlements
+elif ! security find-identity -v -p codesigning | grep -F "$IDENTITY" | grep -q '"Apple Development: '; then SIGN+=(--timestamp); fi
 
 cd "$ROOT"
+# The engine is fetched, copied and signed in a folder beside the app while swift builds, then moved into it: it does
+# not depend on the app's binary, and the whole-module compiler keeps one core busy for most of its time. One after
+# the other, it took 8 to 21 s before the build in the release runs to v0.29.0 and most of the 19 to 35 s after it.
+mkdir -p "$ROOT/build"
+STAGE=$(mktemp -d "$ROOT/build/engine.XXXXXX")
+ENGINE_JOB=
+trap '[[ -z "$ENGINE_JOB" ]] || kill "$ENGINE_JOB" 2>/dev/null; rm -rf "$STAGE"' EXIT
+stage_engine() {
+  if [[ -z "$ENGINE" ]]; then
+    local cache; cache=$("$ROOT/scripts/fetch-engine.sh"); ENGINE="$cache/tree"; TESTAPP="$cache/testapp.apk"
+  fi
+  [[ -x "$ENGINE/apksim" && -f "$ENGINE/work/release" ]] || { echo "error: $ENGINE is not an apksim release" >&2; exit 1; }
+  local e="$STAGE/engine" n=0 jar entry tmp f
+  cp -Rc "$ENGINE" "$e"
+  chmod -R u+w "$e"   # a release's JDK files are read-only; signing rewrites them
+  xattr -cr "$e"
+  for jar in "$e"/work/lib/*.jar "$e"/work/*.jar; do
+    for entry in $(unzip -Z1 "$jar" 2>/dev/null | grep -E '\.(dylib|jnilib)$' || true); do
+      tmp=$(mktemp -d)
+      (cd "$tmp" && unzip -q "$jar" "$entry" && "${SIGN[@]}" "$entry" 2>/dev/null && zip -q "$jar" "$entry")
+      rm -rf "$tmp"; n=$((n+1))
+    done
+  done
+  while IFS= read -r f; do
+    file -b "$f" | grep -q Mach-O || continue
+    if [[ "$f" == */jre/bin/java ]]; then "${SIGN[@]}" --entitlements "$JAVA_ENT" "$f" 2>/dev/null
+    else "${SIGN[@]}" "$f" 2>/dev/null; fi
+    n=$((n+1))
+  done < <(find "$e" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.jnilib' \))
+  printf 'ENGINE_VERSION=%q TESTAPP=%q ENGINE_SIGNED=%q\n' "$(tr -d '[:space:]' < "$ENGINE/work/release")" "$TESTAPP" "$n" > "$STAGE/ready"
+}
+stage_engine > "$STAGE/log" 2>&1 &
+ENGINE_JOB=$!
+# Line tables, not full debug information: the dSYM serves crash symbolication (scripts/symbolicate.sh: function, file
+# and line, inlined frames included), which needs no types or variables. Measured on this Mac on 3 December 2026, the
+# whole-module build took 236 s instead of 286 s, most of it in the optimizer, which no longer carries every variable;
+# on GitHub's in release.yml, with the slowest expressions typed as well, 651 s instead of 690 s.
 # shellcheck disable=SC2086  # word-split on purpose
-swift build -c release --arch arm64 -Xswiftc -g ${GREENROOM_SWIFT_FLAGS:-}
+swift build -c release --arch arm64 -Xswiftc -gline-tables-only ${GREENROOM_SWIFT_FLAGS:-}
+wait "$ENGINE_JOB" || { cat "$STAGE/log" >&2; echo "error: the engine could not be fetched or signed" >&2; exit 1; }
+ENGINE_JOB=
+cat "$STAGE/log" >&2
+# shellcheck disable=SC1091  # written by stage_engine above
+source "$STAGE/ready"
 if [[ "$VARIANT" == debug ]]; then APP="$ROOT/build/Greenroom Debug.app"; else APP="$ROOT/build/Greenroom.app"; fi; C="$APP/Contents"
 rm -rf "$APP"; mkdir -p "$C/MacOS" "$C/Resources"
 BIN_PATH=$(swift build -c release --arch arm64 --show-bin-path)
@@ -88,7 +134,6 @@ if [[ "$VARIANT" == debug ]]; then
     [[ -f "Resources/Icons/$icon-debug.icns" ]] && cp "Resources/Icons/$icon-debug.icns" "$C/Resources/Icons/$icon.icns"
   done
 fi
-cp -Rc "$ENGINE" "$C/Resources/engine"
 cp "$TESTAPP" "$C/Resources/engine-testapp.apk"
 cp -R Resources/recipes "$C/Resources/recipes"
 # The greenroom command (the Connect screen links it into a folder on the PATH) and the skill it writes for
@@ -96,32 +141,12 @@ cp -R Resources/recipes "$C/Resources/recipes"
 mkdir -p "$C/Resources/bin" "$C/Resources/skill"
 install -m 755 plugin/bin/greenroom "$C/Resources/bin/greenroom"
 install -m 644 plugin/skills/verify/SKILL.md "$C/Resources/skill/SKILL.md"
-chmod -R u+w "$APP"   # a release's JDK files are read-only; signing rewrites them
+chmod -R u+w "$APP"
 xattr -cr "$APP"
-
-# Signing, inner to outer. Every Mach-O gets the hardened runtime; only the engine's java gets entitlements
-# (JIT, and executable memory for the Android libraries it loads). Library validation stays on with a real
-# identity, so the libraries packed inside jars are signed in place too. An ad hoc signature has no team, so
-# there library validation has to be off.
-SIGN=(codesign --force --sign "$IDENTITY" --options runtime)
-JAVA_ENT=Resources/engine-java.entitlements
-# A secure timestamp only for distribution (it asks Apple's server); a local development build needs none.
-if [[ "$IDENTITY" == - ]]; then JAVA_ENT=Resources/engine-java.dev.entitlements
-elif ! security find-identity -v -p codesigning | grep -F "$IDENTITY" | grep -q '"Apple Development: '; then SIGN+=(--timestamp); fi
-n=0
-for jar in "$C"/Resources/engine/work/lib/*.jar "$C"/Resources/engine/work/*.jar; do
-  for entry in $(unzip -Z1 "$jar" 2>/dev/null | grep -E '\.(dylib|jnilib)$' || true); do
-    tmp=$(mktemp -d)
-    (cd "$tmp" && unzip -q "$jar" "$entry" && "${SIGN[@]}" "$entry" 2>/dev/null && zip -q "$jar" "$entry")
-    rm -rf "$tmp"; n=$((n+1))
-  done
-done
-while IFS= read -r f; do
-  file -b "$f" | grep -q Mach-O || continue
-  if [[ "$f" == */jre/bin/java ]]; then "${SIGN[@]}" --entitlements "$JAVA_ENT" "$f" 2>/dev/null
-  else "${SIGN[@]}" "$f" 2>/dev/null; fi
-  n=$((n+1))
-done < <(find "$C/Resources/engine" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.jnilib' \))
+# The engine, signed while swift built (above): a rename, the staging folder being beside the app.
+mv "$STAGE/engine" "$C/Resources/engine"
+rm -rf "$STAGE"
+n=$ENGINE_SIGNED
 # Sparkle's nested programs, then the framework (its own order, per Sparkle's documentation).
 SP="$C/Frameworks/Sparkle.framework"
 for f in "$SP/Versions/B/Autoupdate" "$SP/Versions/B/Updater.app" "$SP"; do "${SIGN[@]}" "$f" 2>/dev/null; n=$((n+1)); done
@@ -134,12 +159,8 @@ echo "signed $n binaries and the app as: $IDENTITY"
 echo "$APP ($(du -sh "$APP" | cut -f1)), engine $ENGINE_VERSION"
 
 if [[ -n "$CHECK" ]]; then
-  codesign --verify --deep --strict "$APP" && echo "signature: ok"
-  unsigned=$(find "$APP" -type f \( -perm +111 -o -name '*.dylib' \) -exec sh -c 'file -b "$1" | grep -q Mach-O && ! codesign -dv "$1" 2>&1 | grep -q "flags=.*runtime" && echo "$1"' _ {} \;)
-  [[ -z "$unsigned" ]] || { echo "error: not signed with the hardened runtime:"; echo "$unsigned"; exit 1; }
-  "$C/MacOS/Greenroom" --smoke "$C/Resources/engine-testapp.apk" | tail -3
-  # The workbench's path: the screen streamed to the app as H.264 and decoded, input over the control channel.
-  "$C/MacOS/Greenroom" --smoke-stream "$C/Resources/engine-testapp.apk" | tail -3
+  # The signatures, and the training app run through the app twice.
+  "$ROOT/scripts/smoke.sh" "$APP"
   if [[ "$CHECK" == smoke ]]; then echo "smoke: ok (the rest of --check was not run)"; exit 0; fi
   # The agent interface, as an agent uses it.
   CONNECT_DIR=; PLAIN_STATE=; SCRIPTS_DIR=; WAITING_DIR=; ATTENTION_DIR=; REVIEW_DIR=

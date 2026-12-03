@@ -749,7 +749,10 @@ enum RecipesCheck {
             let rj3 = q.start(row("b")!, workspace: ws(), recipeName: "remote", store: store)
             _ = await wait("the build to be running remotely", 90) { rj3?.lines.contains("sleeping") == true }
             let pidsFile = boatState.appendingPathComponent("box/sbx-1/pids")
-            let remotePid = pid_t(((try? String(contentsOf: pidsFile, encoding: .utf8)) ?? "").split(separator: "\n").last.map(String.init) ?? "") ?? 0
+            // In two steps, with their types: as one expression it took the type checker 8 of the 15 s it spent on this
+            // function in every build.
+            let pids: String = (try? String(contentsOf: pidsFile, encoding: .utf8)) ?? ""
+            let remotePid: pid_t = pid_t(pids.split(separator: "\n").last ?? "") ?? 0
             expect(alive(remotePid), "a long remote build runs detached (pid \(remotePid))")
             q.cancel(row("b")!.worktree.path)
             let cancelled = await wait("the cancel", 20) { rj3?.state == .cancelled }
