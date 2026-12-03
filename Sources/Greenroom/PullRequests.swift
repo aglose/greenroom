@@ -246,7 +246,8 @@ final class PullRows {
         let extra = sessions?.signInLaunchOptions(forWorkspace: URL(fileURLWithPath: p.workspace), targetSlot: s) ?? []
         let own = sessions?.launchOptions(forWorkspace: URL(fileURLWithPath: p.workspace)) ?? []
         let sim = wb.open(b.apk, remember: false, options: ["--data-slots", s] + extra + own)
-        sim?.displayLabel = "#\(p.number) \(p.headRef.isEmpty ? p.title : p.headRef) · \(String(p.headSha.prefix(7)))"
+        sim?.displayLabel = "#\(p.number) \(p.headRef.isEmpty ? p.title : p.headRef)"
+        sim?.commit = p.headSha.isEmpty ? nil : String(p.headSha.prefix(7))
         wb.refreshCaptions()
     }
 

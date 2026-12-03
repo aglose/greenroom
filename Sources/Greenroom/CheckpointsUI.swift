@@ -81,7 +81,7 @@ extension Workbench {
         let options = sim.options
         let slot = DevHooks.value("--data-slots", in: options) ?? ""
         let givenName = sim.givenName
-        let label = sim.displayLabel
+        let label = sim.labelling
         toast.show("Saving checkpoint \"\(name)\"…")
         DeviceData.hold(slot)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -96,7 +96,7 @@ extension Workbench {
                     let relaunched = self.open(apk, remember: true, options: options, fromAgent: false)
                     if let relaunched {
                         relaunched.givenName = givenName
-                        relaunched.displayLabel = label
+                        relaunched.labelled(as: label)
                         self.refreshCaptions()
                     }
                     self.toast.show("Saved checkpoint \"\(name)\" (launch with data: \(name))")

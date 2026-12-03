@@ -424,7 +424,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             let shown = Self.sampleOptions(for: apk, options)
             let slotted = DeviceData.options(for: apk, shown, others: others, root: engine.engineState.appendingPathComponent("cache/data", isDirectory: true))
             let sim = try engine.open(apk: apk, options: slotted)
-            if sim.displayLabel == nil, let label = storedBuildLabel(for: apk) { sim.displayLabel = label }
+            if sim.displayLabel == nil, let stored = storedBuildLabel(for: apk) { sim.labelled(as: stored) }
             if remember {
                 Recents.add(apk)
                 // Not a check's: File > Open Recent is the person's, as their list of recent APKs is (Recents).
@@ -478,12 +478,12 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         let root = sessions.workspaceRoot(ofEnded: sim)
         if let root { sessions.addLaunchOption(flag, for: root) } else { LaunchSettings.rememberMovesSharedData(sim.apk) }
         grid.view(for: sim)?.setMessage("\(sim.name) needs \(flag): relaunching with it…")
-        let label = sim.displayLabel
+        let label = sim.labelling
         let whose = root.map { "\($0.lastPathComponent)'s launch options" } ?? "this APK"
         DevHooks.shared.relaunch(sim, options: sim.options + [flag]) { [weak self] new in
             guard let self else { return }
             guard let new else { self.toast.show("\(sim.name) could not be relaunched with \(flag)", problem: true); return }
-            if new.displayLabel == nil { new.displayLabel = label }
+            if new.displayLabel == nil { new.labelled(as: label) }
             self.refreshCaptions()
             self.toast.show("\(sim.name) has a 4 KB-aligned native library: relaunched with \(flag) (kept in \(whose))")
         }
@@ -511,17 +511,18 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     /// Readable label for a stored build APK (`builds/<key>/app.apk`), so loose simulators and recents never just say "app".
-    private func storedBuildLabel(for apk: URL) -> String? {
+    private func storedBuildLabel(for apk: URL) -> (label: String?, commit: String?)? {
         let buildsDir = sessions.store.builds.standardizedFileURL.path + "/"
         let path = apk.standardizedFileURL.path
         guard path.hasPrefix(buildsDir) else { return nil }
         guard let key = path.dropFirst(buildsDir.count).split(separator: "/").first.map(String.init), !key.isEmpty else { return nil }
         if let b = sessions.store.build(key) {
-            let lead = b.ref.flatMap { $0.isEmpty ? nil : $0 } ?? "build"
-            let short = b.sha.flatMap { $0.isEmpty ? nil : String($0.prefix(7)) } ?? String(b.key.prefix(8))
-            return "\(lead) · \(short)"
+            // A build of a branch is that branch's; one with no branch to its name has only its commit, or its key.
+            let commit = b.sha.flatMap { $0.isEmpty ? nil : String($0.prefix(7)) }
+            if let ref = b.ref, !ref.isEmpty { return (ref, commit) }
+            return ("build \(commit ?? String(b.key.prefix(8)))", commit)
         }
-        return "build \(String(key.prefix(8)))"
+        return ("build \(String(key.prefix(8)))", nil)
     }
 
     /// The device's menu, Rename…: a name for this simulator, shown first in its caption, the sidebar and the top
@@ -1658,6 +1659,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             text.append(NSAttributedString(string: staged.title, attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: Design.ink]))
             appChip.title = staged.title
             appChip.attributedTitle = text
+            appChip.toolTip = "Running apps"
         } else if let sim = selected {
             let dot = sim.state == .running ? "● " : (sim.state.isComing ? "◌ " : "○ ")
             let text = NSMutableAttributedString(string: dot, attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .bold),
@@ -1669,8 +1671,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             }
             appChip.title = primary
             appChip.attributedTitle = text
+            // The commit its build is of, which the chip's title carried until it was found to say little there.
+            appChip.toolTip = sim.commit.map { "\(sim.displayLabel ?? sim.name), commit \($0)" } ?? "Running apps"
         } else {
             appChip.title = "Open an APK"
+            appChip.toolTip = "Running apps"
         }
         let kind = selected.flatMap { s -> String? in
             guard let i = s.options.firstIndex(of: "--device"), let d = s.options.dropFirst(i + 1).first else { return nil }
@@ -1940,7 +1945,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         if needsSignedInRelaunch, let ws = workspace {
             toast.show("Signing in to go to \(screen.label)…")
             let targetSlot = SessionsController.slot(of: initialSim) ?? DeviceData.slot(for: initialSim.options)
-            let label = initialSim.displayLabel
+            let label = initialSim.labelling
             let apk = initialSim.apk
             let baseOpts = LaunchSettings.keeping(initialSim.audio, in: Checkpoints.withoutSerial(initialSim.options))
             Engine.shared.close(initialSim)
@@ -1960,7 +1965,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
                     done?(false)
                     return
                 }
-                relaunched.displayLabel = label
+                relaunched.labelled(as: label)
                 self.refreshCaptions()
                 self.replayRoute(screen, on: relaunched, done: done)
             }

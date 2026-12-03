@@ -7,7 +7,7 @@ import AppKit
 /// `sessions check: PASS|FAIL`; exits 0 or 1. Nothing of the person's is touched: the store is DIR's own, and the
 /// engine's data folders of the check's slots are removed at the end.
 enum SessionsCheck {
-    static func run(workbench wb: Workbench, dir: URL, apk: URL) {
+    static func run(workbench wb: Workbench, dir: URL, apk: URL, capture: @escaping (URL) -> Void) {
         Task { @MainActor in
             let fm = FileManager.default
             var failures = 0
@@ -145,6 +145,16 @@ enum SessionsCheck {
             expect(sessions.activate(a), "click a")
             guard await wait("a's first frame", 180, { ready(sessions.simulator(for: a)) }), let simA = sessions.simulator(for: a) else { failures += 1; finish() }
             expect(wb.selected === simA && SessionsController.slot(of: simA) == a.slot, "a's simulator is selected and runs with --data-slots \(a.slot)")
+            // What it is shown as: its branch. The commit stood beside it (`feat-a · 1a2b3c4`), under the device and
+            // in the top bar at once; it is the simulator's own now, said in the caption's tooltip.
+            wb.stage.layoutSubtreeIfNeeded()
+            let captionA = wb.stage.view(for: simA)
+            expect(simA.displayLabel == "feat-a" && simA.commit == a.shortHead && a.shortHead.count == 7, "a's simulator is labelled with its branch, its commit apart (\(simA.displayLabel ?? "none"), \(simA.commit ?? "none"))")
+            expect(captionA?.captionText.hasPrefix("feat-a") == true && captionA?.captionText.contains(a.shortHead) == false && wb.window.subtitle == "feat-a",
+                   "the caption under it and the window say feat-a, and no commit: \(captionA?.captionText ?? "none")")
+            expect(captionA?.captionTip.contains("Commit \(a.shortHead)") == true, "the caption's tooltip says the commit")
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            capture(dir.appendingPathComponent("1-branch-label.png"))
             expect(sessions.activate(b), "click b")
             guard await wait("b's first frame", 180, { ready(sessions.simulator(for: b)) }), var simB = sessions.simulator(for: b) else { failures += 1; finish() }
             expect(wb.selected === simB && SessionsController.slot(of: simB) == b.slot && simA !== simB, "b has a simulator of its own, selected, with --data-slots \(b.slot) (selected is b: \(wb.selected === simB), is a: \(wb.selected === simA), slot \(SessionsController.slot(of: simB) ?? "none"))")
@@ -181,6 +191,7 @@ enum SessionsCheck {
             }
             expect(true, "a reloaded after \(String(format: "%.1f", Date().timeIntervalSince(t0))) s")
             expect(sessions.simulator(for: b) === simB && simB.isAlive && ready(simB), "b's simulator was left alone")
+            expect(reloaded.displayLabel == "feat-a" && reloaded.commit == a.shortHead, "the reloaded simulator keeps its branch's label and its commit")
             expect(reloaded.options == optionsBefore && !simA.isAlive && wb.selected === reloaded && Engine.shared.simulators.count == 2,
                    "a's options kept, the old one ended, the new one selected, \(Engine.shared.simulators.count) simulators")
             expect(hasMarker(a.slot) && !hasMarker(b.slot), "a's data survived the reload and b's is still separate")

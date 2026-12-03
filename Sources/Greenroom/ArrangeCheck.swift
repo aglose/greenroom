@@ -1,8 +1,8 @@
 import AppKit
 
 extension AppDelegate {
-    /// `Greenroom --arrange-check DIR APK`: three devices side by side, then arranged by hand through the views' own
-    /// mouse handling: one moved by its body, one shrunk past its minimum and grown past the stage, one snapped beside
+    /// `Greenroom --arrange-check DIR APK`: a device alone, which has its close button under the pointer; then three
+    /// devices side by side, arranged by hand through the views' own mouse handling: one moved by its body, one shrunk past its minimum and grown past the stage, one snapped beside
     /// another, one grown from the stage's bottom corner, all of them made smaller and fitted as one, kept apart on a
     /// smaller window, named and given a status, spread apart with the Spread button, one closed with its button, and
     /// Tidy Up. Prints one `[greenroom] arrange:` line per step, with `FAIL`
@@ -48,9 +48,23 @@ extension AppDelegate {
             return CGPoint(x: g.midX, y: g.midY)
         }
         var waited = 0.0
+        var alone: SimulatorView?
         Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { timer in
             waited += 0.5
             guard first.framesShown > 0 || waited > 90 else { return }
+            // A device alone on the stage, the pointer over it: it has its close button, which it had only beside
+            // another, and no grip, as there is nothing to arrange. The picture is taken a tick later, the button
+            // faded in.
+            guard let alone else {
+                grid.layoutSubtreeIfNeeded()
+                alone = grid.views.first
+                alone?.hovering = true
+                let shown = alone?.cornerButtons
+                check(grid.views.count == 1 && shown?.close == true && shown?.grip == false, "a device alone shows its close button under the pointer, and no grip")
+                return
+            }
+            self.captureWindow(to: dir.appendingPathComponent("0-alone.png"))
+            alone.hovering = false
             timer.invalidate()
             wb.openBeside(apk: apk, device: "phone")
             wb.openBeside(apk: apk, device: "tablet")

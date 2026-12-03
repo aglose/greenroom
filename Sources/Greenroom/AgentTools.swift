@@ -1025,8 +1025,8 @@ final class AgentTools {
     /// What tells a simulator apart for the person, as `simulators` and `label` answer it: what its caption shows
     /// (the branch or pull request it runs), the name it was given, and its status.
     private func labels(_ s: Simulator) -> String {
-        let (shown, name, status) = DispatchQueue.main.sync { (s.cellLabel ?? s.displayLabel, s.givenName, s.status) }
-        return (shown.map { " | shown as \(ScreenNode.quote($0))" } ?? "") + (name.map { " | name \(ScreenNode.quote($0))" } ?? "")
+        let (shown, commit, name, status) = DispatchQueue.main.sync { (s.cellLabel ?? s.displayLabel, s.commit, s.givenName, s.status) }
+        return (shown.map { " | shown as \(ScreenNode.quote($0))" } ?? "") + (commit.map { " | commit \($0)" } ?? "") + (name.map { " | name \(ScreenNode.quote($0))" } ?? "")
             + (status.map { " | status \(ScreenNode.quote($0))" } ?? "")
     }
 
