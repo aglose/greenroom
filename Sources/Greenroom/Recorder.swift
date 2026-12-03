@@ -8,6 +8,10 @@ import CoreMedia
 /// - The tap is `Simulator.sampleTap`, a closure that is nil unless someone records: nothing is paid otherwise.
 /// - A file begins on a keyframe (one is asked for, and asked for again until it arrives; samples before it are
 ///   dropped).
+/// - Then a keyframe is asked for whenever two seconds of stream time have gone by since the last one (#222). The writer
+///   does not encode, so the encoder's own keyframes are the file's only sync samples, and the engine sends one only
+///   when asked: a recording had a single keyframe at 0:00, and showing a moment minutes in meant decoding every frame
+///   before it. The ask follows the frames, so a still screen, which sends none, asks for none.
 /// - Times are the stream's own (`presentMicros`), never the time of arrival: the engine drops frames for a slow
 ///   viewer and repeats a still screen. Arrival time is used only to hold the last picture on a still screen up to
 ///   the moment of `stop` (or of `mark`), by lengthening the final sample.
@@ -44,6 +48,12 @@ final class Recorder {
     private var lastArrival: Double = 0     // uptime when it arrived
     private var originPTS: CMTime = .invalid // stream time of the first sample of the whole recording
     private var keyTimer: DispatchSourceTimer?
+    private var lastKeyPTS: CMTime = .invalid // stream time of the newest keyframe written
+    private var lastKeyAsk: Double = 0      // uptime of the last ask for one made after the first
+    /// Stream seconds between keyframes: a seek decodes at most about this much video, some 120 frames, where a
+    /// minutes-long file took 1 to 9 s to seek in (#222). Each keyframe costs some 50 KB on the test app's screen: at
+    /// one a second its busy 6.5 s in the recorder check went from 260 KB to 421 KB, so two seconds it is.
+    static let keyframeInterval = 2.0
 
     init(simulator: Simulator) { self.simulator = simulator }
 
@@ -69,7 +79,7 @@ final class Recorder {
         queue.sync {
             base = url.deletingPathExtension()
             live = nil; finished = []; chapters = []; segmentNumber = 0
-            lastPTS = .invalid; originPTS = .invalid
+            lastPTS = .invalid; originPTS = .invalid; lastKeyPTS = .invalid; lastKeyAsk = 0
             stopped = false
             let timer = DispatchSource.makeTimerSource(queue: queue)
             timer.schedule(deadline: .now(), repeating: 0.5)
@@ -182,6 +192,13 @@ final class Recorder {
         }
         lastPTS = pts
         lastArrival = arrival
+        if isKey { lastKeyPTS = pts }
+        else if lastKeyPTS.isValid, CMTimeSubtract(pts, lastKeyPTS).seconds >= Self.keyframeInterval, arrival - lastKeyAsk >= 0.5 {
+            // Frames are coming, so the next one or two bring the keyframe: no redraw is asked for. Asked again only
+            // if half a second goes by without one.
+            lastKeyAsk = arrival
+            DispatchQueue.main.async { self.simulator.requestKeyframe() }
+        }
     }
 
     private func simulatorAsksKey() { DispatchQueue.main.async { self.streamMustBeOn() } }

@@ -107,7 +107,7 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `builds` | apk | recipes run, logged, cancelled, queued; `local.sh` on a stand-in `gradlew` | hand | 45 s |
 | `main` | apk | main's row, built by itself and kept built | hand | 15 s |
 | `recipes` | apk | the `ci` and `remote` recipes on stand-in `gh` and `boat` | hand | 76 s |
-| `recorder` | apk | File > Record Screen, read back with AVFoundation, also over an app's restart of its own process; a screen stream the engine ends is asked for again, the picture going on, and the window says its picture is paused until it does | hand | 70 s |
+| `recorder` | apk | File > Record Screen, read back with AVFoundation (a keyframe every two seconds of frames, #222), also over an app's restart of its own process; a screen stream the engine ends is asked for again, the picture going on, and the window says its picture is paused until it does | hand | 70 s |
 | `devhooks` | apk, network | each developer hook on a real simulator | hand | 36 s |
 | `evidence` | apk | a session's builds walked in the background, one at a time | hand | 5 min |
 | `changes` | apk | the Changes view end to end, tours, the base's map | hand | 3 min |
