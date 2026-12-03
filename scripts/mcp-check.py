@@ -1086,6 +1086,26 @@ def review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim):
     expect("another agent's call waits for a whole sequence", "all 4 steps ran" in got.get("t", ""), got.get("t", ""))
     a.call("tap", sim=sim, text="Home")
 
+    # A tool that proves a criterion decides from what it found, not from the words of its answer: every answer of
+    # changes has a "crashes:" line, and "crashes: none" read as a crash failed every criterion.
+    own = trees["a"] + "/app/build/outputs/apk/debug/app-debug.apk"
+    t, err = a.call("changes", base=own, criterion="2", timeout_s=280)
+    expect("changes with a criterion, against the same build, ticks it", not err and "crashes: none" in t and "criterion 2 passed (verified via changes)" in t, t)
+    # A value launch cannot use is refused, as a device is: left out, the agent believed it tested it.
+    for bad in ({"locale": "en_US.UTF-8"}, {"appearance": "sepia"}, {"font_scale": 4}):
+        t, err = a.call("launch", **bad)
+        expect(f"launch refuses {bad}", err and next(iter(bad)) in t, t)
+    t, err = a.call("check", sim=sim, properties=[{"text": "Add", "modifier": ".", "equals": "x"}])
+    expect("a modifier with no name is refused, and the app answers on", err and "modifier" in t and not a.call("simulators")[1], t)
+    # Before the token is asked for: a length below zero was read as one (`prefix` traps), and ended the app.
+    info = json.load(open(state_dir + "/agent.json"))
+    import socket
+    with socket.create_connection(("127.0.0.1", info["port"]), timeout=10) as c:
+        c.sendall(b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: -1\r\n\r\n")
+        head = c.recv(200).decode(errors="replace")
+    t, err = a.call("simulators")
+    expect("a request with a Content-Length below zero is refused, and the app answers on", head.startswith("HTTP/1.1 400") and not err, head[:80] + " | " + t[:80])
+
 
 def tree_steps(a, apk, expect):
     """`tree` on the test app's first screen, in a simulator of its own: the session's is wherever the steps before left it

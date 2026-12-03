@@ -273,7 +273,10 @@ final class AgentServer {
                 guard let colon = line.firstIndex(of: ":") else { continue }
                 headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
             }
-            let length = Int(headers["content-length"] ?? "0") ?? 0
+            // A length below zero is refused, not read: `prefix` traps on one, and this is before the token is asked for.
+            guard let length = Int(headers["content-length"] ?? "0"), length >= 0, length <= 8 << 20 else {
+                self.respond(connection, 400, "bad request"); return
+            }
             let body = buffer[headEnd.upperBound...]
             if body.count < length {
                 if done || error != nil { connection.cancel() } else { self.read(connection, buffer: buffer) }

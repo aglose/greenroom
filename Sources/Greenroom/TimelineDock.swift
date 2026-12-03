@@ -45,6 +45,9 @@ final class TimelineDock: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     func follow(_ sim: Simulator?) {
+        // Called at every reload of the stage (any simulator starting or ending): the same device keeps the playhead
+        // where the person scrubbed it.
+        guard sim?.activity !== tracks.activity else { return }
         tracks.activity = sim?.activity
         tracks.goLive()
         refresh()

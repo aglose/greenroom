@@ -105,21 +105,20 @@ extension AgentTools {
         case "network":
             let out = try network(args)
             guard args["criterion"] != nil else { return text(out) }
+            // From the requests themselves: the rows' words ("45 ms", "200 B") matched the status codes looked for.
+            let rows = try sim(args).activity.requests.filter { networkMatches($0, args) }
             let expectStatus = args["expect_status"] as? Int
             let passed: Bool
             let why: String?
             if expectStatus == 0 {
-                let hasFail = out.split(separator: "\n").contains { l in l.hasPrefix("#") && (l.contains(" 4") || l.contains(" 5") || l.contains(" ERR ")) }
-                passed = !hasFail
+                passed = !rows.contains(where: \.failed)
                 why = passed ? nil : "failed network request observed"
             } else if let code = expectStatus {
-                passed = out.contains(" \(code) ")
+                passed = rows.contains { $0.status == code }
                 why = passed ? nil : "no matching request returned HTTP \(code)"
             } else {
-                let rows = out.split(separator: "\n").filter { $0.hasPrefix("#") }
-                let has2xx = rows.contains { $0.contains(" 20") || $0.contains(" 201 ") || $0.contains(" 204 ") }
-                let hasFail = rows.contains { $0.contains(" 4") || $0.contains(" 5") || $0.contains(" ERR ") }
-                passed = has2xx && !hasFail
+                let has2xx = rows.contains { (200...299).contains($0.status) }
+                passed = has2xx && !rows.contains(where: \.failed)
                 why = passed ? nil : (rows.isEmpty ? "no matching network requests" : "network request failed or non-2xx")
             }
             return withProof(out, proof: "network", passed: passed, why: why)
@@ -141,21 +140,38 @@ extension AgentTools {
         case "devtools": return text(try devtools(args))
         case "recorder": return text(try recorder(args))
         case "replay":
-            let out = try replay(args)
+            var outcome: ReplayOutcome?
+            let out = try replay(args, outcome: &outcome)
             guard args["criterion"] != nil else { return text(out) }
-            let passed = out.lowercased().contains("same") && !out.lowercased().contains("diverged") && !out.lowercased().contains("crashed") && !out.lowercased().contains("cannot replay")
-            return withProof(out, proof: "replay", passed: passed, why: passed ? nil : String(out.prefix(160)))
+            // A replay still running proves nothing yet: it is ticked when an answer has its outcome.
+            guard let outcome else { return text(out + "\ncriterion: not ticked while the replay runs") }
+            return withProof(out, proof: "replay", passed: outcome.isSame, why: outcome.isSame ? nil : String(out.prefix(160)))
         case "tests":
             let out = try tests(args, connection)
             guard args["criterion"] != nil else { return text(out) }
-            let passed = out.contains("0 failed") && !out.contains("\nFAIL ") && !out.hasPrefix("FAIL ")
-            return withProof(out, proof: "tests", passed: passed, why: passed ? nil : "instrumentation tests had failures")
+            // From the run: one still going, stopped, or that ran no test proves nothing, though its line says "0 failed".
+            let verdict: (passed: Bool, why: String?)? = DispatchQueue.main.sync {
+                guard let run = Self.lastTests, case .finished(_, let stopped) = run.state else { return nil }
+                if stopped { return (false, "the test run was stopped") }
+                if run.failed > 0 { return (false, "\(run.failed) instrumentation test\(run.failed == 1 ? "" : "s") failed") }
+                if run.passed == 0 { return (false, "no tests ran") }
+                return (true, nil)
+            }
+            guard let verdict else { return text(out + "\ncriterion: not ticked while the tests run") }
+            return withProof(out, proof: "tests", passed: verdict.passed, why: verdict.why)
         case "snapshots":
             let out = try snapshots(args, connection)
-            guard args["criterion"] != nil else { return text(out) }
-            let lower = out.lowercased()
-            let passed = !lower.contains("diff") && !lower.contains("fail") && !lower.contains("missing") && !lower.contains("error")
-            return withProof(out, proof: "snapshots", passed: passed, why: passed ? nil : "snapshot comparison had diffs or failures")
+            guard args["criterion"] != nil, let wb = workbench else { return text(out) }
+            // From the results: words such as a screen's name ("error-dialog") failed a run that matched, and "still
+            // running" or "no spec" passed one that proved nothing.
+            let kinds: [SnapshotResult.Kind]? = DispatchQueue.main.sync {
+                let review = wb.snapshotReview
+                guard review.run?.isRunning != true, !review.results.isEmpty else { return nil }
+                return review.results.map(\.kind)
+            }
+            guard let kinds else { return text(out + "\ncriterion: not ticked: no finished comparison") }
+            let bad = kinds.filter { $0 == .different || $0 == .error || $0 == .new }.count
+            return withProof(out, proof: "snapshots", passed: bad == 0, why: bad == 0 ? nil : "\(bad) screenshot\(bad == 1 ? "" : "s") differ, are new or failed")
         default: return nil
         }
     }
@@ -187,10 +203,7 @@ extension AgentTools {
         if !part.isEmpty { throw Failure(message: "path and grep go with id: the list takes filter") }
         var all = s.activity.requests
         let total = all.count
-        if let f = (args["filter"] as? String)?.trimmingCharacters(in: .whitespaces), !f.isEmpty {
-            all = all.filter { $0.url.localizedCaseInsensitiveContains(f) || String($0.status) == f || $0.method.localizedCaseInsensitiveContains(f) }
-        }
-        if args["failed"] as? Bool == true { all = all.filter(\.failed) }
+        all = all.filter { networkMatches($0, args) }
         let limit = min(max(args["limit"] as? Int ?? 40, 1), 300)
         let shown = Array(all.suffix(limit))
         guard !shown.isEmpty else {
@@ -210,6 +223,13 @@ extension AgentTools {
         if !settled { lines[0] += " (the engine did not say which of them it has dropped" + (gone > 0 ? ": at least those marked)" : ")") }
         lines += shown.enumerated().map { NetworkKept.row($1, gone: $0 < gone) }
         return lines.joined(separator: "\n")
+    }
+
+    /// Whether a request is one the list answers: `filter` (address, status or method) and `failed`.
+    private func networkMatches(_ e: NetEvent, _ args: [String: Any]) -> Bool {
+        if args["failed"] as? Bool == true, !e.failed { return false }
+        guard let f = (args["filter"] as? String)?.trimmingCharacters(in: .whitespaces), !f.isEmpty else { return true }
+        return e.url.localizedCaseInsensitiveContains(f) || String(e.status) == f || e.method.localizedCaseInsensitiveContains(f)
     }
 
     private func networkDetail(_ s: Simulator, _ id: Int, _ args: [String: Any], _ part: NetworkBody.Part) throws -> String {
@@ -614,7 +634,7 @@ extension AgentTools {
     private static var replays: [String: ReplayBox] = [:]
     private static let replaysLock = NSLock()
 
-    private func replay(_ args: [String: Any]) throws -> String {
+    private func replay(_ args: [String: Any], outcome found: inout ReplayOutcome?) throws -> String {
         guard let name = args["recording"] as? String, !name.isEmpty else { throw Failure(message: "replay needs recording: a name from recorder list") }
         let apk = try (args["apk"] as? String).map { try apkFile($0) }
         let key = name + "|" + (apk?.path ?? "")
@@ -645,6 +665,7 @@ extension AgentTools {
             return "the replay of \(name) is still running\(joined ? " (joined)" : ""): call replay again with the same recording to wait for it"
         }
         Self.replaysLock.lock(); Self.replays[key] = nil; Self.replaysLock.unlock()
+        found = outcome
         return "\(name) on \(b.apk ?? "its own build"): \(outcome.word) | \(outcome.detail)"
     }
 

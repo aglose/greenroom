@@ -440,7 +440,8 @@ final class CrawlRun {
     }
 
     private func take(_ data: Data, error: Bool) {
-        if error { errBuffer.append(data); return }
+        // Only its end is read (the last line, when the walk fails): a walk of hours kept all it said.
+        if error { errBuffer.append(data); if errBuffer.count > 64 << 10 { errBuffer = Data(errBuffer.suffix(32 << 10)) }; return }
         outBuffer.append(data)
         while let nl = outBuffer.firstIndex(of: 10) {
             let line = String(decoding: outBuffer[outBuffer.startIndex..<nl], as: UTF8.self)

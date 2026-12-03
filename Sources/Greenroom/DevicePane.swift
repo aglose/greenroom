@@ -25,7 +25,7 @@ final class DevicePane: NSView {
     }
 
     func activeOverrides(for sim: Simulator?) -> [ActiveOverride] {
-        guard let sim, let map = state[ObjectIdentifier(sim)] else { return [] }
+        guard let sim, let map = state[sim.serial] else { return [] }
         var out: [ActiveOverride] = []
         if let net = map["network"], net != "online" {
             let label = net == "3g" ? "Slow 3G" : net.capitalized
@@ -54,7 +54,7 @@ final class DevicePane: NSView {
     }
 
     func clearOverride(_ o: ActiveOverride, on sim: Simulator) {
-        state[ObjectIdentifier(sim), default: [:]][o.key] = o.resetValue
+        state[sim.serial, default: [:]][o.key] = o.resetValue
         sim.send(o.resetCommand)
         refresh()
         onOverridesChange?()
@@ -62,7 +62,7 @@ final class DevicePane: NSView {
 
     private let glass = GlassView(radius: 18)
     private let stack = NSStackView()
-    private var state: [ObjectIdentifier: [String: String]] = [:]
+    private var state: [Int: [String: String]] = [:]
     private var refreshers: [() -> Void] = []
     private var skinPopUp: NSPopUpButton?
     private var skinsObserver: NSObjectProtocol?
@@ -164,37 +164,37 @@ final class DevicePane: NSView {
 
     private func value(_ key: String, _ fallback: String) -> String {
         guard let s = simulator else { return fallback }
-        return state[ObjectIdentifier(s)]?[key] ?? fallback
+        return state[s.serial]?[key] ?? fallback
     }
 
     private func remember(_ key: String, _ v: String) {
-        for s in targets() + [simulator].compactMap({ $0 }) { state[ObjectIdentifier(s), default: [:]][key] = v }
+        for s in targets() + [simulator].compactMap({ $0 }) { state[s.serial, default: [:]][key] = v }
         onOverridesChange?()
     }
 
     /// An app that has restarted its own process has its launch's settings again, whatever was set here.
     func forget(_ sim: Simulator) {
-        state[ObjectIdentifier(sim)] = nil
+        state[sim.serial] = nil
         if sim === simulator { follow(sim) }
     }
 
     /// Shows this simulator's settings; asks the engine for the ones it reports (language, text size).
     func follow(_ sim: Simulator?) {
         simulator = sim
-        if let sim, state[ObjectIdentifier(sim)] == nil {
+        if let sim, state[sim.serial] == nil {
             var initial: [String: String] = ["appearance": sim.options.contains("dark") ? "dark" : "light"]
             if let i = sim.options.firstIndex(of: "--device"), i + 1 < sim.options.count { initial["device"] = sim.options[i + 1] }
             initial["audio"] = sim.audio?.rawValue
             initial["skin"] = sim.activeSkin ?? ""
-            state[ObjectIdentifier(sim)] = initial
+            state[sim.serial] = initial
             sim.send("locale") { [weak self, weak sim] a in
                 guard let self, let sim, !a.hasPrefix("error") else { return }
-                self.state[ObjectIdentifier(sim), default: [:]]["locale"] = a.split(separator: ",").first.map(String.init) ?? a
+                self.state[sim.serial, default: [:]]["locale"] = a.split(separator: ",").first.map(String.init) ?? a
                 self.refresh()
             }
             sim.send("fontscale") { [weak self, weak sim] a in
                 guard let self, let sim, Double(a) != nil else { return }
-                self.state[ObjectIdentifier(sim), default: [:]]["fontscale"] = a
+                self.state[sim.serial, default: [:]]["fontscale"] = a
                 self.refresh()
             }
         }
@@ -203,14 +203,14 @@ final class DevicePane: NSView {
 
     /// Sound is also the toolbar's and agents' to change: what the simulator says now is shown.
     func audioChanged(_ sim: Simulator) {
-        guard state[ObjectIdentifier(sim)] != nil else { return }
-        state[ObjectIdentifier(sim)]?["audio"] = sim.audio?.rawValue
+        guard state[sim.serial] != nil else { return }
+        state[sim.serial]?["audio"] = sim.audio?.rawValue
         if sim === simulator { refresh() }
     }
 
     /// Skin is also the top bar's, tile menu's and agents' to change: what the simulator says now is shown.
     func skinChanged(_ sim: Simulator) {
-        if state[ObjectIdentifier(sim)] != nil { state[ObjectIdentifier(sim)]?["skin"] = sim.activeSkin ?? "" }
+        if state[sim.serial] != nil { state[sim.serial]?["skin"] = sim.activeSkin ?? "" }
         if sim === simulator { rebuildSkinMenu() }
     }
 

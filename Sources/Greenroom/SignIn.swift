@@ -169,6 +169,10 @@ final class SignInRecorder {
         switch kind {
         case "down":
             flushTyping()
+            // A field is known again from this touch's node: when that is not found, the last tap's field would decide
+            // whether what is typed next is a secret (a password kept as a plain variable).
+            lastField = nil
+            tappedField = false
             down = (x, y, nil, false)
             last = (x, y)
         case "move":
@@ -326,7 +330,9 @@ final class SignInOnce: NSObject {
             case .wheel: break
             }
         }
-        observer = NotificationCenter.default.addObserver(forName: Simulator.stateChanged, object: nil, queue: .main) { [weak self] _ in self?.stateChanged() }
+        // Only this device's: any other simulator's start or end ran `keep` again while the first was waiting, and the
+        // second removed the slot the first had just kept.
+        observer = NotificationCenter.default.addObserver(forName: Simulator.stateChanged, object: sim, queue: .main) { [weak self] _ in self?.stateChanged() }
         showPanel()
     }
 
@@ -392,12 +398,16 @@ final class SignInOnce: NSObject {
     /// The device has quit with the person's go-ahead: its slot becomes the kept one, the script and variables are written.
     /// The device's process has ended, but the engine's JVM may still be writing the slot: it is moved once that has let go.
     private func keep() {
+        guard !keeping else { return }
+        keeping = true
         let slot = self.slot
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             SlotClone.waitUntilFree(slot, in: SignIns.dataRoot)
             DispatchQueue.main.async { self?.adoptKept() }
         }
     }
+
+    private var keeping = false
 
     private func adoptKept() {
         let kept = SignIns.slot(for: key)

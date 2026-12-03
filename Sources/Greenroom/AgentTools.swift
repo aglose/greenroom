@@ -554,14 +554,16 @@ final class AgentTools {
         case "build": return text(try buildTool(args, connection))
         case "link_apk": return text(try linkAPKTool(args, connection))
         case "changes":
-            let out = try changesTool(args, connection)
+            let (out, set) = try changesAnswer(args, connection)
             guard args["criterion"] != nil else { return text(out) }
-            let lower = out.lowercased()
-            let hasCrash = lower.contains("crash:") || lower.contains("new crash") || lower.contains("crashes:") && !lower.contains("0 crashes")
+            // From the comparison, not its words: every answer has a "crashes:" line ("crashes: none" too), which read
+            // as a crash failed every criterion. An answer with no comparison (a base offered) proves nothing.
             let expectUnchanged = (args["expect_unchanged"] as? Bool) ?? false
-            let hasDiff = out.split(separator: "\n").contains { $0.hasPrefix("+ ") || $0.hasPrefix("~ ") || $0.hasPrefix("- ") || $0.hasPrefix("> ") }
-            let passed = !hasCrash && (!expectUnchanged || !hasDiff)
-            let why: String? = hasCrash ? "walk reported a crash" : (expectUnchanged && hasDiff ? "unexpected screen differences found" : nil)
+            let hasCrash = set?.headCrashed ?? false
+            let hasDiff = set.map { $0.summary.new + $0.summary.changed + $0.summary.gone > 0 } ?? false
+            let passed = set != nil && !hasCrash && (!expectUnchanged || !hasDiff)
+            let why: String? = set == nil ? "no comparison was made" : hasCrash ? "the head build crashed in the walk"
+                : (expectUnchanged && hasDiff ? "unexpected screen differences found" : nil)
             if let extra = noteToolProof(proof: "changes", passed: passed, summary: "\(passed ? "PASS" : "FAIL") | changes", why: why, args: args, connection: connection) {
                 return text(out + "\n" + extra)
             }
@@ -837,9 +839,21 @@ final class AgentTools {
             guard AgentTools.devices.contains(d) else { throw Failure(message: "device is one of \(AgentTools.devices.joined(separator: ", "))") }
             options += ["--device", d]
         }
-        if let a = args["appearance"] as? String, ["light", "dark"].contains(a) { options += ["--appearance", a] }
-        if let l = args["locale"] as? String, l.range(of: AgentTools.settings["locale"]!, options: .regularExpression) != nil { options += ["--locale", l] }
-        if let f = args["font_scale"] as? Double, f >= 0.5, f <= 3 { options += ["--font-scale", String(f)] }
+        // A value that cannot be used is refused, as a device is: left out, the agent went on believing it tested it.
+        if let a = args["appearance"] {
+            guard let a = a as? String, ["light", "dark"].contains(a) else { throw Failure(message: "appearance is light or dark") }
+            options += ["--appearance", a]
+        }
+        if let l = args["locale"] {
+            guard let l = l as? String, l.range(of: AgentTools.settings["locale"]!, options: .regularExpression) != nil else {
+                throw Failure(message: "locale is a language and region such as en-US or de-DE, not \(l)")
+            }
+            options += ["--locale", l]
+        }
+        if let f = args["font_scale"] {
+            guard let f = (f as? NSNumber)?.doubleValue, f >= 0.5, f <= 3 else { throw Failure(message: "font_scale is a number from 0.5 to 3") }
+            options += ["--font-scale", String(f)]
+        }
         let fresh = args["fresh"] as? Bool == true
         if fresh { options.append("--fresh") }
         let data = args["data"] as? String

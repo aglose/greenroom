@@ -523,6 +523,14 @@ final class SnapshotReview: NSView, NSCollectionViewDataSource, NSCollectionView
     }
 
     func setSpec(_ url: URL?) {
+        // Another spec's last run is not this one's: kept, it was read back as this spec's results, and accepting
+        // them wrote its pictures into this spec's goldens.
+        if url?.standardizedFileURL != specURL?.standardizedFileURL {
+            runFolder = nil
+            results = []
+            differences = [:]
+            applyFilter()
+        }
         specURL = url
         goldensOverride = nil
         refreshSetup()
@@ -585,7 +593,7 @@ final class SnapshotReview: NSView, NSCollectionViewDataSource, NSCollectionView
         p.beginSheetModal(for: w) { r in if r == .OK, let u = p.url { pick(u) } }
     }
 
-    @objc private func chooseSpec() { panelOpen("Choose the spec.json that lists the screens", directory: false, types: [.json]) { [weak self] in self?.setSpec($0); self?.results = []; self?.applyFilter() } }
+    @objc private func chooseSpec() { panelOpen("Choose the spec.json that lists the screens", directory: false, types: [.json]) { [weak self] in self?.setSpec($0) } }
     @objc private func chooseAPK() { panelOpen("Choose the APK to test", directory: false, types: [UTType(filenameExtension: "apk") ?? .data]) { [weak self] in self?.setAPK($0) } }
     @objc private func chooseGoldens() { panelOpen("Choose the folder of golden images", directory: true) { [weak self] in self?.goldensOverride = $0; self?.refreshSetup() } }
 

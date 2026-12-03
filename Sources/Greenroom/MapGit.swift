@@ -104,6 +104,9 @@ struct MapGit {
         DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
         if let input {
             group.enter()
+            // A git that exits before reading all of it (killed at the timeout, a path gone) closes the pipe: without
+            // this the next write raised SIGPIPE, which ends the whole app with no report.
+            _ = fcntl(inp.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
             DispatchQueue.global().async {
                 try? inp.fileHandleForWriting.write(contentsOf: input)
                 try? inp.fileHandleForWriting.close()

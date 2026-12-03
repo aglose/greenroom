@@ -243,6 +243,7 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
             actionRow.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
         ])
         refreshButtons()
+        reload()
         showDetail()
     }
 
@@ -258,6 +259,12 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         atPlayhead = nil
         selectedEvent = nil
         rules = []
+        // Each simulator numbers its requests from 1: the last one's #12 selected was this one's #12, showing the
+        // last one's headers and bodies.
+        revealing = true
+        table.deselectAll(nil)
+        shown = []
+        revealing = false
         reload()
         showDetail()
         refreshRules()
@@ -290,10 +297,24 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
         shown = f.isEmpty ? all : all.filter { $0.url.localizedCaseInsensitiveContains(f) || String($0.status) == f || $0.method.localizedCaseInsensitiveContains(f) }
         count.stringValue = all.isEmpty ? "" : (shown.count == all.count ? "\(all.count)" : "\(shown.count) of \(all.count)")
         empty.isHidden = !all.isEmpty
+        // With no device the pane said requests would show, and its Online/3G/Offline buttons sent to nothing.
+        empty.stringValue = simulator == nil
+            ? "No app is running. Open one, or select its device, to see the requests it makes."
+            : "Requests show here as the app makes them. They are read from the app's own connections as they pass: nothing to set up and nothing changed."
+        if conditionButtons.contains(where: { $0.isEnabled != (simulator != nil) }) { refreshButtons() }
         revealing = true
         table.reloadData()
+        var lost = false
         if let id = selectedID, let i = shown.firstIndex(where: { $0.id == id }) { table.selectRowIndexes([i], byExtendingSelection: false) }
+        else if selectedID != nil {
+            // A filter hid it: the row left selected would be another request, which Mock and Fail would act on.
+            table.deselectAll(nil)
+            selectedEvent = nil
+            detail = nil
+            lost = true
+        }
         revealing = false
+        if lost { showDetail() }
         if atEnd, selectedID == nil, !shown.isEmpty { table.scrollRowToVisible(shown.count - 1) }
     }
 
@@ -326,9 +347,11 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
     private func refreshButtons() {
         for b in conditionButtons {
             // The chosen condition is lit: green while online, the warning tint while the network is held back.
-            let on = b.identifier?.rawValue == condition
+            // With no device none is lit: a lit button that could not be pressed was green with no legible title.
+            let on = simulator != nil && b.identifier?.rawValue == condition
             b.style = on && condition != "online" ? .record : .plain
             b.isOn = on
+            b.isEnabled = simulator != nil
         }
         for b in tabButtons { b.isOn = b.tag == tab }
     }
@@ -440,7 +463,8 @@ final class NetworkPane: NSView, NSTableViewDataSource, NSTableViewDelegate, NSS
             return
         }
         sim.send("network detail \(its)") { [weak self] answer in
-            guard let self else { return }
+            // An answer for a request no longer shown (another device, another row) is not this one's.
+            guard let self, sim === self.simulator, self.selectedEvent?.id == e.id else { return }
             if answer.hasPrefix("error") { self.detailText.string = answer.replacingOccurrences(of: "error: ", with: ""); return }
             self.detail = (try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? [String: Any]
             self.showDetail()

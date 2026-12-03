@@ -82,8 +82,11 @@ struct PropertyAssertion: Equatable {
             }
         }
         if let s = try string("modifier") {
-            let parts = s.split(separator: ".", maxSplits: 1).map(String.init)
-            readings.append(.modifier(parts[0], key: parts.count == 2 ? parts[1] : nil))
+            let parts = s.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard let name = parts.first, !name.isEmpty, parts.count == 1 || !parts[1].isEmpty else {
+                throw Failure(message: "modifier is a modifier's name, or name.key (padding.start), not \(s)")
+            }
+            readings.append(.modifier(name, key: parts.count == 2 ? parts[1] : nil))
         }
         if let s = try string("semantics") { readings.append(.semantics(s)) }
         for k in ["description", "resource"] where p[k] != nil {

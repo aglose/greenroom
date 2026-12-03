@@ -439,7 +439,14 @@ final class SessionsController {
     func removeWorkspace(at root: URL) {
         let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path
         AgentAdoption.noteRemoved(root)   // what the person removed, an agent's call does not add again
-        for s in sessions where s.workspace.resolvingSymlinksInPath().standardizedFileURL.path == rootPath { evidence.forget(worktree: s.worktree.path) }
+        // Its sessions' simulators close with it, as one session's does when it is removed: left, they were rows of
+        // no session that the warm limit never counted.
+        for s in sessions where s.workspace.resolvingSymlinksInPath().standardizedFileURL.path == rootPath {
+            evidence.forget(worktree: s.worktree.path)
+            openWhenBuilt.remove(s.worktree.path)
+            if staged == s.worktree.path { staged = nil }
+            closeSimulator(of: s)
+        }
         if let ws = workspaces.first(where: { $0.root.resolvingSymlinksInPath().standardizedFileURL.path == rootPath }) { mainBuilds.close(ws) }
         workspaces.removeAll { $0.root.resolvingSymlinksInPath().standardizedFileURL.path == rootPath }
         store.saveWorkspaces(workspaces)
@@ -502,6 +509,9 @@ final class SessionsController {
         workspaces[i].shown.removeAll { $0 == path }
         if !workspaces[i].hidden.contains(path) { workspaces[i].hidden.append(path) }
         store.saveWorkspaces(workspaces)
+        // Not opened when its build lands: that put the removed row back, and started its simulator.
+        openWhenBuilt.remove(path)
+        if staged == path { staged = nil }
         closeSimulator(of: s)
         onChange?()
     }
@@ -1778,9 +1788,20 @@ final class SessionsController {
     }
 
     func shortcutIndex(for s: Session) -> Int? {
-        guard let idx = orderedSessions().firstIndex(where: { $0.worktree.path == s.worktree.path }), idx < 9 else { return nil }
-        return idx + 1
+        if shortcuts == nil {
+            // Worked out once a turn of the run loop: every row's key, cell and tile asked for it, and each answer put
+            // every session in its group again, so a sidebar reload cost rows × sessions (and a column resize the same
+            // at each step). A reload starts afresh (`forgetShortcuts`).
+            var found: [String: Int] = [:]
+            for (i, o) in orderedSessions().prefix(9).enumerated() { found[o.worktree.path] = i + 1 }
+            shortcuts = found
+            DispatchQueue.main.async { [weak self] in self?.shortcuts = nil }
+        }
+        return shortcuts?[s.worktree.path]
     }
+
+    private var shortcuts: [String: Int]?
+    func forgetShortcuts() { shortcuts = nil }
 
     /// Everything a session's row shows, as one string: the sidebar rebuilds a row only when this changed.
     func rowKey(for s: Session) -> String {

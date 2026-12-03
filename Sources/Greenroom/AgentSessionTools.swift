@@ -420,7 +420,11 @@ extension AgentTools {
         return .ref(a)
     }
 
-    func changesTool(_ args: [String: Any], _ connection: Connection) throws -> String {
+    func changesTool(_ args: [String: Any], _ connection: Connection) throws -> String { try changesAnswer(args, connection).text }
+
+    /// `changes`, with the comparison it answered from (nil when it offered a base instead): a criterion is ticked from
+    /// the comparison itself, not from the words of the answer.
+    func changesAnswer(_ args: [String: Any], _ connection: Connection) throws -> (text: String, set: ChangeSet?) {
         let (s, ws) = try tied(connection)
         guard let wb = workbench else { throw Failure(message: Self.noSession) }
         if let a = (args["base"] as? String)?.trimmingCharacters(in: .whitespaces), a.hasPrefix("snapshot:") {
@@ -456,7 +460,7 @@ extension AgentTools {
         let base: Build
         switch resolution {
         case .failed(let why): throw Failure(message: why)
-        case .offer(let o): return o.message + "\nNothing was started: ask the person to build it in Greenroom, or compare with an apk path."
+        case .offer(let o): return (o.message + "\nNothing was started: ask the person to build it in Greenroom, or compare with an apk path.", nil)
         case .build(let b): base = b
         }
         let headNote = "\(label(s)) \(String(head.key.prefix(8))) (\(head.source.rawValue), \(age(head.date)))"
@@ -468,7 +472,7 @@ extension AgentTools {
         if base.key == head.key, baseOption.isEmpty {
             let set = ChangeSet.identical(folder: evidence.changesFolder(head: head.key, base: base.key), map: ScreenMapData.read(evidence.mapFolder(for: head.key)))
             setLastChanges(set, for: s.worktree.path)
-            return AgentChanges.describe(set, header: header)
+            return (AgentChanges.describe(set, header: header), set)
         }
         // From history: both builds have a stored map, so nothing is walked. Try the session's walk profiles (signed in
         // first, matching the GUI's Changes sheet) before falling back to the unsigned comparison profile.
@@ -490,7 +494,7 @@ extension AgentTools {
                 let set = ChangeSet.fromHistory(head: h, base: b, store: History.store(stateRoot: root, workspace: ws.root),
                                                 folder: evidence.changesFolder(head: head.key, base: base.key), baseline: note)
                 setLastChanges(set, for: s.worktree.path)
-                return AgentChanges.describe(set, header: "changes from history, no walk started: \(headNote) against \(baseNote)")
+                return (AgentChanges.describe(set, header: "changes from history, no walk started: \(headNote) against \(baseNote)"), set)
             }
         }
         var result: Result<Evidence.ChangesResult, Evidence.Failure>?
@@ -507,7 +511,7 @@ extension AgentTools {
         case .success(let r):
             guard let set = ChangeSet.read(r.folder) else { throw Failure(message: "the comparison finished but its result could not be read") }
             setLastChanges(set, for: s.worktree.path)
-            return AgentChanges.describe(set, header: header)
+            return (AgentChanges.describe(set, header: header), set)
         }
     }
 
@@ -528,7 +532,7 @@ extension AgentTools {
 
     /// `changes` with base `snapshot:REF`: the stored map of that commit against the head's (the build's commit, else the
     /// session's own when it is clean). Nothing is built or walked.
-    private func changesFromSnapshots(_ ref: String, _ s: Session, _ ws: Workspace, _ wb: Workbench) throws -> String {
+    private func changesFromSnapshots(_ ref: String, _ s: Session, _ ws: Workspace, _ wb: Workbench) throws -> (text: String, set: ChangeSet?) {
         guard !ref.isEmpty, !ref.hasPrefix("-") else { throw Failure(message: "base snapshot: takes a commit, branch or tag with a stored map (history lists them)") }
         let ctx = historyContext(s, ws, wb)
         guard let (commit, _) = blocking({ await History.resolve(ref, in: ws.root) }) else { throw Failure(message: "\(ref) is not a commit of this repository") }
@@ -548,7 +552,7 @@ extension AgentTools {
         let set = ChangeSet.fromHistory(head: head, base: base, store: ctx.store, folder: folder,
                                         baseline: base.commit.hasPrefix(ref) || ref.count < 8 ? "the stored map of \(base.commit.prefix(7))" : "the stored map of \(ref) at \(base.commit.prefix(7))")
         setLastChanges(set, for: s.worktree.path)
-        return AgentChanges.describe(set, header: "changes from history, no walk started: \(label(s)) \(head.commit.prefix(7)) (stored map) against \(base.commit.prefix(7)) (stored map)")
+        return (AgentChanges.describe(set, header: "changes from history, no walk started: \(label(s)) \(head.commit.prefix(7)) (stored map) against \(base.commit.prefix(7)) (stored map)"), set)
     }
 
     /// Profiles to check when reading stored snapshots for a session: the session's walk profiles (signed in first) plus

@@ -6,7 +6,7 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
         case all, error, warn, info, debug
     }
 
-    private enum Severity {
+    private enum Severity: Hashable {
         case error, warn, info, debug, other
     }
 
@@ -21,7 +21,16 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
     private var activeFilter: LevelFilter = .all
 
     private var lines: [String] = []
+    /// Each line's severity, worked out once when it is read (it was worked out four times a line at every tick).
+    private var levels: [Severity] = []
+    private var counts: [Severity: Int] = [:]
+    /// How many lines the text view holds: new lines are added to it, not the whole text set again.
+    private var renderedLines = 0
     private var offset: UInt64 = 0
+    /// The first read starts this far from the end of a long log, at a line's start: a log grows all day, and it was
+    /// read whole on the main thread at every switch of device, though only the last `limit` lines are kept.
+    private static let firstRead: UInt64 = 2 << 20
+    private var skipToLine = false
     private var timer: Timer?
     private weak var simulator: Simulator?
     private var lastErrorCount = 0
@@ -133,6 +142,8 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
 
     @objc private func clearLog(_ sender: Any?) {
         lines = []
+        levels = []
+        counts = [:]
         notifyErrorCountIfNeeded()
         refreshFilterButtons()
         render()
@@ -149,7 +160,14 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
         guard sim !== simulator else { return }
         simulator = sim
         lines = []
+        levels = []
+        counts = [:]
         offset = 0
+        skipToLine = false
+        if let sim, let size = (try? FileManager.default.attributesOfItem(atPath: sim.log.path)[.size] as? NSNumber)?.uint64Value, size > Self.firstRead {
+            offset = size - Self.firstRead
+            skipToLine = true
+        }
         timer?.invalidate()
         timer = sim == nil ? nil : Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in self?.read() }
         notifyErrorCountIfNeeded()
@@ -162,7 +180,14 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
         guard let sim = simulator, let handle = try? FileHandle(forReadingFrom: sim.log) else { return }
         defer { try? handle.close() }
         try? handle.seek(toOffset: offset)
-        let data = handle.readDataToEndOfFile()
+        var data = handle.readDataToEndOfFile()
+        if skipToLine {
+            guard let nl = data.firstIndex(of: 10) else { return }
+            let start = data.index(after: nl)
+            offset += UInt64(start - data.startIndex)
+            data = data.subdata(in: start..<data.endIndex)
+            skipToLine = false
+        }
         guard !data.isEmpty else { return }
         // Whole lines only: the rest is read next time.
         guard let end = data.lastIndex(of: 10) else { return }
@@ -171,31 +196,72 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
         let fresh = String(decoding: whole, as: UTF8.self).split(separator: "\n").map(String.init)
             .filter { !$0.contains("[apksim] control ") }   // the engine's echo of every command sent to it
         guard !fresh.isEmpty else { return }
+        let freshLevels = fresh.map(Self.severity)
         lines += fresh
-        if lines.count > LogPanel.limit { lines.removeFirst(lines.count - LogPanel.limit) }
+        levels += freshLevels
+        for l in freshLevels { counts[l, default: 0] += 1 }
+        var dropped = 0, droppedShown = 0
+        if lines.count > LogPanel.limit {
+            dropped = lines.count - LogPanel.limit
+            for i in 0..<dropped {
+                counts[levels[i], default: 1] -= 1
+                if isShown(lines[i], levels[i]) { droppedShown += 1 }
+            }
+            lines.removeFirst(dropped)
+            levels.removeFirst(dropped)
+        }
         notifyErrorCountIfNeeded()
         refreshFilterButtons()
-        render()
+        // More new lines than are kept: some were never shown, and the whole text is made again.
+        if fresh.count > LogPanel.limit { render(); return }
+        append(zip(fresh, freshLevels).filter { isShown($0.0, $0.1) }, droppingFirst: droppedShown)
+    }
+
+    private func isShown(_ line: String, _ level: Severity) -> Bool {
+        switch activeFilter {
+        case .all: break
+        case .error: if level != .error { return false }
+        case .warn: if level != .warn { return false }
+        case .info: if level != .info { return false }
+        case .debug: if level != .debug { return false }
+        }
+        let q = filter.stringValue
+        return q.isEmpty || line.localizedCaseInsensitiveContains(q)
+    }
+
+    private func attributed(_ line: String, _ level: Severity) -> NSAttributedString {
+        NSAttributedString(string: line, attributes: [.font: Self.monoFont, .foregroundColor: Self.color(for: level)])
+    }
+
+    /// Adds lines to the end of the text, and takes the first lines that are no longer kept from its start.
+    private func append(_ new: [(String, Severity)], droppingFirst drop: Int) {
+        guard let storage = text.textStorage, drop > 0 || !new.isEmpty else { return }
+        let atEnd = scroll.contentView.bounds.maxY >= (scroll.documentView?.frame.maxY ?? 0) - 30
+        storage.beginEditing()
+        if drop > 0 {
+            let string = storage.string as NSString
+            var cut = 0, gone = 0
+            while gone < drop, cut < string.length {
+                let nl = string.range(of: "\n", range: NSRange(location: cut, length: string.length - cut))
+                cut = nl.location == NSNotFound ? string.length : nl.location + 1
+                gone += 1
+            }
+            storage.deleteCharacters(in: NSRange(location: 0, length: cut))
+            renderedLines = cut >= string.length ? 0 : max(0, renderedLines - gone)
+        }
+        let more = NSMutableAttributedString()
+        for (line, level) in new {
+            if storage.length > 0 || more.length > 0 { more.append(NSAttributedString(string: "\n", attributes: [.font: Self.monoFont])) }
+            more.append(attributed(line, level))
+        }
+        storage.append(more)
+        renderedLines += new.count
+        storage.endEditing()
+        if atEnd { text.scrollToEndOfDocument(nil) }
     }
 
     /// The lines shown now (for scripted checks).
-    var shown: [String] {
-        let levelFiltered: [String]
-        switch activeFilter {
-        case .all:
-            levelFiltered = lines
-        case .error:
-            levelFiltered = lines.filter { Self.severity(of: $0) == .error }
-        case .warn:
-            levelFiltered = lines.filter { Self.severity(of: $0) == .warn }
-        case .info:
-            levelFiltered = lines.filter { Self.severity(of: $0) == .info }
-        case .debug:
-            levelFiltered = lines.filter { Self.severity(of: $0) == .debug }
-        }
-        let q = filter.stringValue
-        return q.isEmpty ? levelFiltered : levelFiltered.filter { $0.localizedCaseInsensitiveContains(q) }
-    }
+    var shown: [String] { zip(lines, levels).filter { isShown($0.0, $0.1) }.map(\.0) }
 
     private static func severity(of line: String) -> Severity {
         if line.contains(" E/") || line.contains(" E ") || line.contains(" F/") || line.contains(" F ")
@@ -226,21 +292,11 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
     }
 
     private func levelCounts() -> (all: Int, error: Int, warn: Int, info: Int, debug: Int) {
-        var e = 0, w = 0, i = 0, d = 0
-        for line in lines {
-            switch Self.severity(of: line) {
-            case .error: e += 1
-            case .warn: w += 1
-            case .info: i += 1
-            case .debug: d += 1
-            case .other: break
-            }
-        }
-        return (lines.count, e, w, i, d)
+        (lines.count, counts[.error] ?? 0, counts[.warn] ?? 0, counts[.info] ?? 0, counts[.debug] ?? 0)
     }
 
     private func notifyErrorCountIfNeeded() {
-        let count = lines.reduce(0) { $0 + (Self.severity(of: $1) == .error ? 1 : 0) }
+        let count = counts[.error] ?? 0
         guard count != lastErrorCount else { return }
         lastErrorCount = count
         if Thread.isMainThread {
@@ -267,17 +323,14 @@ final class LogPanel: NSView, NSSearchFieldDelegate {
 
     private func render() {
         let atEnd = scroll.contentView.bounds.maxY >= (scroll.documentView?.frame.maxY ?? 0) - 30
-        let visible = shown
+        let visible = zip(lines, levels).filter { isShown($0.0, $0.1) }
         let attributed = NSMutableAttributedString()
-        for (idx, line) in visible.enumerated() {
-            let color = Self.color(for: Self.severity(of: line))
-            let piece = idx + 1 < visible.count ? line + "\n" : line
-            attributed.append(NSAttributedString(string: piece, attributes: [
-                .font: Self.monoFont,
-                .foregroundColor: color,
-            ]))
+        for (idx, (line, level)) in visible.enumerated() {
+            if idx > 0 { attributed.append(NSAttributedString(string: "\n", attributes: [.font: Self.monoFont])) }
+            attributed.append(self.attributed(line, level))
         }
         text.textStorage?.setAttributedString(attributed)
+        renderedLines = visible.count
         if atEnd { text.scrollToEndOfDocument(nil) }
     }
 

@@ -32,7 +32,7 @@ final class DiagnosticsPane: NSView {
         var busy = false
         static func add(_ a: inout [Double], _ v: Double?) { if let v { a.append(v); if a.count > 60 { a.removeFirst(a.count - 60) } } }
     }
-    private var histories: [ObjectIdentifier: History] = [:]
+    private var histories: [Int: History] = [:]
     private var timer: Timer?
     private var tick = 0
 
@@ -141,13 +141,18 @@ final class DiagnosticsPane: NSView {
     func follow(_ sim: Simulator?) {
         if sim !== simulator, let old = auditSimulator { clearAudit(on: old, message: "Not run yet.") }
         simulator = sim
+        // Nothing to audit with no device: the button stayed lit and did nothing, beside the last device's figures.
+        auditButton.isEnabled = sim != nil
         guard let sim else {
             stopSampling()
             for s in devices() { onChip?(s, nil) }
+            render(History())
+            if auditSimulator == nil { auditSummary.stringValue = "No app is running." }
             return
         }
-        if histories[ObjectIdentifier(sim)] == nil { histories[ObjectIdentifier(sim)] = History() }
-        render(histories[ObjectIdentifier(sim)]!)
+        if auditSimulator == nil, auditSummary.stringValue == "No app is running." { auditSummary.stringValue = "Not run yet." }
+        if histories[sim.serial] == nil { histories[sim.serial] = History() }
+        render(histories[sim.serial]!)
         startSampling()
         refreshBackground(); refreshClipboard(); refreshSkins()
     }
@@ -185,7 +190,7 @@ final class DiagnosticsPane: NSView {
     private var hasMarks: Bool { !findings.isEmpty && auditSimulator != nil }
 
     private func sample(_ sim: Simulator, full: Bool) {
-        let id = ObjectIdentifier(sim)
+        let id = sim.serial
         var h = histories[id] ?? History()
         guard !h.busy else { return }
         h.busy = true
@@ -664,8 +669,8 @@ final class DiagnosticsPane: NSView {
     // MARK: Scripted checks
 
     /// The latest numbers for the followed device (for checks).
-    var latest: Metrics? { simulator.flatMap { histories[ObjectIdentifier($0)]?.last } }
-    var sampleCount: Int { simulator.flatMap { histories[ObjectIdentifier($0)]?.fps.count } ?? 0 }
+    var latest: Metrics? { simulator.flatMap { histories[$0.serial]?.last } }
+    var sampleCount: Int { simulator.flatMap { histories[$0.serial]?.fps.count } ?? 0 }
     var backgroundCounts: (jobs: Int, services: Int, alarms: Int) {
         (backgroundItems["jobs"]?.count ?? 0, backgroundItems["services"]?.count ?? 0, backgroundItems["alarms"]?.count ?? 0)
     }

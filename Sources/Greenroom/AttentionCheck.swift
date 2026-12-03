@@ -30,6 +30,26 @@ enum AttentionCheck {
             }
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
 
+            /// The sidebar's context menu, opened by a right-click as the person opens it: a session's row offers its
+            /// actions and its walks, a repository's only its removal, and a Recent row, a group's header and the space
+            /// under the rows open no menu (they offered actions that did nothing, and walks of no session, greyed out).
+            /// What opens is photographed over the window.
+            @MainActor func rightClick(_ kind: String, _ row: Int?) async {
+                guard kind == "below the rows" || row != nil else { expect(false, "the sidebar has a \(kind) row to right-click"); return }
+                let expected: [String] = ["session": ["Close Simulator", "Open the Agent's App", "Remove from Sidebar", "Remove Repository from Sessions", "Walk Again"],
+                                          "repository": ["Remove Repository from Sessions"]][kind] ?? []
+                let file = dir.appendingPathComponent("menu-\(kind.replacingOccurrences(of: " ", with: "-")).png")
+                let titles = wb.photographSidebarMenu(at: row, to: file)
+                await settle(0.4)
+                let known = ["Close Simulator", "Open the Agent's App", "Remove from Sidebar", "Remove Repository from Sessions", "Walk Again"]
+                // A session's agent's app is named when the session knows it ("Open in Claude Code").
+                let got = titles.map { $0.hasPrefix("Open in ") ? "Open the Agent's App" : $0 }.filter(known.contains)
+                expect(got == expected && (expected.isEmpty ? titles.allSatisfy { $0 == "—" } : true),
+                       "right-click on \(kind): \(expected.isEmpty ? "no menu" : "the menu offers " + expected.joined(separator: ", ")) (\(titles.joined(separator: " | ")))")
+                let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+                if !expected.isEmpty, !locked { expect(fm.fileExists(atPath: file.path), "... photographed over the window (\(file.lastPathComponent))") }
+            }
+
             // MARK: The rule, by itself
 
             typealias F = AttentionFacts
@@ -197,6 +217,8 @@ enum AttentionCheck {
             wb.window.setContentSize(NSSize(width: 1280, height: 860))
             await settle(1.2)
             capture(dir.appendingPathComponent("attention.png"))
+            // With room under the rows: a right-click there opens nothing (it showed what the last row had left).
+            await rightClick("below the rows", nil)
 
             // ⌘' and ⌘1-9 follow the order shown.
             sessions.focus = nil
@@ -342,6 +364,10 @@ enum AttentionCheck {
                    "Recent names a worktree's APK by its pull request, or as built here on its branch: \(named.prefix(2))")
             expect(named.last?.hasPrefix("riders.apk | ") == true && named.last?.hasSuffix("/loose") == true, "... and an APK of no repository by its file and folder: \(named.last ?? "-")")
             capture(dir.appendingPathComponent("recent.png"))
+
+            // The sidebar's context menu, opened by a right-click as the person opens it: each kind of row offers only
+            // what acts on it (Recent and Review rows, and the space under the rows, offered actions that did nothing).
+            for kind in ["session", "repository", "recent", "header"] { await rightClick(kind, wb.sidebarRow(kind)) }
 
             Notifier.deliver = nil
             if failures == 0 { try? fm.removeItem(at: base) }

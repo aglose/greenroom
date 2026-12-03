@@ -30,6 +30,12 @@ final class Simulator {
 
     let apk: URL
     let log: URL
+    /// A number of its own, never given again. An ObjectIdentifier is an address, which a simulator opened later can
+    /// get once a closed one is gone: panes kept by it gave the new simulator the old one's Offline or dark mode.
+    let serial = Simulator.nextSerial()
+    private static let serialLock = NSLock()
+    private static var lastSerial = 0
+    private static func nextSerial() -> Int { serialLock.lock(); defer { serialLock.unlock() }; lastSerial += 1; return lastSerial }
     private(set) var state: State = .starting { didSet { if state != oldValue { onState?(state); NotificationCenter.default.post(name: Self.stateChanged, object: self) } } }
     private(set) var control: ControlChannel?
     /// The picture's size, set on the frame reader's thread when a frame of another size arrives.
@@ -332,7 +338,12 @@ final class Simulator {
             }
         }
         do { try process.run() } catch {
+            // Only the termination handler cleaned up, and a process that never started has none: its token file
+            // (a secret), the open log and the pipe's reader stayed.
             process.terminationHandler = nil
+            output.readabilityHandler = nil
+            if let file = tokenFile { try? FileManager.default.removeItem(at: file) }
+            outputLock.lock(); try? logHandle?.close(); logHandle = nil; outputLock.unlock()
             throw error
         }
     }
@@ -849,7 +860,10 @@ final class Simulator {
         quitting = true
         if control != nil { send("quit") } else { process.terminate() }
         let p = process
+        // SIGTERM after 3 s, and SIGKILL 5 s after that: an engine whose JVM hung in its shutdown stayed for good, and
+        // with it the waits on its exit (its data slot, a signed-in walk's "Signing in…").
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 8) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
     }
 
     /// Asks the simulator to exit immediately during app shutdown / update relaunch: sends `quit` if connected and
