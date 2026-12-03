@@ -135,9 +135,11 @@ final class Builds {
     }
 
     /// Ends a job: a queued one is dropped, a running one has its whole process group ended.
-    /// At once, for the app quitting: every running recipe's group gets SIGKILL, synchronously.
+    /// For the app quitting: every running recipe's group gets SIGTERM at once, then SIGKILL after one shared grace.
     func terminateAll() {
-        for job in jobs.values where job.isActive { job.cancelRequested = true; job.run?.killNow() }
+        let active = jobs.values.filter(\.isActive)
+        for job in active { job.cancelRequested = true }
+        RecipeRun.killNow(active.compactMap(\.run))
         Bases.killAll()
     }
 

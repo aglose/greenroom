@@ -266,9 +266,11 @@ final class Engine {
     /// child processes stay alive inside the app bundle during a Sparkle update swap) and stops the engine's standbys.
     func stopAll() {
         for i in running where i.process.isRunning { i.process.terminate() }
-        for s in simulators { s.terminateNow() }
+        // The ones closing too: their SIGTERM, 3 s after `quit`, never comes once the app has exited.
+        let all = simulators + closing.filter { c in !simulators.contains { $0 === c } }
+        for s in all { s.terminateNow() }
         let simDeadline = Date().addingTimeInterval(1.5)
-        for s in simulators where s.isProcessRunning {
+        for s in all where s.isProcessRunning {
             let remaining = simDeadline.timeIntervalSinceNow
             if remaining > 0 { s.waitUntilExit(timeout: remaining) }
             else { s.killNow() }

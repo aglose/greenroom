@@ -849,7 +849,10 @@ final class Simulator {
         quitting = true
         if control != nil { send("quit") } else { process.terminate() }
         let p = process
+        // SIGTERM after 3 s, and SIGKILL 5 s after that: an engine whose JVM hung in its shutdown stayed for good, and
+        // with it the waits on its exit (its data slot, a signed-in walk's "Signing in…").
         DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 8) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
     }
 
     /// Asks the simulator to exit immediately during app shutdown / update relaunch: sends `quit` if connected and

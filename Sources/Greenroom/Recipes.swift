@@ -171,7 +171,9 @@ enum ProcessGroup {
                 let n = poll(&pfd, 1, 100)
                 if n > 0 {
                     let got = read(c.fd, &buf, buf.count)
-                    if got > 0 { onData(Data(buf[0..<got])); continue }
+                    // No `continue` after data: a recipe that printed more often than every 100 ms (a `tail -f`
+                    // left behind, a wait loop that echoes) was never asked whether it had exited or overrun.
+                    if got > 0 { onData(Data(buf[0..<got])) }
                     if got == 0 { eof = true }
                 }
             } else if !exited {
@@ -371,13 +373,21 @@ final class RecipeRun {
     /// For the app quitting.
     /// SIGTERM first, so the recipe's own cleanup runs (a remote recipe stops its sandbox); the group gets up to
     /// `grace` seconds to end, then SIGKILL. Blocks for that long at most.
-    func killNow(grace: TimeInterval = 10) {
-        lock.lock(); cancelled = true; let p = pid; let gone = reaped; lock.unlock()
-        guard p > 0 && !gone else { return }
-        killpg(p, SIGTERM)
+    func killNow(grace: TimeInterval = 10) { Self.killNow([self], grace: grace) }
+
+    /// Several at once, under one deadline: one after the other, three recipes that trap SIGTERM held the app's
+    /// quitting (and an update's relaunch) for 30 s.
+    static func killNow(_ runs: [RecipeRun], grace: TimeInterval = 10) {
+        var groups: [pid_t] = []
+        for r in runs {
+            r.lock.lock(); r.cancelled = true; let p = r.pid; let gone = r.reaped; r.lock.unlock()
+            if p > 0 && !gone { groups.append(p) }
+        }
+        guard !groups.isEmpty else { return }
+        for p in groups { killpg(p, SIGTERM) }
         let end = Date().addingTimeInterval(grace)
-        while Date() < end, killpg(p, 0) == 0 { usleep(50_000) }
-        if killpg(p, 0) == 0 { killpg(p, SIGKILL) }
+        while Date() < end, groups.contains(where: { killpg($0, 0) == 0 }) { usleep(50_000) }
+        for p in groups where killpg(p, 0) == 0 { killpg(p, SIGKILL) }
     }
 
     private func add(_ raw: [String]) {

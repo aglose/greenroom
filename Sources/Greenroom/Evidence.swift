@@ -848,6 +848,12 @@ final class Evidence: NSObject, NSMenuItemValidation {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
+                // A walk begun again (without --diff-seed, or when the stored map could not be written) made a new
+                // copy: the first one is removed here, or it stayed for a day, hundreds of MB once walked in.
+                if let old = job.clone, old != clone {
+                    let root = self.dataRoot
+                    DispatchQueue.global(qos: .utility).async { SlotClone.remove(old, in: root) }
+                }
                 job.clone = clone
                 job.note = note
                 // A snapshot's profile is the walk's own settings: signed-in only when the data was really copied.
@@ -1138,9 +1144,16 @@ final class Evidence: NSObject, NSMenuItemValidation {
                     victims.append(item.url)
                     total -= item.size
                 }
-                for v in victims { try? fm.removeItem(at: v) }
-                self.pruning = false
-                if !victims.isEmpty { self.clearRowsOfRemoved(victims) }
+                guard !victims.isEmpty else { self.pruning = false; return }
+                // Removed off the main thread: a folder of a walk's pictures is thousands of files, a stall of seconds.
+                DispatchQueue.global(qos: .utility).async { [weak self] in
+                    for v in victims { try? FileManager.default.removeItem(at: v) }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self else { return }
+                        self.pruning = false
+                        self.clearRowsOfRemoved(victims)
+                    }
+                }
             }
         }
     }
