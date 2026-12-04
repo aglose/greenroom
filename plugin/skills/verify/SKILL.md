@@ -47,7 +47,8 @@ person sees that and can undo it.
    commits (what changed at each) and, with `screen`, one screen's lineage; `screenshot` with `screen` and `commit` shows
    a stored picture.
 5. **`launch`** with no `apk`: the session's simulator, on its newest build, with its data kept.
-6. **`tap`** and **`type`** to reach the screens the change touched.
+6. **`tap`** and **`type`** to reach the screens the change touched. `tap` with `ms` (say 1500) is a long press: it holds
+   the touch still that long, for a context menu, a drag handle or a "hold to" button.
 7. **`check`**: texts that must be on screen (`visible`) and must not (`absent`), answered `PASS` or
    `FAIL | ... | not on screen: "Saved"`. This is the verdict; do not judge by eye what `check` can assert. After an
    action whose result takes a moment, give `timeout_ms` instead of calling `wait_for` first. Give

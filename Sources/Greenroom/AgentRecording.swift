@@ -126,6 +126,7 @@ final class AgentRecording {
             let name = (args["setting"] as? String) ?? ""
             return "set: " + (AgentTools.settings.keys.contains(name) ? name : "a setting")
         case "tap":
+            if args["ms"] as? Int != nil { return "tap: held" }   // a long press (as tap reads ms), by whatever it named
             if let t = chars("text") { return "tap: \(t)" }
             if args["ref"] != nil { return "tap: a node" }
             return "tap: at a point"

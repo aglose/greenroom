@@ -5,7 +5,7 @@ so the inspector's Views layer, the join of the two trees and a large tree can b
 
 - a bar of buttons: **Menu** opens a popup menu (a second window), **Dialog** an alert dialog (another),
   **Scroll** keeps the list scrolling a few pixels a frame until **Stop**;
-- a check box, a field with a hint, a text view turned, moved and half see-through, and a small red target with no
+- a check box, a **Hold me** button that says "Held" only after a long press (and "Tapped, not held" after a tap), a field with a hint, a text view turned, moved and half see-through, and a small red target with no
   label (an accessibility problem);
 - a list of 150 rows, a text and a button each: about 470 accessibility nodes and as many views.
 

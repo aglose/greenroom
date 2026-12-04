@@ -352,7 +352,8 @@ final class AgentTools {
                  "name": ["type": "string", "description": "lower-case letters, digits, - and _ (signed-in)"],
                  "overwrite": ["type": "boolean", "description": "save: replace the app's checkpoint of this name"],
                  "package": ["type": "string", "description": "list, delete: only this app's"]])),
-        ("tap", "Tap a node by ref (e3), by its text, or at x,y. Answers with what changed.", acting(["ref": str, "text": str, "x": int, "y": int])),
+        ("tap", "Tap a node by ref (e3), by its text, or at x,y; ms holds it down that long first, a long press (\(holdRange.lowerBound)-\(holdRange.upperBound)). Answers with what changed.",
+         acting(["ref": str, "text": str, "x": int, "y": int, "ms": ["type": "integer", "description": "hold the touch down this long before lifting it: a long press (\(holdRange.lowerBound)-\(holdRange.upperBound) ms; Android's long press takes 400-500)"]])),
         ("type", "Type text; ref or tap_text taps a field first; enter presses Enter after.", acting(
             ["text": str, "ref": str, "tap_text": str, "enter": bool], required: ["text"])),
         ("key", "Press a key: ENTER, DEL, TAB, DPAD_DOWN, ...", acting(["key": str, "count": int, "modifiers": strings], required: ["key"])),
@@ -1323,8 +1324,21 @@ final class AgentTools {
             throw Failure(message: "tap needs ref, text, or x and y")
         }
         showTouch(s, x, y)
-        return try act(s, "tap \(x) \(y)", head: "tapped \(what)", size: size)
+        guard let asked = args["ms"] as? Int else { return try act(s, "tap \(x) \(y)", head: "tapped \(what)", size: size) }
+        // A long press is the person's: the finger goes down, stays still and comes up, as SimulatorView sends a held
+        // mouse button, with nothing moving between (#233). The engine answers `touch` at once, so the hold is waited
+        // here, on the tool's own thread. Once the finger is down the lift is always sent, so none is left on the device.
+        let ms = min(max(asked, AgentTools.holdRange.lowerBound), AgentTools.holdRange.upperBound)
+        let before = activity(s)
+        _ = try command(s, "touch down \(x) \(y)")
+        Thread.sleep(forTimeInterval: Double(ms) / 1000)
+        let lifted = s.sendSync("touch up \(x) \(y)")
+        if lifted.hasPrefix("error") { throw Failure(message: "held \(what) for \(ms) ms, but the lift was refused: \(lifted)") }
+        return answer(s, head: "held \(what) for \(ms) ms", before: before, size: size)
     }
+
+    /// How long `tap` with ms holds the touch, in milliseconds.
+    static let holdRange = 100...10_000
 
     private func type(_ args: [String: Any]) throws -> String {
         let s = try sim(args), size = try listing(args)
@@ -1394,8 +1408,14 @@ final class AgentTools {
         }
         let ms = min(max(args["ms"] as? Int ?? 300, 50), 5000)
         showTouch(s, x1, y1)
-        // `drag` holds before lifting, so the same swipe scrolls the same distance every time (no fling).
-        return try act(s, "drag \(x1) \(y1) \(x2) \(y2) \(ms)", head: head, size: listed, scrolled: true)
+        // `drag` holds before lifting, so the same swipe scrolls the same distance every time (no fling). The engine
+        // answers it at once and plays it a frame at a time: the answer waits until it has ended, or one longer than
+        // `settle`'s 2.5 s was answered while the finger was still down, and a sequence's next step came during it (#233).
+        let before = activity(s), began = Date()
+        _ = try command(s, "drag \(x1) \(y1) \(x2) \(y2) \(ms)")
+        let left = Double(ms) / 1000 - Date().timeIntervalSince(began)
+        if left > 0 { Thread.sleep(forTimeInterval: left) }
+        return answer(s, head: head, before: before, size: listed, scrolled: true)
     }
 
     static func link(_ args: [String: Any]) throws -> String {
