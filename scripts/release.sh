@@ -4,14 +4,18 @@
 #   scripts/release.sh merge N [N...]         wait for each PR's checks, refuse one without screenshots, squash-merge (oldest first)
 #   scripts/release.sh version patch|minor|X.Y.Z   print the next version
 #   scripts/release.sh notes VERSION          draft release notes (one bullet per merged PR) on stdout
+#   scripts/release.sh engine [X.Y.Z [BRANCH]]   wait for apksim X.Y.Z (the latest by default) to be published, move engine.lock to it on BRANCH or a new engine-X.Y.Z
+#   scripts/release.sh candidate VERSION [BRANCH]   build the release of VERSION now from BRANCH (main by default); the tag promotes it
 #   scripts/release.sh ci [SHA]               whether `build` has passed on a commit's files (origin/main by default), and how that is known
-#   scripts/release.sh tag VERSION            tag origin/main, push the tag, wait for the release run and for `build` on its files
+#   scripts/release.sh tag VERSION            tag origin/main, push the tag, wait for the release run (which promotes a candidate) and for `build` on its files
 #   scripts/release.sh wait VERSION           keep waiting for both (tag exits 75 when they outlast one call)
 #   scripts/release.sh publish VERSION FILE   refuse files `build` has not passed, check the draft's assets, publish it with FILE as notes, check the feed
-# Needs gh (logged in) and git. Never changes the checkout: it only fetches, tags origin/main and calls gh.
+# Needs gh (logged in) and git. Never changes the checkout: it fetches, makes commits and tags of origin/main without
+# one, pushes them and calls gh.
 set -euo pipefail
 
 REPO=aglose/greenroom
+APKSIM=aglose/apksim
 EMAIL=7216340+aglose@users.noreply.github.com
 WAIT_CAP=540   # seconds one call may wait: a Bash call is limited to 10 minutes
 
@@ -74,6 +78,79 @@ notes() {
   echo; echo "Group these under Added / Changed / Fixed by hand."
 }
 
+# Moves engine.lock to apksim X.Y.Z as soon as that release is published, in one commit pushed at once: on BRANCH (a
+# pull request that needs the new engine, brought up to date with main first), or else on a branch of its own,
+# engine-X.Y.Z, off origin/main. Published, because Greenroom's builds fetch the engine from its public address, which
+# a draft does not have (apksim publishes its draft within a minute or two). The hashes are the release's SHA256SUMS;
+# scripts/fetch-engine.sh checks the files against them. Pushed at once so that CI and a candidate (`candidate VERSION
+# BRANCH`) start while apksim's release is still being finished: in the 0.30.0 release the engine's pull request was
+# opened 12 minutes after apksim 0.82.0 was published. Made without a checkout, of a temporary index. Exits 75 after
+# ~9 minutes of waiting.
+engine() {
+  local v=${1:-} onto=${2:-} start=$SECONDS said=''
+  git fetch -q origin
+  local base; base=$(git rev-parse -q --verify "origin/${onto:-main}^{commit}") || die "no branch ${onto:-main} on origin"
+  if [[ -z $v ]]; then v=$(gh release view --repo "$APKSIM" --json tagName -q .tagName); v=${v#v}; fi
+  [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the apksim version is X.Y.Z, not '$v'"
+  # releases/tags/TAG does not answer for a draft.
+  until [[ $(gh api "repos/$APKSIM/releases/tags/v$v" -q .draft 2>/dev/null) == false ]]; do
+    [[ -n $said ]] || { echo "waiting for apksim v$v to be published"; said=1; }
+    (( SECONDS - start < WAIT_CAP )) || { echo "apksim v$v is not published yet; call: scripts/release.sh engine $v${onto:+ $onto}"; exit 75; }
+    sleep 15
+  done
+  local tmp; tmp=$(mktemp -d)
+  gh release download "v$v" --repo "$APKSIM" --pattern SHA256SUMS --dir "$tmp"
+  local tar="apksim-$v-macos-arm64.tar.gz" apk="apksim-testapp-$v.apk" e t   # as scripts/fetch-engine.sh names them
+  e=$(awk -v f="$tar" '$2 == f || $2 == "*" f {print $1}' "$tmp/SHA256SUMS")
+  t=$(awk -v f="$apk" '$2 == f || $2 == "*" f {print $1}' "$tmp/SHA256SUMS")
+  [[ $e =~ ^[0-9a-f]{64}$ && $t =~ ^[0-9a-f]{64}$ ]] || { rm -rf "$tmp"; die "apksim v$v's SHA256SUMS has no hash for $tar or $apk"; }
+  local was blob tree commit there branch=${onto:-engine-$v}
+  was=$(git show "$base:engine.lock" | sed -n 's/^VERSION=//p')
+  blob=$(git show "$base:engine.lock" | sed -e "s/^VERSION=.*/VERSION=$v/" -e "s/^ENGINE_SHA256=.*/ENGINE_SHA256=$e/" \
+    -e "s/^TESTAPP_SHA256=.*/TESTAPP_SHA256=$t/" | git hash-object -w --stdin)
+  if [[ $(git rev-parse "$base:engine.lock") == "$blob" ]]; then
+    rm -rf "$tmp"; echo "${onto:-main} has engine.lock at apksim $v already"; return 0
+  fi
+  if [[ -z $onto ]] && there=$(git rev-parse -q --verify "origin/$branch^{commit}"); then
+    rm -rf "$tmp"
+    [[ $(git rev-parse "$there:engine.lock") == "$blob" ]] || die "$branch exists with another engine.lock: delete it, or move it by hand"
+    echo "$branch has engine.lock at apksim $v already ($(git rev-parse --short "$there"))"; return 0
+  fi
+  GIT_INDEX_FILE="$tmp/index" git read-tree "$base"
+  GIT_INDEX_FILE="$tmp/index" git update-index --cacheinfo "100644,$blob,engine.lock"
+  tree=$(GIT_INDEX_FILE="$tmp/index" git write-tree)
+  rm -rf "$tmp"
+  commit=$(GIT_AUTHOR_EMAIL=$EMAIL GIT_COMMITTER_EMAIL=$EMAIL git commit-tree "$tree" -p "$base" -m "Greenroom bundles apksim $v")
+  git push -q origin "$commit:refs/heads/$branch"   # on BRANCH, a fast-forward: refused if it moved meanwhile
+  echo "pushed $branch ($(git rev-parse --short "$commit")): engine.lock from apksim $was to $v, with the hashes in its SHA256SUMS"
+  echo "now: its pull request, scripts/release.sh candidate VERSION $branch, and its screenshots while CI runs"
+}
+
+# Builds the release of VERSION now, from BRANCH's head (main by default): release.yml run by hand, a candidate. The
+# tag's run promotes it, in a minute or two, if the tagged files are the candidate's or differ only in docs/, .claude/
+# and the Markdown at the top (scripts/promote-release.py); otherwise the tag builds it again. A newer candidate of the
+# same version cancels the older.
+candidate() {
+  local v=${1:?VERSION} ref=${2:-main}
+  [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION is X.Y.Z, no leading v"
+  git fetch -q origin --tags
+  git rev-parse -q --verify "refs/tags/v$v" >/dev/null && die "v$v is tagged already: its run builds or promotes it"
+  local sha; sha=$(git rev-parse -q --verify "origin/$ref^{commit}") || die "no branch $ref on origin"
+  git merge-base --is-ancestor origin/main "$sha" ||
+    echo "warning: $ref does not have main's last commit: its squash will not have these files, and the tag will build again"
+  local seen; seen=$(gh run list --repo "$REPO" --workflow release.yml --event workflow_dispatch --limit 20 --json databaseId -q '[.[].databaseId] | max // 0')
+  gh workflow run release.yml --repo "$REPO" --ref "$ref" -f version="$v" >/dev/null
+  local id='' start=$SECONDS
+  until [[ -n $id ]]; do
+    sleep 3
+    id=$(gh run list --repo "$REPO" --workflow release.yml --event workflow_dispatch --branch "$ref" --limit 10 \
+      --json databaseId,displayTitle -q "[.[] | select(.displayTitle == \"candidate v$v\" and .databaseId > $seen)][0].databaseId // empty")
+    [[ -n $id ]] || (( SECONDS - start < 90 )) || die "no candidate run appeared: https://github.com/$REPO/actions/workflows/release.yml"
+  done
+  echo "candidate v$v of $ref ($(git rev-parse --short "$sha")): https://github.com/$REPO/actions/runs/$id"
+  echo "the tag v$v promotes it if its files are these, or differ only in docs/, .claude/ and the Markdown at the top"
+}
+
 # Waits for the release run of TAG and for `build` on the tagged commit's files, which run at the same time: returns
 # when both have passed, dies when either fails, exits 75 when they outlast one call. It prints a line only when
 # something changes.
@@ -95,7 +172,11 @@ wait_run() {
           gh run view "$id" --repo "$REPO" --log-failed | tail -60
           die "release run $con (see log tail above)"
         fi
-        echo "release run succeeded"; built=1
+        # A promoted candidate leaves dmg, the build from the tag, skipped.
+        if [[ $(gh run view "$id" --repo "$REPO" --json jobs -q '[.jobs[] | select(.name == "dmg")][0].conclusion // ""') == skipped ]]; then
+          echo "release run succeeded: a candidate promoted"
+        else echo "release run succeeded: built from the tag"; fi
+        built=1
       fi
     fi
     if (( ci != 0 )); then
@@ -232,9 +313,11 @@ case $cmd in
   merge) merge "$@" ;;
   version) version "$@" ;;
   notes) notes ;;
+  engine) engine "$@" ;;
+  candidate) candidate "$@" ;;
   ci) ci "$@" ;;
   tag) tag_release "$@" ;;
   wait) wait_run "v${1#v}" ;;
   publish) publish "${1#v}" "${2:-}" ;;
-  *) sed -n '2,10p' "$0"; exit 2 ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

@@ -1,18 +1,97 @@
-# A v* tag builds Greenroom, signs it with the Developer ID identity, has Apple notarize the disk image and attaches
-# it to a draft release. Publishing the draft (scripts/release.sh publish) runs the `tap` job, which writes
-# packaging/homebrew/greenroom.rb with the release's version and checksum into the aglose/homebrew-apksim tap. It pushes
-# with the TAP_DEPLOY_KEY secret and is skipped without one. docs/RELEASING.md lists the secrets.
+# A v* tag makes Greenroom's draft release: the app built, signed with the Developer ID identity, the disk image
+# notarized by Apple, the appcast and its delta updates. Publishing the draft (scripts/release.sh publish) runs the `tap`
+# job, which writes packaging/homebrew/greenroom.rb with the release's version and checksum into the aglose/homebrew-apksim
+# tap. It pushes with the TAP_DEPLOY_KEY secret and is skipped without one. docs/RELEASING.md lists the secrets.
+# - A run by hand with a version (scripts/release.sh candidate VERSION [BRANCH]) builds a candidate: everything a tag's
+#   run makes, for that version, from the branch's head, kept as the artifact "candidate" instead of a draft. It runs
+#   while a pull request's checks or the docs are still going: the engine's pull request of a release with a new apksim
+#   took 33 minutes of CI before its tag in 0.30.0, and that tag's run 30 more (10 of them waiting for a Mac). A newer
+#   candidate of the same version cancels the older (the Mac runners are few).
+# - A tag promotes the newest candidate of its version that passed when the tagged files are the candidate's, or differ
+#   only in what no release is built from (`promote`, scripts/promote-release.py): its files go to the draft as they
+#   are, from Linux, in a minute or two, waiting for one still building. Without one, or when promoting fails, `dmg`
+#   builds the release from the tag as before. A tag that has a release already, draft or published, stops at once:
+#   delete the release (and push the tag again) to make it again.
 name: release
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('candidate v{0}', inputs.version) || '' }}
 on:
   push:
     tags: ['v*']
   release:
     types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to build a candidate of (X.Y.Z); its tag promotes it if the tagged files are these
+        required: true
+        type: string
 permissions:
   contents: write
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && format('candidate-{0}', inputs.version) || format('release-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 jobs:
-  dmg:
+  promote:
     if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60   # promote-release.py waits up to 50 for a candidate still building
+    permissions:
+      actions: read      # the candidate runs and their artifacts
+      contents: write    # the draft
+    outputs:
+      promoted: ${{ steps.promote.outcome == 'success' && steps.draft.outcome == 'success' }}
+    steps:
+      # The history for the build numbers and the trees for the files that differ: no file's contents but this checkout's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      # Fails closed: when the list cannot be read either, nothing is made. The list has drafts too, which
+      # releases/tags/TAG does not.
+      - name: No release for this tag yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id")
+          if [[ -n "$ids" ]]; then
+            echo "::error::$GITHUB_REF_NAME has a release already (draft or published): delete it, then push the tag again, to make it again"
+            exit 1
+          fi
+      - id: promote
+        continue-on-error: true  # then `dmg` builds the release from the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/promote-release.py promote "${GITHUB_REF_NAME#v}" dist
+      - id: draft
+        if: steps.promote.outcome == 'success'
+        continue-on-error: true  # then `dmg` builds the release from the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # No release had this tag (the step before last), so a draft of it now is this step's own.
+          drop_draft() {
+            for id in $(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                          --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\" and .draft) | .id"); do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || true
+            done
+          }
+          shopt -s nullglob
+          ASSETS=(dist/Greenroom-*.dmg dist/Greenroom-*.dmg.sha256 dist/Greenroom-*.dSYM.zip dist/appcast.xml dist/*.delta)
+          for attempt in 1 2 3; do
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Greenroom ${GITHUB_REF_NAME#v}" \
+              --generate-notes "${ASSETS[@]}" && exit 0
+            drop_draft  # a failed upload can leave a draft with some of the files
+            [[ $attempt == 3 ]] || sleep $((10 * attempt))
+          done
+          exit 1
+      - name: Build from the tag instead
+        if: steps.promote.outcome != 'success' || steps.draft.outcome != 'success'
+        run: echo "::warning::Not promoted from a candidate (the promote or draft step says why); dmg builds the release from the tag (~20 min, and the wait for a Mac)."
+
+  # A tag's release when no candidate was promoted, or a candidate (a run by hand).
+  dmg:
+    needs: promote
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.promote.result == 'success' && needs.promote.outputs.promoted != 'true')) }}
     runs-on: macos-15
     timeout-minutes: 90
     # The image's default Xcode is 16.4 (Swift 6.1, the macOS 15 SDK). The app is written and tried against Xcode 26
@@ -24,6 +103,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # The tag's version, or the one a candidate is built for (through env: an input is never part of a script). The
+      # build number is the commits on main up to the release (scripts/promote-release.py build-number says why a
+      # candidate on a branch gets its squash's), which Sparkle compares.
+      - name: Version and build number
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then V=$INPUT_VERSION; else V=${GITHUB_REF_NAME#v}; fi
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the version is X.Y.Z, not '$V'"; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
+            echo "::error::v$V is tagged already: a candidate is of a version not yet tagged"; exit 1
+          fi
+          B=$(python3 scripts/promote-release.py build-number)
+          { echo "VERSION=$V"; echo "GREENROOM_BUILD=$B"; } >> "$GITHUB_ENV"
+          echo "Greenroom $V, build $B, from $(git rev-parse --short HEAD) ($GITHUB_REF_NAME)"
       - name: Signing identity
         env:
           P12: ${{ secrets.DEVELOPER_ID_P12 }}
@@ -47,7 +141,7 @@ jobs:
       # No engine cache: bundle.sh fetches the engine while the app compiles, where it holds nothing up. In the releases
       # from v0.22.0 to v0.30.0 the cache took 6 to 19 s, restored before the build or saved after the draft.
       - name: Build and sign
-        run: scripts/bundle.sh --identity "$IDENTITY" --version "${GITHUB_REF_NAME#v}"
+        run: scripts/bundle.sh --identity "$IDENTITY" --version "$VERSION"
       # Apple takes minutes to notarize the image, and the delta updates take minutes to make. The deltas depend on
       # the app alone, which notarizing does not touch (only the image is stapled), so both run at once, and so does
       # scripts/smoke.sh: not all of bundle.sh --check, which ci.yml ran on these files (scripts/release.sh publishes
@@ -76,9 +170,9 @@ jobs:
           cp -c "$DMG" "$RUNNER_TEMP/unstapled/" 2>/dev/null || cp "$DMG" "$RUNNER_TEMP/unstapled/"
           appcast() {
             scripts/appcast.sh "$@" \
-              --download-url-prefix "https://github.com/aglose/greenroom/releases/download/$GITHUB_REF_NAME/" \
+              --download-url-prefix "https://github.com/aglose/greenroom/releases/download/v$VERSION/" \
               --fetch-previous 5 \
-              --exclude-tag "$GITHUB_REF_NAME" \
+              --exclude-tag "v$VERSION" \
               --ed-key-file "$SPARKLE_KEY" \
               --feed "$RUNNER_TEMP/feed" \
               --out build/appcast
@@ -105,12 +199,26 @@ jobs:
           appcast --dmg "$DMG" --restamp
           echo "::endgroup::"
       - name: Draft release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           shopt -s nullglob
           ASSETS=(build/Greenroom-*.dmg build/Greenroom-*.dmg.sha256 build/Greenroom-*.dSYM.zip build/appcast/appcast.xml build/appcast/*.delta)
-          gh release create "$GITHUB_REF_NAME" --draft --title "Greenroom ${GITHUB_REF_NAME#v}" --generate-notes "${ASSETS[@]}"
+          gh release create "$GITHUB_REF_NAME" --draft --title "Greenroom $VERSION" --generate-notes "${ASSETS[@]}"
+      # The same files as the artifact a tag promotes, with the commit, its files and the build number they are of.
+      - name: Candidate
+        if: github.event_name == 'workflow_dispatch'
+        run: python3 scripts/promote-release.py collect "$VERSION" build/candidate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: candidate
+          path: build/candidate/
+          if-no-files-found: error
+          compression-level: 0   # the image is compressed already
+          retention-days: 14
+          overwrite: true        # a run started again keeps one
       - name: Remove the keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
