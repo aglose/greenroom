@@ -34,15 +34,16 @@ final class AgentServer {
     }
 
     /// The lane a message runs in.
-    static func laneKey(_ message: [String: Any], hint: (cwd: URL?, parent: Int32?, agentId: String?), tools: AgentTools) -> String {
+    static func laneKey(_ message: [String: Any], hint: Hint, tools: AgentTools) -> String {
         let mine = "agent:\(hint.parent.map(String.init) ?? "-")|\(hint.cwd?.path ?? "-")"
         guard message["method"] as? String == "tools/call", let params = message["params"] as? [String: Any], let name = params["name"] as? String else { return mine }
         let args = params["arguments"] as? [String: Any] ?? [:]
         if let sim = args["sim"] as? String, !sim.isEmpty { return "sim:" + sim }
         let place = named(args, hint)
         // The agent's word is seen on its own session's simulator, when that runs (AgentTools.place).
-        if place == nil, AgentTools.wordAlone(name, args), let cwd = hint.cwd,
-           let s = DispatchQueue.main.sync(execute: { tools.workbench?.sessions.session(containing: cwd) }), let sim = tools.simulator(ofSession: s) {
+        if place == nil, AgentTools.wordAlone(name, args),
+           let s = DispatchQueue.main.sync(execute: { folders(hint).lazy.compactMap { tools.workbench?.sessions.session(containing: $0) }.first }),
+           let sim = tools.simulator(ofSession: s) {
             return "sim:" + tools.id(sim)
         }
         if let place, AgentTools.drives(name, args) {   // that worktree's simulator
@@ -358,7 +359,7 @@ final class AgentServer {
             spent.turn = Date().timeIntervalSince(asked)
             let isCall = message["method"] as? String == "tools/call"
             let args = (message["params"] as? [String: Any])?["arguments"] as? [String: Any] ?? [:]
-            let who = isCall ? self.connect(hint, worktree: AgentServer.named(args, hint), &spent) : self.note(hint)
+            let who = isCall ? self.connect(hint, args: args, &spent) : self.note(hint)
             let found = Date()
             var cancelled = false
             let answer = AgentCall.run(key: callKey, reportsProgress: shown) { () -> [String: Any]? in
@@ -390,22 +391,6 @@ final class AgentServer {
         }
     }
 
-    /// What the shim said about itself: its working folder and its parent's process id. Both optional (an older
-    /// shim sends neither), and a folder that is not an absolute path to a folder is dropped.
-    static func hint(_ headers: [String: String]) -> (cwd: URL?, parent: Int32?, agentId: String?) {
-        var cwd: URL?
-        if let raw = headers["x-greenroom-cwd"]?.removingPercentEncoding, raw.hasPrefix("/"), !raw.contains("\0") {
-            var isDir: ObjCBool = false
-            if FileManager.default.fileExists(atPath: raw, isDirectory: &isDir), isDir.boolValue { cwd = URL(fileURLWithPath: raw, isDirectory: true) }
-        }
-        let parent = headers["x-greenroom-parent"].flatMap { Int32($0) }.flatMap { $0 > 0 ? $0 : nil }
-        let rawId = headers["x-greenroom-agent-id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let agentId = rawId.flatMap { s -> String? in
-            s.range(of: "^[A-Za-z0-9._:-]{1,64}$", options: .regularExpression) != nil ? s : nil
-        }
-        return (cwd, parent, agentId)
-    }
-
     /// One shim: found again by its parent process (the agent) and its folder, so several agents in different
     /// worktrees stay apart. `session` is the worktree the folder is in, if it is in one of an added repository.
     private var known: [String: AgentTools.Connection] = [:]
@@ -415,19 +400,11 @@ final class AgentServer {
     /// Claude Code's own session files).
     var connections: [AgentTools.Connection] { knownLock.lock(); defer { knownLock.unlock() }; return Array(known.values) }
 
-    private static func key(_ hint: (cwd: URL?, parent: Int32?, agentId: String?)) -> String {
+    private static func key(_ hint: Hint) -> String {
         "\(hint.parent.map(String.init) ?? "-")|\(hint.agentId ?? "-")|\(hint.cwd?.path ?? "-")"
     }
 
-    /// The folder a call's `worktree` argument names (a relative one from the caller's own folder); nil: it has none.
-    static func named(_ args: [String: Any], _ hint: (cwd: URL?, parent: Int32?, agentId: String?)) -> URL? {
-        guard let raw = (args["worktree"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty, !raw.contains("\0") else { return nil }
-        let path = (raw as NSString).expandingTildeInPath
-        return (path.hasPrefix("/") ? URL(fileURLWithPath: path, isDirectory: true)
-                                    : URL(fileURLWithPath: path, isDirectory: true, relativeTo: hint.cwd)).standardizedFileURL
-    }
-
-    private func note(_ hint: (cwd: URL?, parent: Int32?, agentId: String?)) -> AgentTools.Connection {
+    private func note(_ hint: Hint) -> AgentTools.Connection {
         var c = AgentTools.Connection(cwd: hint.cwd, parent: hint.parent, agentId: hint.agentId)
         let key = AgentServer.key(hint)
         knownLock.lock(); defer { knownLock.unlock() }
@@ -464,28 +441,31 @@ final class AgentServer {
     /// The connection of a request, tied to the session of its folder, or for this call alone to the worktree it
     /// names. (Not from then on: subagents share a shim, and one's switch would move the others.) On the tool queue,
     /// never the main thread.
-    private func connect(_ hint: (cwd: URL?, parent: Int32?, agentId: String?), worktree: URL?, _ spent: inout Spent) -> AgentTools.Connection {
+    private func connect(_ hint: Hint, args: [String: Any], _ spent: inout Spent) -> AgentTools.Connection {
         var c = note(hint)
         c.session = nil
         let key = AgentServer.key(hint)
-        if let worktree {
+        if AgentServer.named(args, hint) != nil {
             c.asked = true
-            (c.session, c.why) = tie(worktree, cwd: hint.cwd, &spent)
+            (c.session, c.why) = tie(args, hint, &spent)
             guard let s = c.session else { return c }
             c.worktrees.insert(s.worktree.path)
             // What is kept is still the folder's own session: only that this agent works in that worktree too is added.
             knownLock.lock(); known[key]?.worktrees.insert(s.worktree.path); knownLock.unlock()
             return c
         }
-        if let cwd = hint.cwd {
+        // The shim's folder, then the project its harness named: the first that has a session, or why none has.
+        for folder in AgentServer.folders(hint) {
             let began = Date()
-            let top = tools.blocking { await Git.toplevel(of: cwd) }
-            spent.git = Date().timeIntervalSince(began)
-            if let top {
-                c.session = onMain(&spent) { tools.workbench?.sessions.session(atWorktree: top) }
-                if c.session == nil { (c.session, c.why) = adopt(top, &spent) }
-            }
+            let top = tools.blocking { await Git.toplevel(of: folder) }
+            spent.git += Date().timeIntervalSince(began)
+            guard let top else { continue }
+            var (session, why): (Session?, String?) = (onMain(&spent) { tools.workbench?.sessions.session(atWorktree: top) }, nil)
+            if session == nil { (session, why) = adopt(top, &spent) }
+            if let session { c.session = session; c.why = nil; break }
+            c.why = c.why ?? why
         }
+        if c.session == nil, c.why == nil, let gone = hint.gone { c.why = AgentServer.lost(gone) }
         knownLock.lock()
         if let now = known[key] { c.worktrees = now.worktrees }   // one named meanwhile, by another of its calls
         known[key] = c
@@ -502,13 +482,25 @@ final class AgentServer {
 
     /// The session of the worktree a call names, or why it has none: it must be a worktree of the repository the
     /// agent was started in. One Greenroom does not list yet is brought as a call made from inside it would be.
-    private func tie(_ folder: URL, cwd: URL?, _ spent: inout Spent) -> (Session?, String?) {
+    /// Started in: the shim's folder, or the project its harness named (`folders`), whichever is of that repository;
+    /// a relative path is from it.
+    private func tie(_ args: [String: Any], _ hint: Hint, _ spent: inout Spent) -> (Session?, String?) {
         // All of it is git but what the main thread and adding the repository took.
         let began = Date(), others = spent.main + spent.adopt
         defer { spent.git += Date().timeIntervalSince(began) - (spent.main + spent.adopt - others) }
-        guard let cwd, let home = tools.blocking({ await Git.mainCheckout(of: cwd)?.resolvingSymlinksInPath() }) else {
-            return (nil, "worktree names another worktree of the repository the agent was started in, and it was not started in one")
+        var refused: String?
+        for from in AgentServer.folders(hint) {
+            guard let home = tools.blocking({ await Git.mainCheckout(of: from)?.resolvingSymlinksInPath() }),
+                  let folder = AgentServer.named(args, Hint(cwd: from)) else { continue }
+            let (session, why) = tie(folder, from: from, home: home, &spent)
+            if session != nil { return (session, nil) }
+            refused = refused ?? why
         }
+        return (nil, refused ?? "worktree names another worktree of the repository the agent was started in, and it was not started in one"
+            + (hint.gone.map { " (\(AgentServer.lost($0)))" } ?? ""))
+    }
+
+    private func tie(_ folder: URL, from cwd: URL, home: URL, _ spent: inout Spent) -> (Session?, String?) {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir), isDir.boolValue else {
             return (nil, "worktree: there is no folder \(folder.path)")
@@ -889,6 +881,26 @@ enum AgentShim {
         return nil
     }
 
+    /// The folder this program was started in. One removed and made again at the same path (a worktree put back, a
+    /// tool that makes its folder anew) leaves the process in a folder it can no longer read: every call of a shim
+    /// that had been working for an hour then went with no folder and was tied to no session, while the command run
+    /// from the same path worked (#234). Read at the start (`run`); if even then it cannot be, $PWD when that is the
+    /// very folder the process is in, which it may not be (it is the shell's word).
+    static let startFolder: String = {
+        let now = FileManager.default.currentDirectoryPath
+        guard now.isEmpty else { return now }
+        var here = stat(), there = stat()
+        guard let pwd = ProcessInfo.processInfo.environment["PWD"], pwd.hasPrefix("/"), stat(".", &here) == 0, stat(pwd, &there) == 0,
+              here.st_dev == there.st_dev, here.st_ino == there.st_ino else { return "" }
+        return pwd
+    }()
+
+    /// The folder this program is in, or the one it was started in when it cannot read that.
+    static var folder: String {
+        let now = FileManager.default.currentDirectoryPath
+        return now.isEmpty ? startFolder : now
+    }
+
     static func send(_ body: Data, to e: Endpoint, cwdOverride: String? = nil, call: String? = nil, timeout: TimeInterval = 300) -> Posted {
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(e.port)/mcp")!)
         request.httpMethod = "POST"
@@ -899,13 +911,19 @@ enum AgentShim {
         // Where the agent works and who started this shim: the app ties the connection to a worktree's session.
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "/-_.~")
-        let cwdPath = cwdOverride ?? FileManager.default.currentDirectoryPath
+        let cwdPath = cwdOverride ?? folder
         if let cwd = cwdPath.addingPercentEncoding(withAllowedCharacters: allowed) {
             request.setValue(cwd, forHTTPHeaderField: "X-Greenroom-Cwd")
         }
         request.setValue(String(getppid()), forHTTPHeaderField: "X-Greenroom-Parent")
         if let call { request.setValue(call, forHTTPHeaderField: "X-Greenroom-Call") }
         let env = ProcessInfo.processInfo.environment
+        // The project Claude Code says the agent works in, for when this program's own folder gives no session: a
+        // server it starts again is started in the folder its own process is in by then (AgentServer.folders).
+        if cwdOverride == nil, let project = env["CLAUDE_PROJECT_DIR"], project.hasPrefix("/"),
+           let encoded = project.addingPercentEncoding(withAllowedCharacters: allowed) {
+            request.setValue(encoded, forHTTPHeaderField: "X-Greenroom-Project")
+        }
         if let agentId = env["GREENROOM_AGENT_ID"] ?? env["GREENROOM_AGENT_ROLE"], !agentId.isEmpty {
             request.setValue(agentId, forHTTPHeaderField: "X-Greenroom-Agent-Id")
         }
@@ -1003,7 +1021,7 @@ enum AgentShim {
     /// for is read before the loop, as an update replaces them underneath.
     static func run() -> Never {
         setvbuf(stdout, nil, _IOLBF, 0)
-        _ = (Engine.shared, AgentTools.instructions, bundleParts)
+        _ = (Engine.shared, AgentTools.instructions, bundleParts, startFolder)
         // What the calls share, under `state`: they run side by side (`calls`), each answering when it is done.
         let state = NSLock()
         var hello: Data?             // this agent's initialize
@@ -1166,7 +1184,7 @@ enum AgentShim {
               let at = content.firstIndex(where: { $0["type"] as? String == "image" }),
               let png = (content[at]["data"] as? String).flatMap({ Data(base64Encoded: $0) }) else { return data }
         content.remove(at: at)   // a picture that was not kept is not answered either: at device size it is the costliest kind
-        let here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let here = URL(fileURLWithPath: folder, isDirectory: true)
         let base = ((args["worktree"] as? String).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true, relativeTo: here) } ?? here)
             .standardizedFileURL
         let file = URL(fileURLWithPath: out, relativeTo: base).standardizedFileURL
