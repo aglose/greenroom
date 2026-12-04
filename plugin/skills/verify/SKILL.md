@@ -82,7 +82,9 @@ person sees that and can undo it.
    mark shows for 8 seconds unless `hold` (steps stay until walked); `clear` takes it away, and without arguments
    it answers how far the person is. You are told when they go on from each step and when they have walked them.
    To walk the person through screens you drive yourself, give each step a `button` (`"Next"`), then call
-   `highlight` with `wait`: it answers when they press it, and you bring the app to the next step's screen.
+   `highlight` with `wait` (`timeout_s` up to 1800): it answers when they press it, and you bring the app to the
+   next step's screen. If your turn ends while they are still walking, it is answered with where they are: wait
+   again. They can ask you something from a step; it comes as "--- from the person", and ends the wait.
 10. **`review`**: when you are done, with a `summary` of what you did and checked. The session is filed as ready for
    review and the call waits for the person. It answers `approved`, or `changes requested:` with their comments; one
    pinned to a node names the node, where it is, and comes with a picture. Make the changes, check again, call

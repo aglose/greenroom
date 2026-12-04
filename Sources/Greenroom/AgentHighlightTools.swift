@@ -5,6 +5,11 @@ import AppKit
 /// picture (Highlights, HighlightOverlay).
 extension AgentTools {
     static let highlightMarks = 6, highlightSteps = 12, highlightNote = 140, highlightButton = 24
+    /// The longest a `highlight` wait waits: as long as `review`'s, as a person reads and tries each step at their own
+    /// pace (#237).
+    static let highlightWait = 1800
+    /// The most of a question the person asks from a step that the agent is given.
+    static let highlightAsk = 2000
 
     private static let highlightMark: [String: Any] = [
         "ref": ["type": "string", "description": "a node on screen now (e3)"],
@@ -28,7 +33,9 @@ extension AgentTools {
             + "steps: a path of up to \(highlightSteps) for the person to repeat what you verified, one step shown at a time: a step is done when they make its "
             + "gesture on its node (or press its note's button; you are told which), and names its node by text, as later screens are not there yet. You are told on your next answer "
             + "each time the person goes on a step; to drive the app between steps yourself (the person only presses Next), call highlight with wait: it "
-            + "answers when the person goes on or ends the path, then bring the app to the next step's screen. A mark follows its node while the "
+            + "answers when the person goes on, asks you something from the step (their words follow as \"--- from the person\") or ends the path, "
+            + "then bring the app to the next step's screen. While steps of yours show and the person is not through them, your turn's end is "
+            + "answered with where they are, for you to wait again. A mark follows its node while the "
             + "screen scrolls. It shows for seconds (default 8); with hold, and always for steps, until you clear it or the person closes it. "
             + "clear takes it away. Without arguments it answers what shows and how far the person is.",
         schema(highlightMark.merging([
@@ -38,9 +45,9 @@ extension AgentTools {
             "hold": ["type": "boolean", "description": "stay until cleared or closed"],
             "dim": ["type": "boolean", "description": "dim the rest of the screen (default true)"],
             "clear": bool,
-            "wait": ["type": "boolean", "description": "with no marks or steps: wait until the person goes on from the step shown or the path ends "
-                     + "(at once if they did since your last highlight call), then answer how far they are"],
-            "timeout_s": ["type": "integer", "description": "with wait: how long this call waits, 1-200 s (default 120); the steps stay"],
+            "wait": ["type": "boolean", "description": "with no marks or steps: wait until the person goes on from the step shown, asks you something "
+                     + "from it or the path ends (at once if they did since your last highlight call), then answer how far they are"],
+            "timeout_s": ["type": "integer", "description": "with wait: how long this call waits, 1-\(highlightWait) s (default 120); the steps stay"],
         ]) { a, _ in a }))
 
     /// Whether this call only asks what is highlighted.
@@ -59,7 +66,7 @@ extension AgentTools {
             return "\(sid) " + (was ? "the highlight is cleared" : "nothing was highlighted")
         }
         if AgentTools.highlightReads(args) {
-            if args["wait"] as? Bool == true { return "\(sid) " + waitForStep(s, args, connection) }
+            if args["wait"] as? Bool == true { return "\(sid) " + (try waitForStep(s, args, connection)) }
             // The worktree first: finding the simulator's session waits on the main thread itself.
             let worktree = highlightWorktree(s, connection)
             return "\(sid) " + DispatchQueue.main.sync { heard(s, worktree) }
@@ -90,6 +97,7 @@ extension AgentTools {
         // The session's agent hears of a path walked to its end, or closed, and of each step the person goes on
         // from, on its next answer (#191).
         let worktree = highlightWorktree(s, connection)
+        let own = connection.session?.worktree.path
         let isPath = path != nil
         let onStage: Bool = DispatchQueue.main.sync {
             let h = s.highlights ?? Highlights(s)
@@ -108,6 +116,16 @@ extension AgentTools {
                 }
             }
             h.onStep = nil
+            // Whose path it is: that agent's turn's end is held while the person walks it, and their questions from
+            // a step go to it as their comments do, by its next answer, a wait or its turn's end (#237). The caller's
+            // own session only: its turn's end and its answers are where those reach it. Set before showing, as the
+            // first step's note is made then, with an ask button or without.
+            h.agent = isPath ? own : nil
+            h.onAsk = isPath && own != nil ? { [weak self, weak h] words in
+                guard let self, let own, let h, h.stepsOn else { return }
+                WorkStore.shared.addComment(own, text: "On step \(h.index + 1) of \(h.steps.count) you highlighted on \(sid): " + String(words.prefix(AgentTools.highlightAsk)))
+                self.workbench?.agentChanged()
+            } : nil
             h.show(steps, path: isPath, seconds: seconds, dims: args["dim"] as? Bool ?? true, nodes: fresh)
             h.heard = h.moves
             // Set after showing: a first step already behind on the screen as it is now is no news of the person.
@@ -180,23 +198,56 @@ extension AgentTools {
         return h.status
     }
 
-    /// `highlight` with `wait`: blocks this call (never the main thread) until the step shown changes or the path
-    /// ends, so an agent that drives the app between steps need not ask over and over (#191).
-    private func waitForStep(_ s: Simulator, _ args: [String: Any], _ connection: Connection) -> String {
-        let timeout = TimeInterval(min(200, max(1, args["timeout_s"] as? Int ?? 120)))
+    /// `highlight` with `wait`: blocks this call (never the main thread) until the step shown changes, the path
+    /// ends or the person asks something from a step, so an agent that drives the app between steps need not ask
+    /// over and over (#191). It waits as long as `review` may, and the agent can cancel it as it can that (#237).
+    private func waitForStep(_ s: Simulator, _ args: [String: Any], _ connection: Connection) throws -> String {
+        let timeout = TimeInterval(min(AgentTools.highlightWait, max(1, args["timeout_s"] as? Int ?? 120)))
+        let worktree = highlightWorktree(s, connection)
+        // Only the caller's own session's words: they are what this answer hands over (handOver).
+        let own = connection.session?.worktree.path
+        func asked() -> Bool { own.map { !WorkStore.shared.work($0).pending.isEmpty } ?? false }
         let done = DispatchSemaphore(value: 0)
         let waiter: (Highlights, Int)? = DispatchQueue.main.sync {
-            guard let h = s.highlights, h.stepsOn, h.heard == h.moves else { return nil }
+            guard let h = s.highlights, h.stepsOn, h.heard == h.moves, !asked() else { return nil }
             return (h, h.whenMoved { done.signal() })
         }
         var late = false
-        if let (h, token) = waiter, done.wait(timeout: .now() + timeout) == .timedOut {
-            late = true
-            DispatchQueue.main.sync { h.forget(token) }
+        if let (h, token) = waiter {
+            defer { DispatchQueue.main.sync { h.forget(token) } }
+            let end = Date().addingTimeInterval(timeout)
+            while true {
+                if done.wait(timeout: .now() + (Engine.agentCheck ? 0.05 : 0.3)) == .success { break }
+                // A question asked from the step ends the wait: it is handed over with this answer.
+                if DispatchQueue.main.sync(execute: asked) { break }
+                if let call = AgentCall.current {
+                    try call.check("the steps stay; where the person is reaches you with your next call or your turn's end")
+                    call.report("waiting for the person to go on from the step shown")
+                }
+                if Date() >= end { late = true; break }
+            }
         }
-        let worktree = highlightWorktree(s, connection)
         let status = DispatchQueue.main.sync { heard(s, worktree) }
         return late ? status + "; the person did not go on in \(Int(timeout)) s (call again with wait to go on waiting)" : status
+    }
+
+    /// At the end of the turn of the agent of `worktree` (main thread): while a path it laid out shows and the person
+    /// is not through it, the words that keep its turn going, for it to wait for them (#237). Once the agent's turn
+    /// ended, a Next pressed in Greenroom reached nobody: the person had to tell the agent in its chat to go on.
+    /// Held once for each step the person goes on or question they ask (Highlights.holdsTurn), so a path left alone
+    /// lets the turn end after one wait. `undo` takes the hold back when its words never reached the agent.
+    func holdTurn(_ worktree: String) -> (say: String, undo: () -> Void)? {
+        for s in Engine.shared.simulators {
+            guard let h = s.highlights, h.agent == worktree else { continue }
+            let before = h.heldAt
+            guard h.holdsTurn() else { continue }
+            let sid = id(s)
+            let say = "The person is walking the steps you highlighted on \(sid) and is not through them: \(h.status). "
+                + "Call highlight with sim \(sid), wait true and timeout_s up to \(AgentTools.highlightWait) to hear when they go on or ask you something, "
+                + "then bring the app to the next step's screen if it needs you; or clear the highlight if you are done with it."
+            return (say, { [weak h] in h?.heldAt = before })
+        }
+        return nil
     }
 
     /// One mark as the agent wrote it. `here`: it must be on the screen now (a step of a path need not be yet).

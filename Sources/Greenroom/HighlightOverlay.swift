@@ -26,6 +26,10 @@ final class HighlightOverlay {
     private var drawn: Drawn?
     private struct Drawn: Equatable { let model: ObjectIdentifier; let generation: Int }
     private weak var model: Highlights?
+    /// Where the marks were last drawn: a note that opens its question field is placed again there.
+    private var lastPlace: Place?
+    /// A question the person was writing when its note went (the step moved on): it goes on in the next step's note.
+    private var draft: String?
 
     init(host: NSView) {
         self.host = host
@@ -57,7 +61,18 @@ final class HighlightOverlay {
             if let model { build(marks, model) }
             arriving = true
         }
+        // Kept while the path shows: between two steps there is nothing to draw until the next one is found.
+        if let words = draft {
+            if let note = pieces.first?.note, note.canAsk {
+                draft = nil
+                note.setAsking(true)
+                note.field?.stringValue = words
+            } else if model?.stepsOn != true || !pieces.isEmpty {
+                draft = nil
+            }
+        }
         guard !pieces.isEmpty, place.device.width > 0, place.picture.width > 0 else { return }
+        lastPlace = place
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -169,9 +184,16 @@ final class HighlightOverlay {
                 text = "Pointed out by the agent"
             }
             if !text.isEmpty {
-                let note = HighlightNote(text: text, badge: badge, way: way, title: model.isPath ? mark.button : nil, closes: i == 0)
+                let note = HighlightNote(text: text, badge: badge, way: way, title: model.isPath ? mark.button : nil, closes: i == 0,
+                                         asks: model.isPath && i == 0 && model.onAsk != nil)
                 note.onGo = { [weak model] in model?.next() }
                 note.onClose = { [weak model] in model?.dismiss() }
+                note.onAsk = { [weak model] words in model?.ask(words) ?? false }
+                // Its question field opened or closed: the note is taller or shorter, and is placed again.
+                note.onResize = { [weak self] in
+                    guard let self, let place = self.lastPlace else { return }
+                    self.placeNotes(self.model?.marks ?? [], place, arriving: false)
+                }
                 note.alphaValue = 0
                 host.addSubview(note)
                 piece.note = note
@@ -185,6 +207,13 @@ final class HighlightOverlay {
         let old = pieces
         pieces = []
         guard !old.isEmpty else { return }
+        // A note going while the person writes in it gives the keyboard back to the simulator, and what they wrote
+        // to the next step's note, if it takes a question.
+        if let asking = old.compactMap(\.note).first(where: \.isAsking) {
+            let words = asking.field?.stringValue ?? ""
+            if !words.isEmpty { draft = words }
+            host.window?.makeFirstResponder(host)
+        }
         let layers = old.flatMap { [$0.layer] + ($0.gesture.map { [$0.layer] } ?? []) }
         let fade: TimeInterval = Design.reduceMotion ? 0 : 0.16
         CATransaction.begin()
@@ -563,24 +592,37 @@ final class GestureHint {
 
 /// The words beside a mark: on a path, which step it is and a button to go on by hand; on the first note, a
 /// button that closes everything the agent pointed out. A click on it never reaches the app under it.
-final class HighlightNote: NSView {
+final class HighlightNote: NSView, NSTextFieldDelegate {
     enum Way { case next, done, skip }
     static let tail: CGFloat = 6
+    /// The question field's height, and the room it takes under the note's line.
+    static let fieldHeight: CGFloat = 22, fieldRoom: CGFloat = 28
 
     var onGo: (() -> Void)?
     var onClose: (() -> Void)?
+    /// The person's question from the step, for the agent (#237). Answers whether an agent was there to hear it.
+    var onAsk: ((String) -> Bool)?
+    /// The note's size changed (its question field opened or closed).
+    var onResize: (() -> Void)?
     private let label: NSTextField
     private let badge = NSTextField(labelWithString: "")
     private let spark = CAGradientLayer()
     private let back = CAShapeLayer()
     private var go: NSButton?
     private var close: NSButton?
+    private var ask: NSButton?
+    /// Where the person writes to the agent, made when they first press Ask, in a box of its own that gives the
+    /// words room on every side.
+    private(set) var field: NSTextField?
+    private var fieldBox: NSView?
+    var isAsking: Bool { fieldBox?.isHidden == false }
+    var canAsk: Bool { ask != nil }
     /// What it was last measured for and laid out as: a mark that follows a scroll asks both again at every step.
     private var fitted: (widest: CGFloat, size: CGSize)?
     private var laid: (body: CGRect, tailUp: Bool?, tailX: CGFloat)?
 
     /// `title`: the button's words, when the agent named them; else Next, Done or Skip by `way`.
-    init(text: String, badge step: String?, way: Way?, title named: String? = nil, closes: Bool) {
+    init(text: String, badge step: String?, way: Way?, title named: String? = nil, closes: Bool, asks: Bool = false) {
         label = NSTextField(wrappingLabelWithString: text)
         super.init(frame: .zero)
         wantsLayer = true
@@ -623,6 +665,17 @@ final class HighlightNote: NSView {
             addSubview(b)
             go = b
         }
+        if asks {
+            // A question about the step goes to the agent from here: the person need not go to its chat (#237).
+            let b = NSButton(image: NSImage(systemSymbolName: "text.bubble", accessibilityDescription: "Ask the agent")?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)) ?? NSImage(), target: self, action: #selector(askPressed))
+            b.isBordered = false
+            b.contentTintColor = Design.mute
+            b.toolTip = "Ask the agent something about this step"
+            b.setAccessibilityLabel("Ask the agent something about this step")
+            addSubview(b)
+            ask = b
+        }
         if closes {
             let b = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close")?
                 .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 8.5, weight: .bold)) ?? NSImage(), target: self, action: #selector(closePressed))
@@ -649,17 +702,74 @@ final class HighlightNote: NSView {
 
     @objc private func goPressed() { onGo?() }
     @objc private func closePressed() { onClose?() }
+    @objc private func askPressed() { setAsking(!isAsking) }
+
+    /// Opens the question field under the note's line, with the keyboard in it, or closes it and gives the keyboard
+    /// back to the simulator.
+    func setAsking(_ on: Bool) {
+        guard ask != nil, on != isAsking else { return }
+        if on, field == nil {
+            let f = NSTextField(string: "")
+            f.placeholderString = "Ask the agent about this step"
+            f.font = .systemFont(ofSize: 11.5)
+            f.textColor = Design.ink
+            f.isBordered = false
+            f.drawsBackground = false
+            f.focusRingType = .none
+            f.cell?.usesSingleLineMode = true
+            f.cell?.isScrollable = true
+            f.delegate = self
+            f.setAccessibilityLabel("Ask the agent about this step")
+            let box = NSView()
+            box.wantsLayer = true
+            box.layer?.cornerRadius = 6
+            box.layer?.backgroundColor = Design.wellOn.cgColor
+            box.addSubview(f)
+            addSubview(box)
+            field = f
+            fieldBox = box
+        }
+        fieldBox?.isHidden = !on
+        ask?.contentTintColor = on ? Design.ink : Design.mute
+        fitted = nil
+        laid = nil
+        onResize?()
+        if on { window?.makeFirstResponder(field) } else if let host = superview { window?.makeFirstResponder(host) }
+    }
+
+    /// Return sends the question, Escape closes the field.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): send(); return true
+        case #selector(NSResponder.cancelOperation(_:)): setAsking(false); return true
+        default: return false
+        }
+    }
+
+    /// Sends what is in the field. It stays open, empty, and says it was sent.
+    func send() {
+        guard let f = field else { return }
+        let words = f.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return }
+        let heard = onAsk?(words) ?? false
+        f.stringValue = ""
+        f.placeholderString = heard ? "Sent to the agent. Ask more, or go on" : "No agent is listening to these steps"
+    }
 
     private var badgeWidth: CGFloat { badge.stringValue.isEmpty ? 8 : ceil(badge.intrinsicContentSize.width) + 10 }
     private var goWidth: CGFloat { go.map { ceil($0.attributedTitle.size().width) + 18 } ?? 0 }
-    private var trailing: CGFloat { (go != nil ? goWidth + 7 : 0) + (close != nil ? 16 + 5 : 0) }
+    private var trailing: CGFloat { (go != nil ? goWidth + 7 : 0) + (ask != nil ? 16 + 5 : 0) + (close != nil ? 16 + 5 : 0) }
+    /// Below the note's line: the question field, while it is open.
+    private var below: CGFloat { isAsking ? Self.fieldRoom : 0 }
 
     /// The note's size without its tail, no wider than this.
     func fitting(_ widest: CGFloat) -> CGSize {
         if let fitted, fitted.widest == widest { return fitted.size }
         let room = max(40, widest - 20 - badgeWidth - 7 - trailing)
         let text = label.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: room, height: 400)) ?? label.intrinsicContentSize
-        let size = CGSize(width: ceil(min(room, text.width)) + 20 + badgeWidth + 7 + trailing, height: max(20, ceil(text.height)) + 14)
+        // With the question field open the note is as wide as it may be, for room to write in.
+        let width = isAsking ? max(40, widest) : ceil(min(room, text.width)) + 20 + badgeWidth + 7 + trailing
+        let size = CGSize(width: width, height: max(20, ceil(text.height)) + 14 + below)
         fitted = (widest, size)
         return size
     }
@@ -699,8 +809,10 @@ final class HighlightNote: NSView {
         CATransaction.setDisableActions(true)
         back.frame = bounds
         back.path = path
+        // The note's line: all of it but the question field under it.
+        let line = CGRect(x: local.minX, y: local.minY, width: local.width, height: local.height - below)
         let bw = badgeWidth, bh: CGFloat = badge.stringValue.isEmpty ? 8 : 17
-        let mark = CGRect(x: 10, y: local.midY - bh / 2, width: bw, height: bh)
+        let mark = CGRect(x: 10, y: line.midY - bh / 2, width: bw, height: bh)
         spark.frame = mark
         spark.cornerRadius = bh / 2
         CATransaction.commit()
@@ -709,12 +821,21 @@ final class HighlightNote: NSView {
             badge.frame = CGRect(x: mark.minX, y: mark.midY - h / 2, width: bw, height: h)
         }
         let textX = mark.maxX + 7, textW = local.width - textX - 10 - trailing
-        label.frame = CGRect(x: textX, y: local.minY + 7, width: textW, height: local.height - 14)
-        var x = local.maxX - 10
+        label.frame = CGRect(x: textX, y: line.minY + 7, width: textW, height: line.height - 14)
+        var x = line.maxX - 10
         if let close {
-            close.frame = CGRect(x: x - 16, y: local.midY - 8, width: 16, height: 16)
+            close.frame = CGRect(x: x - 16, y: line.midY - 8, width: 16, height: 16)
             x -= 16 + 5
         }
-        if let go { go.frame = CGRect(x: x - goWidth, y: local.midY - 10, width: goWidth, height: 20) }
+        if let ask {
+            ask.frame = CGRect(x: x - 16, y: line.midY - 8, width: 16, height: 16)
+            x -= 16 + 5
+        }
+        if let go { go.frame = CGRect(x: x - goWidth, y: line.midY - 10, width: goWidth, height: 20) }
+        if let field, let box = fieldBox, isAsking {
+            box.frame = CGRect(x: 10, y: line.maxY, width: local.width - 20, height: Self.fieldHeight)
+            let h = ceil(field.intrinsicContentSize.height)
+            field.frame = CGRect(x: 7, y: ((Self.fieldHeight - h) / 2).rounded(), width: box.frame.width - 14, height: h)
+        }
     }
 }

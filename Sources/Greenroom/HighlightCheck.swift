@@ -353,6 +353,77 @@ enum HighlightCheck {
         let plain = HighlightNote(text: "Open this trip", badge: "1/2", way: .skip, closes: true)
         let titles = { (n: HighlightNote) in n.subviews.compactMap { ($0 as? NSButton)?.title }.prefix(1) }
         expect(Array(titles(named)) == ["Next"] && Array(titles(plain)) == ["Skip"], "the note's button has the words the agent named: \(titles(named)) \(titles(plain))")
+
+        // The agent's turn's end is held while the person walks its steps, once for each thing they did (#237).
+        w = World()
+        w.model.show([[HighlightCheck.named("Kyoto", button: "Next")], [HighlightCheck.named("Lima", button: "Next")], [HighlightCheck.named("Oslo")]], path: true, seconds: nil, nodes: w.nodes)
+        expect(w.model.holdsTurn(), "a path the person has not walked holds its agent's turn's end")
+        expect(!w.model.holdsTurn(), "... once: with nothing new from the person, the next turn's end is not held (a path left alone keeps no agent going)")
+        w.model.next()
+        expect(w.model.holdsTurn() && !w.model.holdsTurn(), "a step the person went on from holds it once again")
+        expect(!w.model.ask("Why did this change?"), "a question with no agent to hear it goes nowhere")
+        var asked: [String] = []
+        w.model.onAsk = { asked.append($0) }
+        expect(w.model.ask("  Why did this change?\n") && asked == ["Why did this change?"], "a question from the step goes to its agent: \(asked)")
+        expect(!w.model.ask("   ") && asked.count == 1, "... an empty one does not")
+        expect(w.model.holdsTurn(), "a question holds the turn's end once again")
+        let heldBefore = w.model.heldAt
+        w.model.next()
+        expect(w.model.holdsTurn(), "a hold whose words never reached the agent ...")
+        w.model.heldAt = heldBefore
+        expect(w.model.holdsTurn(), "... is taken back, and the next turn's end is held")
+        w.model.next()
+        expect(!w.model.isShowing && !w.model.holdsTurn() && !w.model.ask("and now?"), "a path walked to its end holds nothing and takes no question")
+        w.model.show([[HighlightCheck.named("Kyoto")], [HighlightCheck.named("Lima")]], path: true, seconds: nil, nodes: w.nodes)
+        expect(w.model.holdsTurn(), "a path shown again holds anew")
+        w = World()
+        w.model.show([[HighlightCheck.named("Kyoto", note: "New")]], path: false, seconds: nil, nodes: w.nodes)
+        expect(!w.model.holdsTurn(), "marks that are not a path hold no turn")
+
+        // The wait is as long as review's, and the helper gives a call that long.
+        expect(AgentTools.highlightWait == 1800 && AgentShim.timeout(for: ["params": ["name": "highlight", "arguments": ["wait": true, "timeout_s": 1800]]]) == 1860,
+               "highlight waits up to 1800 s, and the agent's helper waits for its answer that long and a minute")
+        expect(AgentTools.waits("highlight", ["wait": true, "timeout_s": 1800]), "... beside the simulator's lane")
+
+        // The step's note: an ask button, which opens a line to write in that sends to the agent.
+        let asks = HighlightNote(text: "Open this trip", badge: "1/2", way: .next, title: "Next", closes: true, asks: true)
+        var sent: [String] = []
+        asks.onAsk = { sent.append($0); return true }
+        let short = asks.fitting(264)
+        let buttons = asks.subviews.compactMap { $0 as? NSButton }.map(\.toolTip)
+        expect(buttons.contains("Ask the agent something about this step") && !plain.subviews.contains { ($0 as? NSButton)?.toolTip == "Ask the agent something about this step" },
+               "a step whose agent hears has an ask button, one without has none")
+        asks.setAsking(true)
+        let tall = asks.fitting(264)
+        expect(asks.isAsking && asks.field != nil && tall.height == short.height + HighlightNote.fieldRoom, "pressing it opens a line under the note: \(short) -> \(tall)")
+        asks.field?.stringValue = "Can you go back to stop 1?"
+        asks.send()
+        expect(sent == ["Can you go back to stop 1?"] && asks.field?.stringValue == "" && asks.field?.placeholderString?.hasPrefix("Sent") == true,
+               "Return sends it, and the line says it was sent: \(sent)")
+        asks.setAsking(false)
+        expect(!asks.isAsking && asks.fitting(264).height == short.height, "Escape closes the line, and the note is as before")
+
+        // Drawn over a screen: the first step's note has the button, and a question half written when the step
+        // moves on goes on in the next step's note.
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 416, height: 858))
+        host.wantsLayer = true
+        let overlay = HighlightOverlay(host: host)
+        let place = HighlightOverlay.Place(picture: CGRect(x: 8, y: 8, width: 400, height: 842), device: device, radius: 30, bounds: host.bounds)
+        w = World()
+        w.model.onAsk = { _ in }
+        w.model.show([[HighlightCheck.named("Kyoto", button: "Next")], [HighlightCheck.named("Lima", button: "Next")]], path: true, seconds: nil, nodes: w.nodes)
+        overlay.update(w.model, place)
+        let first = host.subviews.compactMap { $0 as? HighlightNote }.last
+        expect(first?.canAsk == true, "the first step's note of a path an agent hears has the ask button")
+        first?.setAsking(true)
+        first?.field?.stringValue = "Why 3 nights?"
+        w.model.next()
+        overlay.update(w.model, place)
+        w.pass(0.125)
+        overlay.update(w.model, place)
+        let second = host.subviews.compactMap { $0 as? HighlightNote }.last
+        expect(second !== first && second?.isAsking == true && second?.field?.stringValue == "Why 3 nights?",
+               "a question half written when the step moved on goes on in the next step's note: \(second?.field?.stringValue ?? "none")")
     }
 
     // MARK: Where things are drawn
@@ -473,6 +544,16 @@ enum HighlightCheck {
                     self.stage.long = 780
                     w.model.show([[HighlightCheck.named("Oslo", note: "Open this trip", gesture: .tap, button: "Next")], [HighlightCheck.named("Kyoto")]],
                                  path: true, seconds: nil, nodes: trips) }, [1.3]),
+                // A step whose agent hears: the ask button, then the line it opens with a question being written (#237).
+                ("10-ask", { [unowned self] in
+                    w.model.onAsk = { _ in }
+                    w.model.show([[HighlightCheck.named("Kyoto", note: "The trip you added now shows its dates", button: "Next")], [HighlightCheck.named("Oslo")]],
+                                 path: true, seconds: nil, nodes: trips)
+                    self.after(0.9) {
+                        guard let note = self.stage.notes.first else { return }
+                        note.setAsking(true)
+                        note.field?.stringValue = "Why does it say 3 nights?"
+                    } }, [0.6, 1.4]),
             ]
             var t = 0.4
             for scene in scenes {
@@ -496,6 +577,8 @@ enum HighlightCheck {
         var scrolled = 0 { didSet { needsDisplay = true } }
         var long: CGFloat = 780 { didSet { needsLayout = true; needsDisplay = true } }
         private var overlay: HighlightOverlay?
+        /// The notes drawn now, for a scene that opens one's question line.
+        var notes: [HighlightNote] { subviews.compactMap { $0 as? HighlightNote } }
 
         override init(frame: NSRect) {
             super.init(frame: frame)

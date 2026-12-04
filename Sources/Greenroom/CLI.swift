@@ -403,8 +403,9 @@ enum CLI {
                     + "session id and working folder (read from the JSON on stdin, or given here) and the event's name.\n"
                     + "Never a prompt, a transcript or a file's content. Exits 0, app open or not. Prints nothing,\n"
                     + "except for Cursor, which reads a hook's answer ({\"continue\":true} or {}), and at a turn's end\n"
-                    + "when the person said something in Greenroom the agent has not been given: then it prints what\n"
-                    + "makes the harness carry on with those words (decision block and reason; Cursor: followup_message).")
+                    + "when the person said something in Greenroom the agent has not been given, or is still walking steps\n"
+                    + "it highlighted: then it prints what makes the harness carry on with those words (decision block and\n"
+                    + "reason; Cursor: followup_message).")
                 exit(0)
             default: if event == nil, !a.hasPrefix("-") { event = a }
             }
