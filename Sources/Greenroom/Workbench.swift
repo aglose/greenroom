@@ -1196,9 +1196,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     /// Which of the pane's two panels shows: the chosen session's, or every agent's calls when there is no session
-    /// chosen or the person asked for them.
+    /// chosen or the person asked for them. With no session, a walkthrough on the chosen simulator is the panel's
+    /// while it goes on: its steps' bodies are read there (#238).
     private func layoutAgentPane() {
-        let all = agentPaneAll || review.session == nil
+        let all = agentPaneAll || (review.session == nil && review.model.loose == nil)
         agentPanel?.view.isHidden = !all
         review.panelView.isHidden = all
     }

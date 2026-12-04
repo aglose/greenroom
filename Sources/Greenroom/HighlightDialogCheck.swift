@@ -129,6 +129,28 @@ enum HighlightDialogCheck {
             expect(status.contains("1 tapped \"Compose count\" (after 1 tap beside it); 2 tapped \"Compose close\"; 3 seen, the note's button pressed"),
                    "the agent hears how each step ended", status)
             say(status)
+
+            // 5. A path that says more than its notes (#238). This simulator has no session: its walkthrough is the
+            // panel's while it goes on, opened beside the simulator; a before picture needs a session's worktree.
+            let noBefore = await call("highlight", ["steps": [["text": "Compose dialog", "note": "Open it", "before": "shots/before.png"]]])
+            expect(noBefore.contains("this call has no session"), "a before picture with no session's worktree is refused", noBefore)
+            let narrated = await call("highlight", ["title": "Walkthrough: the dialog", "steps": [
+                ["text": "Compose dialog", "note": "The dialog opens from here", "body": "The old build opened it **twice**.\n\nThis one opens it once."],
+                ["text": "Compose dialog", "note": "And closes"],
+            ]])
+            expect(narrated.contains("of \"Walkthrough: the dialog\"") && narrated.contains("1 \"Compose dialog\"") && narrated.contains("; its body")
+                   && narrated.contains("the Session panel beside the simulator shows"), "the agent is told the panel beside the simulator shows the narration", narrated)
+            say(noBefore)
+            say(narrated)
+            let loose = wb.review.model.loose
+            expect(wb.sessionPanelShown && loose?.title == "Walkthrough: the dialog" && loose?.status == "Step 1 of 2" && loose?.body.count == 2
+                   && loose?.place.hasPrefix("on ") == true, "with no session the panel shows the walkthrough alone: its title, step count and body",
+                   "\(wb.sessionPanelShown) \(String(describing: loose))")
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            await shot("h5-narrated")
+            model.dismiss()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            expect(wb.review.model.loose == nil && !wb.sessionPanelShown, "when it ends the pane goes back to every agent's calls")
             finish()
         }
     }

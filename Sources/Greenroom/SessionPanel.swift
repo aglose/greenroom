@@ -76,6 +76,11 @@ struct SessionPanelView: View {
                         withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo(target, anchor: .top) }
                     }
                 }
+            } else if let w = model.loose {
+                // A walkthrough on a simulator with no session: its card alone (#238).
+                ScrollView(.vertical, showsIndicators: false) {
+                    walkthrough(w).padding(.horizontal, 12).padding(.bottom, 14)
+                }
             } else {
                 Text("Choose a session to see what its agent set out to do, what it checked, and to answer it.")
                     .font(.system(size: 12)).foregroundStyle(SettingsTheme.mute)
@@ -103,7 +108,7 @@ struct SessionPanelView: View {
                     Text(s.repository).font(.system(size: 10.5)).foregroundStyle(SettingsTheme.mute).lineLimit(1)
                 }
             } else {
-                Text("Session").font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink)
+                Text(model.loose != nil ? "Walkthrough" : "Session").font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink)
             }
             Spacer(minLength: 4)
             Button("All agents") { model.onAllAgents?() }
@@ -180,12 +185,26 @@ struct SessionPanelView: View {
     private func walkthrough(_ w: SessionPanelState.Walkthrough) -> some View {
         Card {
             HStack(spacing: 6) {
-                heading("Walkthrough")
+                heading("Walkthrough" + (w.place.isEmpty ? "" : " " + w.place))
                 Spacer()
                 Text(w.status).font(.system(size: 10.5, weight: .medium)).foregroundStyle(w.active ? SettingsTheme.accent : SettingsTheme.mute)
             }
+            if !w.title.isEmpty {
+                Text(w.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink).fixedSize(horizontal: false, vertical: true)
+            }
             if !w.note.isEmpty {
-                Text(w.note).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink.opacity(0.9)).fixedSize(horizontal: false, vertical: true)
+                // The step's label, as its note on the screen says it; the body under it says the rest.
+                Text(w.note).font(.system(size: 12, weight: w.body.isEmpty ? .regular : .semibold)).foregroundStyle(SettingsTheme.ink.opacity(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !w.body.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(w.body.enumerated()), id: \.offset) { _, b in narration(b) }
+                }
+                .textSelection(.enabled)
+            }
+            if let url = w.before {
+                before(url)
             }
             HStack(spacing: 8) {
                 if w.active {
@@ -202,6 +221,58 @@ struct SessionPanelView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private func narration(_ b: Narration.Block) -> some View {
+        let words = SettingsTheme.ink.opacity(0.86)
+        switch b.kind {
+        case .paragraph:
+            Text(b.text).font(.system(size: 12)).foregroundStyle(words).fixedSize(horizontal: false, vertical: true)
+        case .heading:
+            Text(b.text).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(SettingsTheme.ink).fixedSize(horizontal: false, vertical: true)
+        case .item(let marker):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(marker).font(.system(size: 12).monospacedDigit()).foregroundStyle(SettingsTheme.mute)
+                Text(b.text).font(.system(size: 12)).foregroundStyle(words).fixedSize(horizontal: false, vertical: true)
+            }
+        case .quote:
+            Text(b.text).font(.system(size: 12)).italic().foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 8)
+                .overlay(alignment: .leading) { Capsule().fill(SettingsTheme.stroke).frame(width: 2) }
+        case .code:
+            Text(b.text).font(.system(size: 11, design: .monospaced)).foregroundStyle(words).fixedSize(horizontal: false, vertical: true)
+                .padding(6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(SettingsTheme.wellFill))
+        }
+    }
+
+    /// The screen before the change, for the person to hold beside the simulator's: a click opens it full size.
+    @ViewBuilder private func before(_ url: URL) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("BEFORE").font(.system(size: 9.5, weight: .semibold)).kerning(0.5).foregroundStyle(SettingsTheme.mute)
+            if let shown = model.before, shown.url == url {
+                Button { model.onOpenBefore?(url) } label: {
+                    // The outline is round the picture, not the room beside a tall one: a phone's screen is given its
+                    // own size, at most 320 points high (in a scroll view, fitting alone takes the whole width).
+                    let size = shown.image.size, aspect = size.height > 0 ? size.width / size.height : 1
+                    let high = aspect < 1 ? min(320, 290 / aspect) : nil
+                    Image(nsImage: shown.image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: high.map { $0 * aspect }, height: high)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(SettingsTheme.stroke, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
+                .help("Open the picture of the screen before, full size")
+                .accessibilityLabel("The screen before the change")
+            } else {
+                Text(url.lastPathComponent).font(.system(size: 10.5)).foregroundStyle(SettingsTheme.mute).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .padding(.top, 2)
     }
 
     private func proposed(_ p: ScriptProposal) -> some View {

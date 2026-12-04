@@ -369,6 +369,11 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
            {"text": "Version", "note": "Now says 2.4"}]}
 {"steps": [{"text": "Total", "note": "The total now has two decimals", "button": "Next"},
            {"text": "Overview", "note": "The overview uses it too"}]}
+{"title": "Walkthrough: two decimals in the total",
+ "steps": [{"text": "Total", "note": "The total now has two decimals", "button": "Next",
+            "body": "The old build rounded to **12.5**: `Money.format` dropped the last zero.\n\nThis one keeps it.",
+            "before": "shots/total-before.png"},
+           {"text": "Overview", "note": "The overview uses it too", "before_screen": "s3"}]}
 {"wait": true}
 ```
 
@@ -391,6 +396,18 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
   done when its own node is gone and the next step's is on screen: the person got there another way. Steps after
   the first name their node by `text`, since their screens are not there yet; a step whose node is not on screen
   shows its note alone.
+- **A step can say more than its note** (#238). `body` is what the agent has to say at that stop, in Markdown (at
+  most 2000 characters: headings, paragraphs, `-` and `1.` lists, `>` quotes, code fences, and inline bold, italics,
+  code and web links; a link that is not `http` or `https` is shown as words). `before` is a PNG or JPEG of the
+  screen before the change, a file in the agent's worktree (a path relative to it; one outside it, through `..` or a
+  link, is refused), and `before_screen` instead a screen id from the agent's last `changes`, whose base capture is
+  shown. `title` (with `steps`, at most 80 characters) names the path. While a step shows, the Session panel beside
+  the simulator reads the path's title, `Step 2 of 3`, the step's note, its body and its before picture (a click opens
+  that full size); the note on the screen stays the short label. A path with any of these opens the panel when the
+  window's right side is free and the simulator is the one chosen. On a simulator with no session (an agent that
+  launched an APK outside a worktree) the panel shows the walkthrough alone while it goes on, and `before` is refused,
+  as there is no worktree to take it from. The answer says whether the panel is open beside the simulator. `body`,
+  `before` and `before_screen` are for steps, not marks.
 - It shows for `seconds` (1 to 600, default 8). With `hold`, and for `steps` unless `seconds` is given, it stays
   until `clear`, another `highlight`, the person's × on the note, or the simulator's end.
 - Without arguments it answers what shows, and for a path how each step went on: by its gesture on its node (the

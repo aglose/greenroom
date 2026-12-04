@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// `Greenroom --highlight-check`: what an agent points out on a screen (Highlights), from made-up screens and a
 /// made-up person: a mark finds its node again and follows it, a path goes on when its step is done, and following
@@ -14,6 +15,7 @@ enum HighlightCheck {
             print("[greenroom] highlight: \(good ? "ok  " : "FAIL") \(what)")
         }
         logic(expect)
+        narration(expect)
         geometry(expect)
         print(ok ? "[greenroom] highlight: all ok" : "[greenroom] highlight: FAILED")
         guard ok, let dir else { exit(ok ? 0 : 1) }
@@ -426,6 +428,127 @@ enum HighlightCheck {
                "a question half written when the step moved on goes on in the next step's note: \(second?.field?.stringValue ?? "none")")
     }
 
+    // MARK: What a step says beside the simulator (#238)
+
+    /// A phone-sized picture, made up, as a PNG.
+    static func picture(width: Int = 1080, height: Int = 2340) -> Data? {
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.setFillColor(NSColor(srgbRed: 0.96, green: 0.96, blue: 0.94, alpha: 1).cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        // An old banner across the top, in the made-up app's red.
+        ctx.setFillColor(NSColor(srgbRed: 0.78, green: 0.22, blue: 0.2, alpha: 1).cgColor)
+        ctx.fill(CGRect(x: 0, y: height - 520, width: width, height: 240))
+        for i in 0..<6 {
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(CGRect(x: 60, y: height - 800 - i * 250, width: width - 120, height: 200))
+        }
+        guard let image = ctx.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+    }
+
+    static let body = """
+        ## What changed
+        The old build showed **"Trip saved"** in red, *over* the list.
+        This build shows it in the banner, and `TripBanner` keeps it for 3 s.
+
+        - before: red, over the list
+        - now: the banner
+        1. Open a trip
+        > A quote, of two
+        > lines.
+
+        ```
+        let shown = 3
+        ```
+        [why](https://example.com/why) and [not this](file:///etc/hosts)
+        """
+
+    private static func narration(_ expect: (Bool, String) -> Void) {
+        // The body's Markdown as blocks the panel draws one by one, its inline Markdown kept.
+        let blocks = Narration.parse(body)
+        let kinds = blocks.map { b -> String in
+            switch b.kind {
+            case .paragraph: return "p"
+            case .heading: return "h"
+            case .item(let m): return m
+            case .quote: return ">"
+            case .code: return "code"
+            }
+        }
+        expect(kinds == ["h", "p", "•", "•", "1.", ">", "code", "p"], "a body is read as headings, paragraphs, list items, a quote and code: \(kinds)")
+        expect(blocks.count > 1 && String(blocks[1].text.characters).hasPrefix("The old build showed \"Trip saved\" in red, over the list. This build"),
+               "a paragraph's lines are one paragraph, its Markdown taken out of the words: \(blocks.count > 1 ? String(blocks[1].text.characters) : "")")
+        let bold = blocks.count > 1 && blocks[1].text.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+        expect(bold, "bold stays bold")
+        expect(blocks.count > 5 && String(blocks[5].text.characters) == "A quote, of two lines.", "a quote's lines are one quote")
+        expect(blocks.count > 6 && String(blocks[6].text.characters) == "let shown = 3", "code is kept as it was written")
+        let links = blocks.last.map { $0.text.runs.compactMap { $0.link?.absoluteString } } ?? []
+        expect(links == ["https://example.com/why"], "a web link stays a link, a file: one does not: \(links)")
+        expect(Narration.blocks(body) == blocks && Narration.blocks("") == [], "the same body is read once, and an empty one has nothing")
+        expect(Narration.parse("> Old: red\n\n> New: green").count == 2, "two quotes with a blank line between are two")
+
+        // A step carries its body and before picture; the path its title. The panel's card is made from them.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("greenroom-highlight-check-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let worktree = folder.appendingPathComponent("worktree"), outside = folder.appendingPathComponent("elsewhere")
+        try? FileManager.default.createDirectory(at: worktree.appendingPathComponent("shots"), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let png = picture()
+        try? png?.write(to: worktree.appendingPathComponent("shots/before.png"))
+        try? png?.write(to: outside.appendingPathComponent("secret.png"))
+        try? Data("not a picture".utf8).write(to: worktree.appendingPathComponent("shots/fake.png"))
+        try? picture(width: 9000, height: 4)?.write(to: worktree.appendingPathComponent("shots/huge.png"))
+        try? FileManager.default.createSymbolicLink(at: worktree.appendingPathComponent("shots/link.png"), withDestinationURL: outside.appendingPathComponent("secret.png"))
+        func refused(_ raw: String) -> String? {
+            do { _ = try AgentTools.beforeFile(raw, worktree: worktree.path, what: "step 1"); return nil } catch { return (error as? AgentTools.Failure)?.message ?? "\(error)" }
+        }
+        let found = try? AgentTools.beforeFile("shots/before.png", worktree: worktree.path, what: "step 1")
+        expect(found?.lastPathComponent == "before.png" && found.map { $0.isInside(worktree) } == true, "a before picture is a file of the worktree, by a path relative to it")
+        expect(refused(worktree.appendingPathComponent("shots/before.png").path) == nil, "... or its absolute path")
+        let up = refused("../elsewhere/secret.png"), linked = refused("shots/link.png"), fake = refused("shots/fake.png")
+        expect(up?.contains("not inside the worktree") == true && linked?.contains("not inside the worktree") == true,
+               "one outside the worktree is refused, through .. or a link")
+        expect(fake?.contains("could not be read as a picture") == true && refused("shots/none.png")?.contains("no file") == true
+               && refused("README.md")?.contains("PNG or JPEG") == true, "so are a file that is no picture, a missing one and another kind")
+        expect((try? AgentTools.beforeFile("shots/before.png", worktree: nil, what: "step 1")) == nil, "with no session there is no worktree to take it from")
+        expect(refused("shots/huge.png")?.contains("at most 8000 pixels") == true,
+               "a picture of more pixels than a phone's screen is refused before it is decoded: \(refused("shots/huge.png") ?? "taken")")
+        expect(!AgentTools.highlightReads(["title": "Walkthrough"]) && !AgentTools.highlightReads(["body": "Why"]),
+               "a title or body with nothing to show is a call to refuse, not a question of what shows")
+        let small = found.flatMap { Narration.thumbnail($0, longest: 800) }
+        expect(small.map { Int($0.size.height) == 800 && Int($0.size.width) == 369 } == true,
+               "the panel keeps it at 800 pixels along its longer side, not 2340: \(small.map { "\(Int($0.size.width))x\(Int($0.size.height))" } ?? "none")")
+
+        var stop = named("Oslo", note: "The banner now reads Trip saved", gesture: .tap)
+        stop.body = body
+        stop.before = found
+        let h = Highlights()
+        h.show([[named("Lisbon", note: "Open a trip")], [stop], [named("Kyoto")]], path: true, seconds: nil, title: "Walkthrough: the banner fix", nodes: trips())
+        expect(h.isNarrated && h.title == "Walkthrough: the banner fix", "a path with a title and a step's body says more than its notes")
+        var card = ReviewController.walkthroughSummary(for: h)
+        expect(card?.title == "Walkthrough: the banner fix" && card?.status == "Step 1 of 3" && card?.body == [] && card?.before == nil,
+               "the panel's card has the path's title and its step count; the first step has no body")
+        h.next()
+        card = ReviewController.walkthroughSummary(for: h)
+        expect(card?.status == "Step 2 of 3" && card?.note == "The banner now reads Trip saved" && card?.body == blocks && card?.before == found,
+               "on the second step the card has its note, its body as blocks, and its before picture")
+        h.next()
+        card = ReviewController.walkthroughSummary(for: h)
+        expect(card?.status == "Step 3 of 3" && card?.body == [] && card?.before == nil, "a step with neither has none: the last one's picture goes")
+        h.dismiss()
+        card = ReviewController.walkthroughSummary(for: h)
+        expect(card?.canReplay == true && card?.title == "Walkthrough: the banner fix", "a closed path keeps its title for its replay")
+        h.replay(nodes: trips())
+        expect(h.title == "Walkthrough: the banner fix" && h.isNarrated, "... and has it again when replayed")
+        h.show([[named("Oslo")]], path: false, seconds: 8, nodes: trips())
+        expect(h.title.isEmpty && !h.isNarrated, "marks of one screen have no title")
+        let schema = AgentTools.highlightTool.schema["properties"] as? [String: Any]
+        let stepProps = ((schema?["steps"] as? [String: Any])?["items"] as? [String: Any])?["properties"] as? [String: Any]
+        expect(schema?["title"] != nil && ["body", "before", "before_screen", "button"].allSatisfy { stepProps?[$0] != nil } && schema?["body"] == nil,
+               "the tool offers body and before on steps and title on the call, and not body on a single mark")
+    }
+
     // MARK: Where things are drawn
 
     private static func geometry(_ expect: (Bool, String) -> Void) {
@@ -470,6 +593,9 @@ enum HighlightCheck {
         let window: NSWindow
         let stage = Stage(frame: NSRect(x: 0, y: 0, width: 900, height: 900))
         let world = World()
+        /// The Session panel beside the phone, for the walkthrough's scenes (#238).
+        let panel = SessionPanelModel()
+        private var panelView: NSView?
 
         init(dir: URL) {
             self.dir = dir
@@ -478,7 +604,10 @@ enum HighlightCheck {
             window.appearance = NSAppearance(named: .darkAqua)
             window.backgroundColor = Design.stage
             super.init()
-            window.contentView = stage
+            let content = NSView(frame: stage.frame)
+            content.wantsLayer = true
+            content.addSubview(stage)
+            window.contentView = content
             window.center()
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
@@ -497,22 +626,75 @@ enum HighlightCheck {
                let image = unsafeBitCast(sym, to: Capture.self)(.null, 8, UInt32(window.windowNumber), 9)?.takeRetainedValue() {
                 try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
                 note("saved \(file.lastPathComponent)")
-            } else if let root = window.contentView?.layer {
+            } else if let root = stage.layer {
                 // With the screen locked the window cannot be read: Core Animation's own drawing of the layers then,
                 // which leaves out what only the window server does (the light on the outline, shadows, animations).
-                let scale = window.backingScaleFactor, size = stage.bounds.size
-                guard let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
+                let scale = window.backingScaleFactor, size = stage.bounds.size, whole = window.contentView?.bounds.size ?? size
+                guard let ctx = CGContext(data: nil, width: Int(whole.width * scale), height: Int(whole.height * scale), bitsPerComponent: 8, bytesPerRow: 0,
                                           space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
                 ctx.setFillColor(Design.stage.cgColor)
-                ctx.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+                ctx.fill(CGRect(x: 0, y: 0, width: whole.width * scale, height: whole.height * scale))
+                ctx.saveGState()
                 ctx.scaleBy(x: scale, y: scale)
-                // The stage is a flipped view: its layers are drawn from the top.
+                // The stage is a flipped view: its layers are drawn from the top. It fills the window's height.
                 ctx.translateBy(x: 0, y: size.height)
                 ctx.scaleBy(x: 1, y: -1)
                 root.render(in: ctx)
+                ctx.restoreGState()
+                // The Session panel beside it is SwiftUI's: drawn as a view, where it is (the content view is not flipped).
+                if let panel = panelView, let rep = panel.bitmapImageRepForCachingDisplay(in: panel.bounds) {
+                    panel.cacheDisplay(in: panel.bounds, to: rep)
+                    if let cg = rep.cgImage {
+                        ctx.draw(cg, in: CGRect(x: panel.frame.minX * scale, y: panel.frame.minY * scale, width: panel.frame.width * scale, height: panel.frame.height * scale))
+                    }
+                }
                 if let image = ctx.makeImage() { try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file) }
                 note("saved \(file.lastPathComponent) (the screen is locked: the layers as drawn here, not the window)")
             }
+        }
+
+        /// A narrated path's second step, with the Session panel beside the phone reading its title, step count, body
+        /// and before picture: in a made-up session's panel, or alone for a simulator with no session.
+        func walkthrough(session: Bool) {
+            if panelView == nil {
+                window.setContentSize(NSSize(width: 1270, height: 900))
+                let host = NSHostingView(rootView: SessionPanelView(model: panel))
+                host.sizingOptions = []
+                host.frame = NSRect(x: 904, y: 8, width: 358, height: 884)
+                window.contentView?.addSubview(host)
+                panelView = host
+            }
+            let file = dir.appendingPathComponent("made-up-before.png")
+            try? HighlightCheck.picture()?.write(to: file)
+            var stop = HighlightCheck.named("Kyoto", note: "The new trip is in the list now", gesture: .tap)
+            stop.body = """
+                The old build showed a red **Couldn't save** banner here and left the list as it was: the trip was saved, but \
+                the list was read before the save finished.
+
+                This build reads the list *after* the save, so:
+                - the new trip is in the list at once
+                - the banner is gone
+
+                The change is in `TripStore.save`.
+                """
+            stop.before = file
+            stage.app = "Trips"; stage.scrolled = 0; stage.long = 780
+            world.model.show([[HighlightCheck.named("Lisbon", note: "Add a trip", gesture: .tap)], [stop], [HighlightCheck.named("Settings")]],
+                             path: true, seconds: nil, title: "Walkthrough: a saved trip shows in the list", nodes: HighlightCheck.trips())
+            world.model.next()
+            world.screen(HighlightCheck.trips())
+            let card = ReviewController.walkthroughSummary(for: world.model)
+            if session {
+                var st = SessionPanelState(worktree: "/check/worktree", title: "fix/trip-list-after-save", repository: "example", mark: "CC", group: .ready,
+                                           line: "", verdict: .asked, headline: "Ready for your review", summary: "", answerNote: "", canAnswer: true)
+                st.walkthrough = card
+                panel.loose = nil
+                panel.state = st
+            } else {
+                panel.state = nil
+                panel.loose = card.map { var w = $0; w.place = "on Pixel 8"; return w }
+            }
+            panel.before = Narration.thumbnail(file, longest: 800).map { (file, $0) }
         }
 
         func start() {
@@ -554,6 +736,8 @@ enum HighlightCheck {
                         note.setAsking(true)
                         note.field?.stringValue = "Why does it say 3 nights?"
                     } }, [0.6, 1.4]),
+                ("11-walkthrough-panel", { [unowned self] in self.walkthrough(session: true) }, [1.6]),
+                ("12-walkthrough-no-session", { [unowned self] in self.walkthrough(session: false) }, [1.2]),
             ]
             var t = 0.4
             for scene in scenes {
