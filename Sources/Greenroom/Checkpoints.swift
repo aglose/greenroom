@@ -473,8 +473,9 @@ enum APKIdentity {
 
     /// Whether the APK has an activity a home screen starts: one, or an alias of one, with an intent filter of the
     /// action MAIN and the category LAUNCHER or HOME. The engine starts an app on that activity and on no other, so
-    /// an app without one (services, content providers and receivers alone) has no screen to open (issue 220). One
-    /// that is there but disabled counts: whether it is can be a resource's value, and the engine says so itself.
+    /// an app without one (services, content providers and receivers alone) has no screen to open (issue 220), and is
+    /// started with none (issue 219). One the manifest disables (`android:enabled="false"`, a hidden icon's alias) is
+    /// none, as it is to the engine; one whose `enabled` is a resource's value counts, as it cannot be told here.
     /// nil when the manifest cannot be read to its end.
     static func hasLauncher(of apk: URL) -> Bool? { manifest(of: apk).flatMap { hasLauncher(manifest: $0) } }
 
@@ -488,7 +489,7 @@ enum APKIdentity {
     }
 
     static func hasLauncher(manifest: [UInt8]) -> Bool? {
-        var first = true, activity = false, filter = false, main = false, home = false
+        var first = true, activity = false, disabled = false, filter = false, main = false, home = false
         var answer: Bool?
         elements(of: manifest) { name, attributes in
             if first {
@@ -497,7 +498,7 @@ enum APKIdentity {
             }
             if let attributes {
                 switch name {
-                case "activity", "activity-alias": activity = true
+                case "activity", "activity-alias": (activity, disabled) = (true, attributes["android:enabled"] == "false")
                 case "intent-filter": if activity { (filter, main, home) = (true, false, false) }
                 case "action": if filter, attributes["android:name"] == "android.intent.action.MAIN" { main = true }
                 case "category":
@@ -509,7 +510,7 @@ enum APKIdentity {
             switch name {
             case "activity", "activity-alias": activity = false
             case "intent-filter":
-                if filter, main, home { answer = true; return false }
+                if filter, main, home, !disabled { answer = true; return false }
                 filter = false
             case "manifest": answer = false; return false   // read to its end, and none was found
             default: break
@@ -548,9 +549,9 @@ enum APKIdentity {
             return String(decoding: (0..<n).compactMap { b.u16(at + 2 * $0).map(UInt16.init) }, as: UTF16.self)
         }
         /// An attribute's name. A manifest whose names were stripped still has android:name's number (0x01010003) in
-        /// its resource map, at the name's place in the pool.
+        /// its resource map, at the name's place in the pool, and android:enabled's (0x0101000e).
         func key(_ i: Int) -> String? {
-            if let ids, i >= 0, i < ids.count, b.u32(ids.at + 4 * i) == 0x0101_0003 { return "name" }
+            if let ids, i >= 0, i < ids.count, let id = b.u32(ids.at + 4 * i), id == 0x0101_0003 || id == 0x0101_000e { return id == 0x0101_0003 ? "name" : "enabled" }
             return string(i)
         }
         while let type = b.u16(pos), let header = b.u16(pos + 2), let size = b.u32(pos + 4), size >= 8, header >= 8, header <= size, pos + size <= manifest.count {
@@ -563,8 +564,10 @@ enum APKIdentity {
                 for i in 0..<count {
                     let a = e + first + i * step
                     guard let ns = b.u32(a), let k = b.u32(a + 4), let raw = b.u32(a + 8), let value = b.u32(a + 16) else { return }
-                    // Its text as written, else its value when that is a string (type 3): a number or a reference is left out.
-                    guard let k = key(k), let v = raw != 0xffff_ffff ? string(raw) : b.d[a + 15] == 3 ? string(value) : nil else { continue }
+                    // Its text as written, else its value when that is a string (type 3) or a boolean (0x12, written
+                    // "true" or "false"): a number or a reference is left out.
+                    guard let k = key(k), let v = raw != 0xffff_ffff ? string(raw) : b.d[a + 15] == 3 ? string(value)
+                        : b.d[a + 15] == 0x12 ? (value == 0 ? "false" : "true") : nil else { continue }
                     attributes[ns == 0xffff_ffff ? k : "android:" + k] = v
                 }
                 if !each(name, attributes) { return }

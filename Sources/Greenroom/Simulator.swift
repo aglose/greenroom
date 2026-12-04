@@ -109,8 +109,23 @@ final class Simulator {
     var onPerform: ((SimulatorInput) -> Void)?
     /// What the engine prints for the system of a device several apps share, less its mark (`start ID INTENT APK`, an
     /// intent of the app's for another app; `result TOKEN CODE DATA`, its answer to one handed to it): SharedDevice
-    /// passes it on. Main thread, in the order printed.
-    var onSystem: ((String) -> Void)?
+    /// passes it on. Main thread, in the order printed. What was printed before anything listened is handed over when
+    /// something does: an app launched with the other apps named (`--peer`) can bind one's service in its first
+    /// line, before the device that carries the bind is made of its simulator (issue 219).
+    var onSystem: ((String) -> Void)? {
+        // In its turn, not inside the assignment: the device is not whole yet while it attaches itself.
+        didSet { if onSystem != nil, !unheard.isEmpty { DispatchQueue.main.async { [weak self] in self?.hearUnheard() } } }
+    }
+    /// System lines printed before anything listened (main thread). Kept only for a simulator launched with the other
+    /// apps named: an app alone prints none, and lines one kept after it left a device would reach the next it joins.
+    private var unheard: [String] = []
+
+    /// Hands what was printed before anything listened to what listens now, ahead of every later line. A line read
+    /// while the device was being made is queued on the main thread before the hand-over that `onSystem` queues, and
+    /// came first: an `unbind` before its `bind`. A line at a time, as the listener can go meanwhile.
+    private func hearUnheard() {
+        while !unheard.isEmpty, let heard = onSystem { heard(unheard.removeFirst()) }
+    }
     /// Each command as it is sent to the engine (main thread): a device several apps share follows by it which of them
     /// went to the background, came back, or may have left its last screen.
     var onSent: ((String) -> Void)?
@@ -425,7 +440,11 @@ final class Simulator {
             // What the app shows in its notifications changed (`notifications watch`): every simulator's, not only one
             // of a device several apps share.
             if said == "notifications" { DispatchQueue.main.async { [weak self] in self?.readNotifications() }; return }
-            DispatchQueue.main.async { [weak self] in self?.onSystem?(said) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.hearUnheard()
+                if let heard = self.onSystem { heard(said) } else if self.options.contains("--peer"), self.unheard.count < 64 { self.unheard.append(said) }
+            }
         } else if let restart = Self.restart(line) {
             switch restart {
             case .launchedAgain:
@@ -517,6 +536,7 @@ final class Simulator {
         highlights?.clear()
         status = nil
         adbPort = nil
+        unheard = []   // the old process's binds and intents went with it: its device drops them as well (`.restarting`)
         device = DeviceShape.launched(options)
         restarts += 1
         lastRestart = Date()
