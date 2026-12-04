@@ -228,7 +228,7 @@ enum ReviewCheck {
             expect(tools.takenSince("/x/wt") == nil && tools.takeNotice("/x/wt") == nil, "handing back an agent that was never refused tells it nothing")
             func lane(_ name: String?, _ args: [String: Any] = [:], cwd: String = "/x/wt", parent: Int32 = 7) -> String {
                 let m: [String: Any] = name.map { ["method": "tools/call", "params": ["name": $0, "arguments": args]] } ?? ["method": "tools/list"]
-                return AgentServer.laneKey(m, hint: (URL(fileURLWithPath: cwd), parent, nil), tools: tools)
+                return AgentServer.laneKey(m, hint: AgentServer.Hint(cwd: URL(fileURLWithPath: cwd), parent: parent), tools: tools)
             }
             expect(lane("tap", ["sim": "s3", "text": "Add"]) == "sim:s3" && lane("screen", ["sim": "s4"]) == "sim:s4", "calls on a simulator run in that simulator's lane, one at a time")
             expect(lane("session") == "agent:7|/x/wt" && lane(nil) == "agent:7|/x/wt" && lane("session", cwd: "/x/other", parent: 9) == "agent:9|/x/other", "an agent's other calls run in its own lane, beside other agents'")

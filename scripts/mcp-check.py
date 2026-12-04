@@ -13,6 +13,8 @@ Starts Greenroom (its executable, in the background) if it is not running, and q
 import fcntl, glob, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.parse, urllib.request, zipfile
 
 exe, apk = sys.argv[1], sys.argv[2]
+# The project of a Claude Code this is run from: every shim started here would be tied to it when its own folder is not (#234).
+os.environ.pop("CLAUDE_PROJECT_DIR", None)
 
 
 def remove(folder):
@@ -122,8 +124,9 @@ cp "{built_apk}" "$GREENROOM_OUT"
         if not ok:
             failures.append(what)
     class Shim:
-        def __init__(self, cwd):
-            self.p = subprocess.Popen([exe, "--mcp", "--agent-check"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, cwd=cwd, env=env)
+        def __init__(self, cwd, more_env=None):
+            self.p = subprocess.Popen([exe, "--mcp", "--agent-check"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, cwd=cwd,
+                                      env=dict(env, **(more_env or {})))
             self.n = 0
             shims.append(self)
             self.rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "mcp-check", "version": "1"}})
@@ -260,6 +263,7 @@ cp "{built_apk}" "$GREENROOM_OUT"
         more_tools(a, away, trees, state_dir, apk, expect)
         checkpoints(a, away, trees, state_dir, root, apk, base_apk, slot, wait, expect)
         worktree_argument(repo, trees, root, key_of, built_apk, state_dir, apk, other, git, feeds, wait, expect, Shim)
+        lost_folder(repo, root, other, git, wait, expect, Shim)
         command_line(exe, env, a, trees, other, root, state_dir, apk, expect, wait)
         review_loop(exe, env, a, b, trees, other, state_dir, expect, wait, Shim)
         adoption(repo3, repo4, state_dir, Shim, expect)
@@ -455,6 +459,51 @@ def worktree_argument(repo, trees, root, key_of, built_apk, state_dir, apk, othe
     t, _ = shim.call("session", worktree=deep)
     expect("... whose session says so", "review: waiting for the person" in t, t)
     shim.call("close", sim=sim)
+
+
+def lost_folder(repo, root, other, git, wait, expect, Shim):
+    """A shim that outlives its folder, or is started again elsewhere, keeps its agent's worktree (issue 234): every call
+    of one that had worked for an hour said the agent was in no worktree, while the command from the same folder worked."""
+    again, deep = repo + "/.claude/worktrees/again", repo + "/.claude/worktrees/deep"
+    git("worktree", "add", "-q", "-b", "feat-again", again)
+    shim = Shim(again)
+    t = wait(lambda: (lambda t: t if t.startswith("feat-again ") else None)(shim.call("session")[0]), 30)
+    expect("a shim in a new worktree is tied to it", t is not None, shim.call("session")[0])
+    # Removed and made again at the same path: the process is left in a folder it can no longer read.
+    git("worktree", "remove", "--force", again)
+    git("worktree", "add", "-q", again, "feat-again")
+    t = wait(lambda: (lambda t: t if t.startswith("feat-again ") else None)(shim.call("session")[0]), 30)
+    expect("... still, when its folder was removed and made again under it", t is not None, shim.call("session")[0])
+    t, err = shim.call("spec", worktree=deep)
+    expect("... and may still name another worktree of its repository", not err and "Deep work" in t, t)
+    # Started again in a folder of no repository, as Claude Code does in the folder its own process is in by then.
+    moved = Shim(other, {"CLAUDE_PROJECT_DIR": again})
+    t, err = moved.call("session")
+    expect("a shim in no repository is tied to the project its harness names", not err and t.startswith("feat-again "), t)
+    t, err = moved.call("session", worktree=deep)
+    expect("... and may name another worktree of that project's repository", not err and t.startswith("feat-deep "), t)
+    t, err = moved.call("session", worktree="../deep")
+    expect("... a relative one from the project", not err and t.startswith("feat-deep "), t)
+    plain = root + "/plain-lost"
+    os.makedirs(plain)
+    git("init", "-q", "-b", "main", cwd=plain); open(plain + "/README", "w").write("no app\n"); git("add", ".", cwd=plain); git("commit", "-q", "-m", "first", cwd=plain)
+    t, err = Shim(plain, {"CLAUDE_PROJECT_DIR": again}).call("session")
+    expect("... also from a repository that has no session", not err and t.startswith("feat-again "), t)
+    t, err = Shim(other, {"CLAUDE_PROJECT_DIR": root + "/nowhere"}).call("session")
+    expect("a project that is not there is no help", err and t.startswith("this folder is not a worktree of a repository added to Greenroom"), t)
+    os.makedirs(again + "/sub", exist_ok=True)
+    t, err = Shim(again + "/sub", {"CLAUDE_PROJECT_DIR": deep}).call("session")
+    expect("the shim's own worktree comes before the project", not err and t.startswith("feat-again "), t)
+    # Its folder gone for good: the answer says so, and how to reconnect.
+    gone = root + "/gone"
+    os.makedirs(gone)
+    lost = Shim(gone)
+    os.rmdir(gone)
+    t, err = lost.call("session")
+    expect("a shim whose folder is gone says so, and how to reconnect", err and f"{gone}, is not there any more" in t and "/mcp" in t, t)
+    t, err = lost.call("session", worktree=deep)
+    expect("... as does a call that names a worktree", err and "it was not started in one" in t and "/mcp" in t, t)
+    git("worktree", "remove", "--force", again)
 
 
 def default_base(fresh, bases, Shim, wait, expect):

@@ -678,12 +678,17 @@ request it forwards:
 | --- | --- |
 | `X-Greenroom-Cwd` | the shim's working folder, percent-encoded |
 | `X-Greenroom-Parent` | the process id of the program that started the shim (the agent) |
+| `X-Greenroom-Project` | `CLAUDE_PROJECT_DIR`, when Claude Code set it, percent-encoded |
 
 The app ties the connection to the session whose worktree contains that folder (`git rev-parse --show-toplevel`,
-symlinks resolved; a subfolder counts, and a folder in no added worktree ties to none). It keeps the folder and the
+symlinks resolved; a subfolder counts, and a folder in no added worktree ties to none). When that folder gives no
+session, the project folder is tried next: Claude Code starts a server it restarts in the folder its own process is
+in by then. A shim that can no longer read its folder (one removed and made again at the same path) sends the one
+it was started in, and when that is not there either the answer says so, and that the server is to be reconnected from
+the worktree (`/mcp` in Claude Code) or the `greenroom` command run from there. It keeps the folder and the
 parent process id per connection, so several agents in different worktrees stay apart, and the Agent popover shows
 one activity feed per session (and one for calls tied to none), each entry saying which session it came from.
-Older shims send neither header and everything works as before.
+Older shims send none of these headers and everything works as before.
 
 **Working in another worktree than the one the agent was started in** (one it made itself, such as
 `.claude/worktrees/x`): the shim's folder never changes, so the tools that act for a session take `worktree`, the
