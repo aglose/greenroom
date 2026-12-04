@@ -9,9 +9,7 @@
 #              build's hash, so every new build asks for every variable again.
 # --engine     an unpacked apksim release to bundle instead of the one engine.lock names (with --testapp)
 # GREENROOM_BUILD  the build number (CFBundleVersion, which Sparkle compares); the commit count by default
-# GREENROOM_SWIFT_FLAGS  more flags for `swift build` (word-split). CI (ci.yml) passes
-#              "-Xswiftc -no-whole-module-optimization": the module's files compile on every core rather than one,
-#              ~20% faster on a 3-core runner; releases keep whole-module optimization.
+# GREENROOM_SWIFT_FLAGS  more flags for `swift build` (word-split)
 # --check      afterwards, run the bundled training app headless through the app and verify the signatures
 # --smoke      only the start of --check (scripts/smoke.sh): the signatures, and the training app run through the app
 #              twice, about half a minute. release.yml runs scripts/smoke.sh itself, while Apple notarizes the image.
@@ -48,8 +46,8 @@ elif ! security find-identity -v -p codesigning | grep -F "$IDENTITY" | grep -q 
 
 cd "$ROOT"
 # The engine is fetched, copied and signed in a folder beside the app while swift builds, then moved into it: it does
-# not depend on the app's binary, and the whole-module compiler keeps one core busy for most of its time. One after
-# the other, it took 8 to 21 s before the build in the release runs to v0.29.0 and most of the 19 to 35 s after it.
+# not depend on the app's binary. One after the other, it took 8 to 21 s before the build in the release runs to
+# v0.29.0 and most of the 19 to 35 s after it.
 mkdir -p "$ROOT/build"
 STAGE=$(mktemp -d "$ROOT/build/engine.XXXXXX")
 ENGINE_JOB=
@@ -84,8 +82,13 @@ ENGINE_JOB=$!
 # and line, inlined frames included), which needs no types or variables. Measured on this Mac on 3 December 2026, the
 # whole-module build took 236 s instead of 286 s, most of it in the optimizer, which no longer carries every variable;
 # on GitHub's in release.yml, with the slowest expressions typed as well, 651 s instead of 690 s.
+# File by file, not the whole module at once, as CI has compiled since #61: the files compile on every core rather
+# than one, and a release is compiled as the build CI checked. On GitHub's 3-core Macs, release.yml's job run both ways
+# at once compiled in 6:25 against 11:01 and took 14:19 against 19:19. The checks that time the app's own work
+# (claude-scale, map-pairing, inspector, recent-labels, map-navigator, perf) measured the same either way on this Mac,
+# and the binary is half a megabyte smaller.
 # shellcheck disable=SC2086  # word-split on purpose
-swift build -c release --arch arm64 -Xswiftc -gline-tables-only ${GREENROOM_SWIFT_FLAGS:-}
+swift build -c release --arch arm64 -Xswiftc -gline-tables-only -Xswiftc -no-whole-module-optimization ${GREENROOM_SWIFT_FLAGS:-}
 wait "$ENGINE_JOB" || { cat "$STAGE/log" >&2; echo "error: the engine could not be fetched or signed" >&2; exit 1; }
 ENGINE_JOB=
 cat "$STAGE/log" >&2

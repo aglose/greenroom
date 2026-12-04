@@ -75,8 +75,6 @@ jobs:
       # eight runs, all in the Mac runner's VM, the cache took 29 to 61 s to restore before the build, or 15 to 71 s to
       # save after the job.
       - name: Build, sign ad hoc, run the bundled test app
-        env:
-          GREENROOM_SWIFT_FLAGS: -Xswiftc -no-whole-module-optimization  # faster on the runner's 3 cores (bundle.sh)
         run: scripts/bundle.sh --check
       - name: Disk image
         run: scripts/dmg.sh
