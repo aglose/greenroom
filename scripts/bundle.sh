@@ -167,6 +167,10 @@ if [[ -n "$CHECK" ]]; then
   if [[ "$CHECK" == smoke ]]; then echo "smoke: ok (the rest of --check was not run)"; exit 0; fi
   # The checks from made-up answers first, seconds in all, with nothing beside them: git's and Claude Code's
   # sessions' time themselves.
+  # Releases from candidates: which candidate a tag promotes, and what it checks of one, on made-up commits, runs and
+  # files (scripts/promote-release.py).
+  promote_out=$(python3 "$ROOT/scripts/promote-release.py" self-test 2>&1) || { echo "$promote_out"; echo "error: promote-release self-test failed"; exit 1; }
+  echo "promote-release: ok ($(grep -c '] ok ' <<< "$promote_out") steps)"
   # The stage's "Can't reach" notice: which addresses it names and why, from made-up network rows.
   "$C/MacOS/Greenroom" --unreachable-check | tail -1
   # The body a screen is drawn in: fixed landscape displays keep their corners, a turned phone stays a phone.

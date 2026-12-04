@@ -182,6 +182,7 @@ Code sessions, their kept variables and `gh`, as the app does. It is run by hand
 | `scripts/plugin-check.py APP` | a built `.app` | CI |
 | `scripts/network-check.sh` | root for the capture, no Greenroom running, a built `.app` | CI |
 | `scripts/pr-screenshots.py self-test` | nothing | `screenshots.yml`, on every pull request |
+| `scripts/promote-release.py self-test` | git, Python 3: made-up commits, runs and files | CI (in `scripts/bundle.sh --check`), 5 s |
 | `scripts/reports-check.sh` | a built `.app`. It crashes its copy of the app on purpose, which macOS reports on screen | hand |
 | `scripts/update-check.sh IDENTITY` | a signing identity with a team, two builds | hand, before a release |
 | `scripts/map-snapshot-check.sh` | Python 3 | hand |
