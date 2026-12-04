@@ -307,7 +307,7 @@ final class AgentTools {
             "data": ["type": "string", "description": "start on the app data saved as this checkpoint (checkpoint list), for any build of the same package and signer. It runs on a throwaway copy, in a worktree beside the session's simulator: the checkpoint and the app's other data are not changed. Not with fresh"],
             "skin": ["type": "string", "description": "a stored device skin for this launch (launch_settings lists them); in a worktree the repository's own skin is used without it"],
             "profile": ["type": "string", "description": "a saved launch profile's name (launch_settings saves and lists them): its options come after the repository's own and before this call's"],
-            "options": ["type": "string", "description": "further apksim launch options for this launch, as one shell-style line (--network-profile 3g --timezone Europe/Berlin, --broadcast 'ACTION;es:KEY=VALUE;ez:KEY=true' to send the app a broadcast before its first screen); repeatable ones may be given more than once; added after the repository's own and the profile's. --headless, --window, --control and --data-slots are Greenroom's and left out"],
+            "options": ["type": "string", "description": "further apksim launch options for this launch, as one shell-style line (--network-profile 3g --timezone Europe/Berlin, --broadcast 'ACTION;es:KEY=VALUE;ez:KEY=true' to send the app a broadcast before its first screen); repeatable ones may be given more than once; added after the repository's own and the profile's. --headless, --window, --control, --data-slots and --peer are Greenroom's and left out"],
             "with": ["type": "array", "items": str, "description": "other apps for the same device, as .apk paths (or \"sample\"): the launched app shares its device with them, as apps installed together do. Each starts when it is first opened, by an intent of another app's for one of its exported activities or with apps, in a simulator of its own; the device shows one app at a time (apps lists them and says which)"],
             "worktree": worktree,
         ], sim: false)),
@@ -904,13 +904,19 @@ final class AgentTools {
         exact ? label == text : label.localizedCaseInsensitiveContains(text)
     }
 
+    /// Whether `settle` answered that the screen did not settle in its time. An app with no activity (one of services
+    /// alone, started with none) answers `none`: nothing of its animates, and every answer said it still did.
+    static func stillAnimating(_ settled: String) -> Bool {
+        !settled.hasPrefix("settled") && settled.trimmingCharacters(in: .whitespacesAndNewlines) != "none"
+    }
+
     /// Settles, reads the screen and says what changed since the last answer. The tree follows the screen at every size.
     func answer(_ sim: Simulator, head: String, before: String, size: ScreenTree.Size, scrolled: Bool = false) -> String {
         let settled = sim.sendSync("settle 2500 150", timeout: 10)
         let now = activity(sim)
         let change = sim.tree.update(nodes(sim))
         var first = "\(id(sim)) \(head)"
-        if !settled.hasPrefix("settled") { first += " (still animating)" }
+        if Self.stillAnimating(settled) { first += " (still animating)" }
         first += " | \(now)"
         if before != now { first += " (was \(before))" }
         var lines = change.lines(size: size, activity: (before, now), scrolled: scrolled)
@@ -984,6 +990,15 @@ final class AgentTools {
 
         if data != nil, fresh || options.contains("--fresh") { throw Failure(message: "data and fresh do not go together: one starts on saved data, the other on none") }
         let others = try together(args)
+        // The apps it shares its device with are named to it at its launch: it has them from its first line (issue 219).
+        options += SharedDevice.peerOptions(others)
+        /// An app with no launcher activity has no screen to start on. Launched with the apps that use it, it starts
+        /// with none, under their device's home screen; alone, the engine refuses it and says to pass --no-activity.
+        func startsWithNone(_ apk: URL) {
+            guard !others.isEmpty, Engine.shared.namesPeersAtLaunch, !options.contains("--no-activity"), !options.contains("--activity"),
+                  APKIdentity.hasLauncher(of: apk) == false else { return }
+            options.append("--no-activity")
+        }
 
         // The session this connection is tied to, as it is now (its build may be newer than when it was tied).
         let session: Session? = connection.session.flatMap { s in DispatchQueue.main.sync { self.workbench?.sessions.session(atWorktree: s.worktree) } }
@@ -1045,6 +1060,7 @@ final class AgentTools {
                 throw Failure(message: "\(path) is not a readable .apk file")
             }
             name = url.lastPathComponent
+            startsWithNone(url)
             // Only the session's own build is the session's app: any other APK is not run on its data, nor in its place.
             let own: Bool = session.map { s in DispatchQueue.main.sync {
                 let mine = [s.outputs?.apk, s.build?.apk, self.workbench?.sessions.newestAPK(for: s)].compactMap { $0?.resolvingSymlinksInPath().path }
@@ -1059,7 +1075,11 @@ final class AgentTools {
                 DispatchQueue.main.sync {
                     if let old = self.workbench?.sessions.simulator(for: session) {
                         // On a device it shares with other apps, the new build takes the old one's place among them.
-                        if let device = SharedDevice.of(old), let app = device.app(of: old) { device.replacing(app); shared = (device, app) }
+                        if let device = SharedDevice.of(old), let app = device.app(of: old) {
+                            device.replacing(app); shared = (device, app)
+                            // Named the device's apps, which it joins, and not the ones `with` names: a device keeps its apps.
+                            options = device.relaunchOptions(options, for: app)
+                        }
                         Engine.shared.close(old); replaced = old; note = " (replaced the session's running simulator; its data is kept)"
                     }
                 }
@@ -1088,6 +1108,7 @@ final class AgentTools {
             } else {
                 guard let apk = found.apk else { throw Failure(message: "no build yet for \(label)") }
                 name = apk.lastPathComponent
+                startsWithNone(apk)
                 if data != nil { opened = try restored(apk) } else if fresh { opened = throwaway(apk) }
                 else {
                     waitForSlot(session)
@@ -1123,7 +1144,7 @@ final class AgentTools {
         let size = DispatchQueue.main.sync { sim.deviceSize }
         let skinNote = DevHooks.value("--skin", in: DispatchQueue.main.sync { sim.options }).map { " | skin \($0)" } ?? ""
         var head = "\(id(sim)) launched \(name)\(session.flatMap { mark ? " for \($0.branch ?? $0.shortHead)" : nil } ?? "") \(Int(size.width))x\(Int(size.height)) | \(activity(sim))\(skinNote)\(profileNote)\(note)\(leftOut)"
-        if !settled.hasPrefix("settled") { head += " (still animating)" }
+        if Self.stillAnimating(settled) { head += " (still animating)" }
         return ([head] + sim.tree.nodes.filter { !$0.label.isEmpty || $0.click }.map(\.line)).joined(separator: "\n")
     }
 

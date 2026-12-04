@@ -51,6 +51,12 @@ final class Engine {
         } else {
             root = (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("engine")
         }
+        // What the engine can do, read from its launcher once, here: an agent's launch asks on a thread of its own, and
+        // a lazy property two threads first read at the same moment is made twice, each writing it while the other reads.
+        let launcherText = (try? String(contentsOf: root.appendingPathComponent("apksim"), encoding: .utf8)) ?? ""
+        supportsControlToken = launcherText.contains("--control-token-file")
+        supportsNoRelaunch = launcherText.contains("--no-relaunch-on-exit")
+        namesPeersAtLaunch = launcherText.contains("--peer)") && launcherText.contains("--no-activity)")
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         // GREENROOM_STATE: another state folder, for checks that must not touch (or meet) the person's own. Only
         // with --agent-check on the command line (scripts/mcp-check.py passes it): never from the environment alone.
@@ -145,13 +151,17 @@ final class Engine {
 
     /// Whether this engine has `--control-token-file` (apksim after 0.53.0): its control channel then answers
     /// only this app. Older engines answer any program on this Mac.
-    private(set) lazy var supportsControlToken: Bool = {
-        launcherText.contains("--control-token-file")
-    }()
+    let supportsControlToken: Bool
 
     /// Whether this engine has `--no-relaunch-on-exit` (apksim 0.73.0 and later, which by default launches an app again
     /// when it restarts its own process).
-    private(set) lazy var supportsNoRelaunch: Bool = launcherText.contains("--no-relaunch-on-exit")
+    let supportsNoRelaunch: Bool
+
+    /// Whether a launch can name the other apps of the app's device (`--peer`) and start an app with no activity
+    /// (`--no-activity`): apksim 0.81.0 and later. Before it an app learned of the others only once it ran commands,
+    /// after its first screen, so one that looked for a companion app or bound its service at startup found nothing,
+    /// and an app with no launcher activity could not be started at all (issue 219).
+    let namesPeersAtLaunch: Bool
 
     /// The option of a simulator that ends when its app restarts its own process, for what could not follow it there: a
     /// comparison's two, whose steps are taken together, and a sign-in's, whose script would go on in another process
@@ -173,8 +183,6 @@ final class Engine {
         guard parts.count >= 2 else { return true }   // a source checkout says no version: taken for a new one
         return parts[0] > 0 || parts[1] >= minor
     }
-
-    private lazy var launcherText = (try? String(contentsOf: launcher, encoding: .utf8)) ?? ""
 
     var engineState: URL { state.appendingPathComponent("engine", isDirectory: true) }
     var logs: URL { state.appendingPathComponent("logs", isDirectory: true) }

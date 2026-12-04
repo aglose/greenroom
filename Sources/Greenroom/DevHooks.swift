@@ -90,6 +90,10 @@ final class DevHooks {
                 whileStopped?()
                 DispatchQueue.main.async {
                     defer { DeviceData.drop(slot); done() }
+                    // An app of a device several share is told the device's apps as they are now: it may have joined
+                    // it after its launch, and a new build of another is another file. On no device, it is told none.
+                    let options = SharedDevice.of(old).flatMap { d in d.app(of: old).map { d.relaunchOptions(options, for: $0) } }
+                        ?? SharedDevice.withoutPeers(options)
                     guard let new = wb.open(apk ?? old.apk, remember: false, options: options) else { then?(nil); return }
                     Engine.shared.replace(old, with: new)
                     new.givenName = old.givenName   // its name stays; its status went with the app that was there

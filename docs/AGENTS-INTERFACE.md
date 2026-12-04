@@ -272,7 +272,7 @@ The answers are built to be cheap to read:
 | --- | --- |
 | `launch` | start an APK: `apk` (a path, or `sample` for the sample app that comes with Greenroom; left out inside a worktree of a repository added to Greenroom: see below), and optionally `device`, `appearance`, `locale`, `font_scale`, `fresh`, `data` (start on a checkpoint's app data: see Checkpoints below), `skin` (a stored device skin), `profile` (a launch profile saved with `launch_settings`) and `options` (further apksim options as one line; Greenroom's own `--headless`, `--window`, `--control`, `--data-slots` are left out). In a worktree the repository's own skin and options come first, then its default launch profile's (`launch_settings`), then the profile's, then the call's own. The session's simulator that is already running is selected as it is: nothing is applied. `with` (a list of `.apk` paths, or `sample`) makes the launched app share its device with those apps: see "Several apps on one device" below |
 | `simulators`, `close` | what is running; stop one |
-| `apps` | the apps of a device several share: which is in front, which run and as which simulators; `action` `open` with `app` (its label, its APK's name, its package or its simulator's id) brings one to the front, starting it when it does not run, and answers with its screen; `home` shows the device's home screen |
+| `apps` | the apps of a device several share: which is in front, which run and as which simulators; `action` `open` with `app` (its label, its APK's name, its package or its simulator's id) brings one to the front, starting it when it does not run, and answers with its screen (one with no launcher activity has none: it is started in the background); `home` shows the device's home screen |
 | `label` | a name and a status for a simulator, shown under it to the person (below) |
 | `checkpoint` | app data kept under a name, to start later launches from: `save` (`name`, `sim`, `overwrite`), `list`, `delete` (`name`, `package`); see Checkpoints below |
 | `tap` | by `ref`, by `text`, or at `x`,`y` |
@@ -574,12 +574,25 @@ it by.
   there is none, and such a call says so: `apps` with `open` brings one to the front. A call that names a simulator
   in the background is answered by it as it is: an app there has stopped drawing.
 - **Back on an app's last screen leaves it**: the app that opened it comes back, or the home screen. `set` with
-  `home` shows the home screen, `set` with `resume` on an app brings it to the front, and `close` stops one app; the
-  person's close button on the tile stops all of them.
+  `home` shows the home screen, `set` with `resume` on an app brings it to the front (one with no screen stays in the
+  background), and `close` stops one app; the person's close button on the tile stops all of them.
 - **`apps` with `open` takes an app by its label, its APK's file name, its package or its simulator's id**, whether
-  it has run yet or not. An app with no launcher activity (services, content providers and receivers alone) has no
-  screen to open: `open` says so, and `apps` lists it as `not started (no launcher activity: it has no screen to
-  open)`. The engine starts an app on its launcher activity alone, so such an app does not run for a bind either.
+  it has run yet or not.
+- **Each app knows the others from its first line** (apksim 0.81.0 and later): they are named at its launch, so an
+  app that looks for a companion app or binds its service as it starts (`getPackageInfo`, `bindService` in
+  `onCreate`) finds it, as on a device where both are installed. An app that was running before it shared a device
+  is told of the others only then; `launch` says so, and `launch` with `apk`, its build, starts it again in its place
+  knowing them, its data kept. Every new start of an app of the device (a new build, a reload, adb or the debugger
+  turned on) names the device's apps as they are then.
+- **An app with no launcher activity** (services, content providers and receivers alone, or a launcher alias the
+  manifest disables) **has no screen**: it is not on the home screen, it starts with no activity when another app
+  binds its service, uses its provider or sends it an explicit broadcast, and `apps` with `open` starts it in the
+  background and says so. `apps` lists it as `not started (no launcher activity: another app's bind, or apps open,
+  starts it in the background)` until then, and as `in the background (no launcher activity: no screen of its own)`
+  once it runs. It comes to the front only with an activity another app's intent opens in it, and Back there brings
+  that app back. Its log, its network traffic and every other tool work on it by its simulator's id. `launch` of
+  such an app with `with` starts it with no activity under the device's home screen, where `apps` with `open` brings
+  up the others; alone, the engine refuses it unless `options` has `--no-activity`, and then it shows nothing.
 - **A new build of the session's app takes the old one's place** on the device when it is launched again; the other
   apps run on. A device keeps the apps it was started with.
 - **A simulator alone has the home screen too, when the person presses Home**: its app goes to the background and the

@@ -572,7 +572,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         // selected: selected as it was, it showed as a device of its own, where Back did nothing.
         var sim = sim
         if let s = sim, let device = SharedDevice.of(s), device.shown !== s, let app = device.app(of: s), s.isAlive {
-            device.open(app)
+            // One with no launcher activity comes to the front only showing an activity another app gave it: else the
+            // device stays as it is, and the person is told why (issue 219).
+            device.openIfShown(app) { [weak self] in
+                self?.say("\(app.label) has no screen: it runs in the background, for the other apps on its device")
+            }
             sim = device.shown
         }
         selected = sim
@@ -595,11 +599,13 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     }
 
     /// Opens several APKs as the apps of one device, on its home screen (File > Run Apps Together…). The first runs
-    /// under it, so the device has its size and shape at once; the others start when their icons are clicked.
+    /// under it, so the device has its size and shape at once; the others start when their icons are clicked. The
+    /// first must have a launcher activity: `SharedDevice.screenFirst` puts one first.
     @discardableResult
     func openTogether(_ apks: [URL], options: [String] = []) -> SharedDevice? {
-        guard let first = apks.first, let sim = open(first, remember: true, options: options) else { return nil }
-        let device = share(sim, with: Array(apks.dropFirst()))
+        let others = Array(apks.dropFirst())
+        guard let first = apks.first, let sim = open(first, remember: true, options: options + SharedDevice.peerOptions(others)) else { return nil }
+        let device = share(sim, with: others)
         device.home()
         return device
     }
@@ -624,7 +630,20 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         panel.prompt = "Run Together"
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, !panel.urls.isEmpty else { return }
-            self.openTogether(panel.urls)
+            let chosen = panel.urls
+            // In the panel's order, an app of services alone could come first, which has no screen to start on: an
+            // app that has one goes first. Their manifests are read here, off the main thread (issue 219).
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let apks = SharedDevice.screenFirst(chosen)
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    guard let apks else {
+                        self.say("None of these apps has a launcher activity, so none has a screen to open: choose them with the app that uses them", problem: true)
+                        return
+                    }
+                    self.openTogether(apks)
+                }
+            }
         }
     }
 
@@ -2037,7 +2056,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             let targetSlot = SessionsController.slot(of: initialSim) ?? DeviceData.slot(for: initialSim.options)
             let label = initialSim.labelling
             let apk = initialSim.apk
-            let baseOpts = LaunchSettings.keeping(initialSim.audio, in: Checkpoints.withoutSerial(initialSim.options))
+            // Started again alone, it leaves the device it may have shared, and the apps that device had with it.
+            let baseOpts = LaunchSettings.keeping(initialSim.audio, in: SharedDevice.withoutPeers(Checkpoints.withoutSerial(initialSim.options)))
             Engine.shared.close(initialSim)
             Task { @MainActor [weak self] in
                 guard let self else { done?(false); return }
@@ -3624,7 +3644,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     @discardableResult
     func compare(with apk: URL) -> Simulator? {
         let base = selected
-        let sim = open(apk, remember: true, options: Checkpoints.withoutSerial(base?.options ?? []))
+        let sim = open(apk, remember: true, options: SharedDevice.withoutPeers(Checkpoints.withoutSerial(base?.options ?? [])))
         if let base, base.isAlive { selected = base; window.subtitle = base.name }
         mirror = true
         setComparing(true)
@@ -3730,6 +3750,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             // The new device picks its own data (DeviceData); a session's slot stays with it.
             if o == "--data-slots", DeviceData.isOurs(rest.first) { _ = rest.popFirst(); continue }
             if o == "--fresh" { continue }
+            if o == "--peer" { _ = rest.popFirst(); continue }   // a device's other app: the copy beside it is on no device
             options.append(o)
         }
         let sim = open(apk, remember: false, options: options + ["--device", device])

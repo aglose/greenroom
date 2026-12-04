@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A host app as issue 219 has it: it targets 28, names no other app in <queries>, and looks for its companion app
+     (dev.apksim.quiet, which has no launcher activity) and binds its service in its first activity's onCreate. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.apksim.host" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="28" />
+    <application android:label="Host" android:icon="@mipmap/ic_launcher" android:theme="@style/Peer">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

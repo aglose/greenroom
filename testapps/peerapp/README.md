@@ -17,8 +17,18 @@ engine's test app asks more of it, copy the fixture again: the two must agree, t
 - **PingReceiver**, exported: answers `dev.apksim.peer.PING` with `dev.apksim.peer.PONG`.
 
 `build.sh` also makes `quiet-app.apk` beside it: the package `dev.apksim.quiet`, whose manifest
-(`AndroidManifest-quiet.xml`) has **PeerService** and nothing else, so no launcher activity. `--shared-check` takes
-it from the peer's folder for what `apps` says of an app with no screen.
+(`AndroidManifest-quiet.xml`) has **PeerService**, **MainActivity** for the action `dev.apksim.quiet.SHOW` alone, and
+a launcher alias it disables, as an app that hides its icon has: so no launcher activity, to Greenroom and to the
+engine. `--shared-check` takes it from the peer's folder: what `apps` says of an app with no screen, started in the
+background for a bind or `apps open`, left there when it is chosen or resumed, and in front only with the screen
+another app opens.
+
+And `host-app.apk`: the package `dev.apksim.host` (`AndroidManifest-host.xml`, `src-host`), which targets 28, names
+no app in `<queries>`, and in its first activity's `onCreate` looks for `dev.apksim.quiet` and binds its service, as
+an app that depends on a companion app does. Its screen says what that first line saw (`at start: installed yes,
+bind true`) and whether the service connected; **Open the companion** opens the quiet app's one screen.
+`--shared-check` launches it with the quiet app, alone and then made a device of, and the other way round (issue
+219).
 
 ```bash
 testapps/peerapp/build.sh /tmp/peerapp          # prints /tmp/peerapp/peer-app.apk

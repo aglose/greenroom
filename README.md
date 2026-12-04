@@ -86,10 +86,12 @@ version of it and adds the workbench.
   the device as one tile: the app in front, or a home screen with every app to open it by. An app's intent for
   another's screen opens that app in the same tile, and its result comes back to the app that asked
   (`startActivityForResult`); an app binds another's service, uses its content provider and sends it broadcasts, the
-  other started in the background when it does not run. Home (⇧⌘H) shows the home screen and Back on an app's last
-  screen leaves it. A simulator alone has the home screen too: Home shows it with its one app, and the app's icon
-  brings it back. The log, the network pane and the inspector follow the app in front. Not yet, as the engine has
-  none of it: two apps on screen at once (split screen, overlays, a system bar drawn by an app).
+  other started in the background when it does not run. Each app knows the others from its first line, so one that
+  looks for a companion app or binds its service as it starts finds it. An app with no launcher activity (services
+  alone) has no icon and runs in the background, for the others. Home (⇧⌘H) shows the home screen and Back on an
+  app's last screen leaves it. A simulator alone has the home screen too: Home shows it with its one app, and the
+  app's icon brings it back. The log, the network pane and the inspector follow the app in front. Not yet, as the
+  engine has none of it: two apps on screen at once (split screen, overlays, a system bar drawn by an app).
 - **A phone's system around the app**: the status bar and the gesture handle are drawn over it (Settings > General
   turns either off). Back swipes in from either edge and is predictive: the app gets the swipe as it goes, so its
   own back animation (Compose's PredictiveBackHandler, Navigation's pop) follows the pointer, and Back that leaves

@@ -78,7 +78,8 @@ extension Workbench {
 
     func saveCheckpoint(named name: String, from sim: Simulator, overwrite: Bool) {
         let apk = sim.apk
-        let options = sim.options
+        // Opened again, it is on no device: the apps one it shared named to it are left out.
+        let options = SharedDevice.withoutPeers(sim.options)
         let slot = DevHooks.value("--data-slots", in: options) ?? ""
         let givenName = sim.givenName
         let label = sim.labelling

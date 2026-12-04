@@ -323,6 +323,19 @@ enum ConnectCheck {
         expect(LaunchSettings.sanitized(LaunchSettings.tokens("--broadcast 'a.B;es:k=two words.apk' --broadcast 'a.C;ez:b=true'")).kept == ["--broadcast", "a.B;es:k=two words.apk", "--broadcast", "a.C;ez:b=true"]
                && LaunchSettings.layered(["--broadcast", "a.B", "--locale", "de-DE"], ["--broadcast", "a.C", "--locale", "fr-FR"]) == ["--broadcast", "a.B", "--broadcast", "a.C", "--locale", "fr-FR"],
                "launch options keep every --broadcast, with spaces in its value")
+        // A device several apps share (issue 219): its apps are Greenroom's to name (--peer), and only as the engine's
+        // launcher takes them, at most 32 paths that end in .apk as written; a copy on no device names none; an app with
+        // no launcher activity may be started with none by the person or an agent (--no-activity), and does not animate.
+        expect(LaunchSettings.sanitized(["--peer", "/x/a.apk", "--no-activity", "--locale", "de-DE"]).kept == ["--no-activity", "--locale", "de-DE"],
+               "--peer is left out of typed options, --no-activity is not")
+        let upper = URL(fileURLWithPath: "/x/Companion.APK"), lower = URL(fileURLWithPath: "/x/a b.apk")
+        let many = (0..<40).map { URL(fileURLWithPath: "/x/app\($0).apk") }
+        expect(SharedDevice.peerArguments([upper, lower]) == ["--peer", "/x/a b.apk"] && SharedDevice.peerArguments(many).count == 64,
+               "a launch names the apps the launcher takes, at most 32: \(SharedDevice.peerArguments([upper, lower]))")
+        expect(SharedDevice.withoutPeers(["--peer", "/x/a.apk", "--locale", "de-DE", "--peer", "/x/b.apk", "--no-activity"]) == ["--locale", "de-DE", "--no-activity"],
+               "a simulator on no device is launched naming no other app")
+        expect(!AgentTools.stillAnimating("none") && !AgentTools.stillAnimating("settled 120") && AgentTools.stillAnimating("moving"),
+               "an app with no activity is not said to be still animating")
         // Notifications: which one is stored as what was done, never its key or title; a key goes to the engine whole.
         expect(shape("notifications", ["dismiss": "0|a.b|10|Ann's message|1"]) == "notifications: dismissed one" && shape("notifications", [:]) == "notifications: listed"
                && shape("notifications", ["action": 2, "key": "1"]) == "notifications: tapped an action", "a notification call is stored as what it did, without its key")

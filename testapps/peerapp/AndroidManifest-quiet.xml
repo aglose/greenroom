@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- An app with no screen: a service another app binds, and no activity at all, so no launcher one. The peer's own
-     service class under a package of its own, so it shares a device with the peer. -->
+<!-- An app with no launcher activity: a service another app binds, and one screen another app may open
+     (dev.apksim.quiet.SHOW) that no launcher names. Its launcher alias is disabled, as an app that hides its icon has
+     it, which is no launcher to the engine either. The peer's own classes under a package of its own, so it shares a
+     device with the peer. Started for a bind it shows nothing; opened by the host's intent it shows that screen, and
+     Back there leaves it with nothing on screen again. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.apksim.quiet" android:versionCode="1" android:versionName="1.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
     <application android:label="Quiet" android:icon="@mipmap/ic_launcher">
@@ -9,5 +12,17 @@
                 <action android:name="dev.apksim.quiet.BIND" />
             </intent-filter>
         </service>
+        <activity android:name="dev.apksim.peer.MainActivity" android:exported="true" android:theme="@style/Peer">
+            <intent-filter>
+                <action android:name="dev.apksim.quiet.SHOW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity-alias android:name="dev.apksim.quiet.Launcher" android:targetActivity="dev.apksim.peer.MainActivity" android:enabled="false" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
     </application>
 </manifest>

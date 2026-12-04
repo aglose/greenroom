@@ -37,6 +37,10 @@ final class SharedDevice {
         fileprivate(set) var icon: NSImage?
         /// The icon's bytes, to tell a picture that is the app's own from one every app is given (`ownIcon`).
         fileprivate var iconBytes: Data?
+        /// Whether its APK has a launcher activity, read from the file off the main thread when the device is made;
+        /// nil until then, and when it cannot be told. An app without one (services, providers and receivers alone)
+        /// has no screen to open: it is not on the home screen, and it is started with no activity (issue 219).
+        fileprivate(set) var hasLauncher: Bool?
         var isRunning: Bool { simulator?.state == .running }
         var isAlive: Bool { simulator?.isAlive == true }
 
@@ -120,13 +124,81 @@ final class SharedDevice {
             list.append(App(apk: apk))
         }
         apps = list
-        front = mine
+        // One started with no activity (an app of services alone, launched with the apps that use it) has nothing to
+        // show: the device shows its home screen over it, where the others are opened (issue 219).
+        let screenless = first.options.contains("--no-activity")
+        front = screenless ? nil : mine
         anchor = first
         // A simulator alone is started again as it was, its data and all: there is no other app to make alike.
         options = alone ? first.options : Self.deviceOptions(first.options)
         self.start = start
         for app in apps { loadKept(app) }
+        // The manifests are read aside, the first app's too: it can run on an activity no launcher names (`--activity`).
+        if screenless { mine.hasLauncher = false }
+        for app in apps where app.hasLauncher == nil {
+            let apk = app.apk
+            DispatchQueue.global(qos: .userInitiated).async { [weak self, weak app] in
+                let has = APKIdentity.hasLauncher(of: apk)
+                DispatchQueue.main.async {
+                    guard let self, let app, app.apk == apk, app.hasLauncher == nil else { return }
+                    app.hasLauncher = has
+                    if has == false { self.changedNow() }   // the home screen leaves it out
+                }
+            }
+        }
         attach(mine, first)
+    }
+
+    /// The launch options that name a device's other apps to one of them (`--peer`), so its PackageManager has them
+    /// from its first line; none for an engine that has no such option. Its launcher takes at most 32, each a path
+    /// that ends in ".apk" as written, and refuses the whole launch for any other: one of those (Companion.APK) is
+    /// told once the app runs (`system peer`, in `ready`), as every app was before.
+    static func peerOptions(_ others: [URL]) -> [String] {
+        Engine.shared.namesPeersAtLaunch ? peerArguments(others) : []
+    }
+
+    /// `--peer` and the path of each of `others` the engine's launcher takes, whatever the engine.
+    static func peerArguments(_ others: [URL]) -> [String] {
+        others.filter { $0.path.hasSuffix(".apk") }.prefix(32).flatMap { ["--peer", $0.path] }
+    }
+
+    /// The same for one of this device's apps: the others, as they are now.
+    func peerOptions(for app: App) -> [String] {
+        Self.peerOptions(apps.filter { $0 !== app }.map(\.apk))
+    }
+
+    /// The options one of the device's apps is launched with again (a developer hook's restart, a new build in its
+    /// place): the ones it ran with, naming the other apps as they are now and not as at its launch, when it may not
+    /// have been on this device yet, or `with` named others, or another app was another build (issue 219).
+    func relaunchOptions(_ options: [String], for app: App) -> [String] {
+        var out = Self.withoutPeers(options) + peerOptions(for: app)
+        if Engine.shared.namesPeersAtLaunch, !out.contains("--no-activity"), !out.contains("--activity"), hasNoLauncher(app) { out.append("--no-activity") }
+        return out
+    }
+
+    /// Launch options less the device apps they name (`--peer`), for a simulator on no device: a copy beside one of a
+    /// device's apps, or one started again on its own, would see apps whose binds and intents nothing carries.
+    static func withoutPeers(_ options: [String]) -> [String] {
+        var out: [String] = [], rest = ArraySlice(options)
+        while let o = rest.popFirst() { if o == "--peer" { _ = rest.popFirst() } else { out.append(o) } }
+        return out
+    }
+
+    /// The APKs to run as one device's apps, the first that has a launcher activity first: the device's first app runs
+    /// under its home screen from the start, and one with no screen could not start there. Nil when none has one.
+    /// Reads the APKs: not on the main thread.
+    static func screenFirst(_ apks: [URL]) -> [URL]? {
+        guard let i = apks.firstIndex(where: { APKIdentity.hasLauncher(of: $0) != false }) else { return nil }
+        var out = apks
+        out.insert(out.remove(at: i), at: 0)
+        return out
+    }
+
+    /// Whether an app has no launcher activity. Read here, once, when it was not yet read aside: an app is started a
+    /// moment after its device is made only by another app that binds it in its first line.
+    func hasNoLauncher(_ app: App) -> Bool {
+        if app.hasLauncher == nil { app.hasLauncher = APKIdentity.hasLauncher(of: app.apk) }
+        return app.hasLauncher == false
     }
 
     /// Of a simulator's launch options, the ones that make the device what it is: the others (its data, its recorder,
@@ -165,11 +237,40 @@ final class SharedDevice {
     @discardableResult
     func open(_ app: App) -> Bool { bring(app, by: nil) }
 
+    /// Brings an app to the front as `open` does when it has something to show there. An app with no launcher activity
+    /// has only an activity another app's intent gave it, and its engine is asked whether it still has one: while it
+    /// has none, the device stays as it is and `nothing` is called (main thread, a moment later). In front, it was a
+    /// screen that never draws over the app that was there (issue 219).
+    func openIfShown(_ app: App, nothing: @escaping () -> Void) {
+        guard !alone, hasNoLauncher(app) else { open(app); return }
+        guard let sim = app.simulator, sim.state == .running else { nothing(); return }
+        own = true
+        sim.send("activity") { [weak self, weak app] answer in
+            guard let self, let app else { return }
+            let now = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+            if now.isEmpty || now == "none" || now.hasPrefix("error") { nothing() } else if self.front !== app { self.open(app) }
+        }
+        own = false
+    }
+
+    /// Starts an app where it is not in front, as a bind of its service does: for an app with no launcher activity,
+    /// which has no screen to bring there. Says whether it runs, or is on its way.
+    @discardableResult
+    func startBehind(_ app: App) -> Bool {
+        guard launch(app) else { return false }
+        changedNow()
+        return true
+    }
+
     /// Starts an app's simulator when it has none that runs or is on its way. It is not brought to the front by this:
     /// once it is up it is sent `home` unless it is the front app by then (`ready`).
     private func launch(_ app: App) -> Bool {
         if app.isAlive { return true }
         let old = app.simulator
+        // The other apps are named at the launch, and an app with no launcher activity starts with none: the engine
+        // refused to start one otherwise (issue 219).
+        var options = options + peerOptions(for: app)
+        if Engine.shared.namesPeersAtLaunch, hasNoLauncher(app) { options.append("--no-activity") }
         guard let sim = start(app.apk, options) else { return false }
         app.simulator = sim
         if let old {   // one that ended: the new one takes its place in the list, and its tile
@@ -243,11 +344,15 @@ final class SharedDevice {
         } else {
             front = nil
             // The tile stays a running app's where there is one: an ended simulator's goes when it is closed.
-            if !app.isAlive, let other = apps.first(where: { $0.isAlive })?.simulator { anchor = other }
+            if !app.isAlive, let other = aliveWithScreen?.simulator { anchor = other }
             note(.home(from: app))
         }
         changedNow()
     }
+
+    /// An app that runs, one with a launcher activity first: under the home screen the tile, and the choice of the
+    /// person and of agents, are its. An app with none has nothing on its screen (issue 219).
+    private var aliveWithScreen: App? { apps.first { $0.isAlive && $0.hasLauncher != false } ?? apps.first { $0.isAlive } }
 
     // MARK: An app's simulator
 
@@ -314,7 +419,7 @@ final class SharedDevice {
         if left.isEmpty {
             all.removeAll { $0 === device }
         } else if device.anchor === sim {
-            device.anchor = device.front?.simulator ?? left.first { $0.isAlive } ?? left[0]
+            device.anchor = device.front?.simulator ?? device.aliveWithScreen?.simulator ?? left[0]
         }
         device.changedNow()
     }
@@ -527,7 +632,9 @@ final class SharedDevice {
                 changedNow()
             }
         case "resume":
-            if front !== app { _ = bring(app, by: nil) }
+            // One with no launcher activity that shows none has nothing to bring to the front (an agent's `set` with
+            // `resume` on it): the device stays as it is, and its engine has no activity to resume.
+            if front !== app { openIfShown(app) {} }
         case "back", "key", "tap", "swipe", "click", "open":
             look(app)
         case "backgesture":
@@ -540,6 +647,9 @@ final class SharedDevice {
 
     /// Whether the front app left its last screen, asked a few times after an input that could have done it: an app
     /// takes its Back a few to tens of milliseconds, and says so only when asked (`sysbars` answers `hidden=home`).
+    /// An app with no launcher activity is asked for its activity as well: its engine says `hidden=home` only of Back
+    /// on a launcher activity, and Back on the one another app's intent gave it left the device showing a screen that
+    /// no longer draws, with nothing to take Back or a touch (issue 219).
     private func look(_ app: App) {
         guard front === app, let sim = app.simulator else { return }
         let key = ObjectIdentifier(sim)
@@ -549,14 +659,26 @@ final class SharedDevice {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak app, weak sim] in
                 guard let self, let app, let sim, self.looks[key] == mine, self.front === app, app.simulator === sim, sim.state == .running else { return }
                 self.own = true
-                sim.send("sysbars") { [weak self, weak app] answer in
-                    guard let self, let app, self.looks[key] == mine, self.front === app, answer.contains("hidden=home") else { return }
-                    self.looks[key] = mine + 1   // the looks still to come have their answer
-                    self.left(app, why: "left with Back")
+                sim.send("sysbars") { [weak self, weak app, weak sim] answer in
+                    guard let self, let app, self.looks[key] == mine, self.front === app else { return }
+                    if answer.contains("hidden=home") { self.leftAfterLook(app, key, mine); return }
+                    guard app.hasLauncher == false, let sim, app.simulator === sim, sim.state == .running else { return }
+                    self.own = true
+                    sim.send("activity") { [weak self, weak app] now in
+                        guard let self, let app, self.looks[key] == mine, self.front === app,
+                              now.trimmingCharacters(in: .whitespacesAndNewlines) == "none" else { return }
+                        self.leftAfterLook(app, key, mine)
+                    }
+                    self.own = false
                 }
                 self.own = false
             }
         }
+    }
+
+    private func leftAfterLook(_ app: App, _ key: ObjectIdentifier, _ mine: Int) {
+        looks[key] = mine + 1   // the looks still to come have their answer
+        left(app, why: "left with Back")
     }
 
     private func send(_ sim: Simulator, _ command: String) {
