@@ -26,24 +26,30 @@ is not.
 
 `scripts/release.sh candidate VERSION [BRANCH]` runs `release.yml` by hand: it builds the release of VERSION from
 BRANCH's head (main by default), signs it, has Apple notarize the image, makes the appcast and its delta updates, and
-keeps them as the run's artifact `candidate` (for 14 days) instead of a draft. Its build number is the one the branch's
-squash onto main will have (`scripts/promote-release.py build-number`): Sparkle offers an update only over a smaller
-one, and the branch's own commits would otherwise count. A newer candidate of the same version cancels the older.
+keeps them as the run's artifact `candidate` (for 7 days) instead of a draft. Like every artifact of this public
+repository, anyone signed in to GitHub can download it. Its build number is one more than the commits on main up to
+where the branch left it (`scripts/promote-release.py build-number`): what its squash will have, or less when docs land
+first. Sparkle offers an update only over a smaller one, and the branch's own commits would otherwise count. A newer
+candidate of the same version cancels the older. The first, of this change's branch, took 16.5 minutes on GitHub's Mac.
 
 The tag's run starts with `promote`, on Linux (`scripts/promote-release.py promote`). It takes the newest candidate of
-the tag's version that passed, if the tagged files are the candidate's or differ only in `docs/`, `.claude/` and the
-Markdown at the top, none of which a release is built from. It waits for one still building (up to 50 minutes, and five
-more for one that `rerun-lost.yml` may start again), then checks its files: the image's SHA-256 as its run wrote it,
-the appcast's item for the version with the image's length and the candidate's build number, every delta that item
-names, and a build number above the last release's and at most the tag's. It makes the draft of them: a minute or
-two, with no Mac. Without a candidate, or when anything there fails, `dmg` builds the release from the tag as before. A
-tag that has a release already, draft or published, stops there: delete the release (and push the tag again) to make
-it again. `scripts/promote-release.py self-test` (in `scripts/bundle.sh --check`) runs the choice and the checks on
-made-up commits, runs and files, and fails if a script the release is built with names a file the choice ignores.
+the tag's version whose files are the tag's, or differ only in `docs/`, `.claude/` and the Markdown at the top, none of
+which a release is built from. It waits for that one while it builds (up to 50 minutes in all; one cancelled for want
+of a Mac counts as building for five minutes, in case `rerun-lost.yml` starts it again), and takes an older one of the
+same files only when it failed. It checks the files: the image's SHA-256 as its run wrote it, the appcast's item for
+the version with the image's length and the candidate's build number, every delta that item names, and a build number
+above the last release's and at most the tag's. It makes the draft of them: a minute or two, with no Mac. Without a
+candidate, or when anything there fails or times out, `dmg` builds the release from the tag as before. A tag that has
+a release already, draft or published, stops there; a tag pushed again cancels its run for the commit it named before.
+To make a release again, delete it and push the tag again: that promotes the same candidate, unless a newer one was
+started or its run deleted (`gh run delete ID`). `scripts/promote-release.py self-test` (in `scripts/bundle.sh
+--check`) runs the choice and the checks on made-up commits, runs and files, and fails if a script the release is
+built with names a file the choice ignores.
 
 Start a candidate as soon as the files to release are known: main after the merges, or the head of the last pull
-request while its checks run (it must have main's last commit, and only docs may land after it). In the 0.30.0
-release the tag's run waited 10 minutes for a Mac and took 20 more, after 33 minutes of CI on the engine's pull request.
+request while its checks run (it must have main's last commit, and only docs may land after it). Merge a docs pull
+request after that one: merged before, it leaves the squash without the files `build` passed on, and `publish` waits
+for main's own CI.
 
 ## With a new apksim
 
@@ -51,19 +57,22 @@ Both release at once, each with its own `release` skill in its own repository an
 apksim is its published release: `engine.lock` holds the version and the hashes of its `SHA256SUMS`, and the builds
 fetch the two files from its public address, which a draft does not have. `scripts/release.sh engine X.Y.Z [BRANCH]`
 waits for that and pushes the commit that moves `engine.lock` at once: on a pull request that needs the new engine,
-or on a branch `engine-X.Y.Z` of its own. That pull request's CI and a candidate built from it run side by side, and the
-tag after its merge promotes the candidate. Everything else (merges, version, notes, docs) goes on while apksim releases.
+or on a branch `engine-X.Y.Z` of its own. A candidate built from it and that pull request's CI run side by side, and
+the tag after its merge promotes the candidate. Everything else (merges, version, notes, docs) goes on while apksim
+releases.
 
 | apksim's tag to Greenroom's draft | 0.30.0 with apksim 0.82.0, one after the other | side by side (expected) |
 | --- | --- | --- |
-| apksim: tag to published | 22.5 min, built from its tag | ~2 to 5: promoted from its main's candidate (aglose/apksim#747) |
-| published to Greenroom's engine pull request | 12 min | under a minute: `engine` waits for it |
-| the engine pull request's CI | 33 min | the same, with the candidate built beside it |
-| Greenroom: tag to draft | 30 min, 10 of them waiting for a Mac | 1 to 2 |
-| in all | 97 min | about 40 |
+| apksim: tag to published | 22.6 min, built from its tag | 1.5 to 3: its tag promotes main's candidate, 1.3 to 2.8 min to the draft as measured (aglose/apksim#749) |
+| published to Greenroom's engine pull request | 12.4 min | under a minute: `engine` waits for it |
+| the engine pull request's CI | 32.7 min, on GitHub's Mac (18.5 to 20.7 on the owner's) | the same, with the candidate built beside it |
+| merged to tagged | 0.4 min | the same |
+| Greenroom: tag to draft | 30.0 min, 10.1 of them waiting for a Mac | 1 to 2: promoted |
+| in all | 98 min | about 20 to 40 |
 
-The expected column is the measured steps that remain, one after the other; the candidate (about 20 minutes and the
-wait for a Mac) has to be no longer than the pull request's CI for it to hold.
+The expected column is the measured steps that remain, one after the other. It holds when the candidate (16.5 minutes,
+and any wait for a Mac) ends before the pull request's CI does; with CI on the owner's Mac the two are about even, and
+the tag waits for the rest of the candidate.
 
 ## One-time setup
 
@@ -155,7 +164,8 @@ and installed on quit).
 
 `engine.lock` names the apksim version and the two SHA-256 values from that release's `SHA256SUMS`:
 `scripts/release.sh engine X.Y.Z [BRANCH]` writes them, in a commit of their own, once the release is published (With a
-new apksim, above). CI runs the new engine through every check.
+new apksim, above). CI runs the new engine through `scripts/bundle.sh --check`; the checks that drive simulators on it
+are run by hand on the branch, as #228 did.
 
 ## Not yet
 

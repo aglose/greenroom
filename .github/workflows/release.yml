@@ -27,14 +27,18 @@ on:
         type: string
 permissions:
   contents: write
+# A newer candidate of a version cancels the older. A tag pushed again cancels its run for the commit it named before:
+# that run would draft the old commit's files under the tag (the gate below, one release per tag, holds only with one
+# run per tag). A publish's run is its own.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('candidate-{0}', inputs.version) || format('release-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('candidate-{0}', inputs.version) || github.event_name == 'push' && format('tag-{0}', github.ref) || format('published-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
 jobs:
   promote:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 60   # promote-release.py waits up to 50 for a candidate still building
+    # Its steps time out first: a step that does fails into the build from the tag, a job that does builds nothing.
+    timeout-minutes: 75
     permissions:
       actions: read      # the candidate runs and their artifacts
       contents: write    # the draft
@@ -46,32 +50,42 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
-      # Fails closed: when the list cannot be read either, nothing is made. The list has drafts too, which
-      # releases/tags/TAG does not.
+      # Fails closed: when the list cannot be read three times, nothing is made. The list has drafts too, which
+      # releases/tags/TAG does not. The tag's name reaches jq through the environment, never as part of its program.
       - name: No release for this tag yet
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\") | .id")
+          for attempt in 1 2 3; do
+            ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.tag_name == env.GITHUB_REF_NAME) | .id') && break
+            [[ $attempt == 3 ]] && { echo "::error::the releases could not be read"; exit 1; }
+            sleep $((10 * attempt))
+          done
           if [[ -n "$ids" ]]; then
             echo "::error::$GITHUB_REF_NAME has a release already (draft or published): delete it, then push the tag again, to make it again"
             exit 1
           fi
       - id: promote
         continue-on-error: true  # then `dmg` builds the release from the tag
+        timeout-minutes: 55      # it waits up to 50 for a candidate still building, then downloads and checks it
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/promote-release.py promote "${GITHUB_REF_NAME#v}" dist
       - id: draft
         if: steps.promote.outcome == 'success'
         continue-on-error: true  # then `dmg` builds the release from the tag
+        timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # No release had this tag (the step before last), so a draft of it now is this step's own.
+          # The tag may have been pushed again at another commit while promote waited; that push cancels this run, and
+          # this is for the moment between.
+          [[ $(git ls-remote origin "refs/tags/$GITHUB_REF_NAME^{}" | cut -f1) == "$GITHUB_SHA" ]] ||
+            { echo "::error::$GITHUB_REF_NAME no longer names $GITHUB_SHA"; exit 1; }
+          # No release had this tag (the gate) and this tag has no other run, so a draft of it now is this step's own.
           drop_draft() {
             for id in $(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-                          --jq ".[] | select(.tag_name == \"$GITHUB_REF_NAME\" and .draft) | .id"); do
+                          --jq '.[] | select(.tag_name == env.GITHUB_REF_NAME and .draft) | .id'); do
               gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || true
             done
           }
@@ -86,7 +100,7 @@ jobs:
           exit 1
       - name: Build from the tag instead
         if: steps.promote.outcome != 'success' || steps.draft.outcome != 'success'
-        run: echo "::warning::Not promoted from a candidate (the promote or draft step says why); dmg builds the release from the tag (~20 min, and the wait for a Mac)."
+        run: echo "::warning::Not promoted from a candidate (the promote or draft step says why); dmg builds the release from the tag (~15 min, and the wait for a Mac)."
 
   # A tag's release when no candidate was promoted, or a candidate (a run by hand).
   dmg:
@@ -103,18 +117,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      # The tag's version, or the one a candidate is built for (through env: an input is never part of a script). The
-      # build number is the commits on main up to the release (scripts/promote-release.py build-number says why a
-      # candidate on a branch gets its squash's), which Sparkle compares.
+      # The tag's version, or the one a candidate is built for (through env: an input is never part of a script). A
+      # candidate of a version tagged meanwhile is built all the same: the tag's promote may be waiting for it. The
+      # build number is the commits on main up to the release (scripts/promote-release.py build-number says what a
+      # candidate on a branch gets), which Sparkle compares.
       - name: Version and build number
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then V=$INPUT_VERSION; else V=${GITHUB_REF_NAME#v}; fi
-          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the version is X.Y.Z, not '$V'"; exit 1; }
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] && git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
-            echo "::error::v$V is tagged already: a candidate is of a version not yet tagged"; exit 1
-          fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            V=$INPUT_VERSION
+            [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::the version is X.Y.Z, not '$V'"; exit 1; }
+          else V=${GITHUB_REF_NAME#v}; fi
           B=$(python3 scripts/promote-release.py build-number)
           { echo "VERSION=$V"; echo "GREENROOM_BUILD=$B"; } >> "$GITHUB_ENV"
           echo "Greenroom $V, build $B, from $(git rev-parse --short HEAD) ($GITHUB_REF_NAME)"
@@ -203,6 +217,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A draft the promote job's draft step left when it timed out is this run's own (one run per tag).
+          for id in $(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                        --jq '.[] | select(.tag_name == env.GITHUB_REF_NAME and .draft) | .id'); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id"
+          done
           shopt -s nullglob
           ASSETS=(build/Greenroom-*.dmg build/Greenroom-*.dmg.sha256 build/Greenroom-*.dSYM.zip build/appcast/appcast.xml build/appcast/*.delta)
           gh release create "$GITHUB_REF_NAME" --draft --title "Greenroom $VERSION" --generate-notes "${ASSETS[@]}"
@@ -217,7 +236,7 @@ jobs:
           path: build/candidate/
           if-no-files-found: error
           compression-level: 0   # the image is compressed already
-          retention-days: 14
+          retention-days: 7      # public, like every artifact of this repository; a tag comes within hours
           overwrite: true        # a run started again keeps one
       - name: Remove the keychain
         if: always()

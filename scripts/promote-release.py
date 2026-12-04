@@ -82,9 +82,9 @@ class Git:
 def build_number(git, ref="HEAD", main="origin/main"):
     """The build number (CFBundleVersion) of a release from REF. Sparkle offers an update whose build number is greater
     than the installed copy's, and scripts/bundle.sh numbers a release by its commits on main. A candidate on a branch
-    gets the number its squash onto main will have: the commits up to where it left main, and one. Its own commits do
-    not count: a branch of three would take a number the next release from main could have, and Sparkle would not
-    offer that release over it."""
+    gets the commits up to where it left main, and one: its squash's number, or less when docs land on main first, and
+    above every release before it either way (promote checks that). Its own commits do not count: a branch of three
+    would take a number the next release from main could have, and Sparkle would not offer that release over it."""
     sha = git.commit(ref)
     if not git.ok("rev-parse", "--verify", "-q", main):
         raise Failed(f"no {main} to number the build from (fetch it)")
@@ -242,9 +242,9 @@ class GitHub:
             time.sleep(5 * attempt)
 
     def candidates(self, version):
-        """Runs by hand of release.yml for VERSION, newest first."""
+        """Runs by hand of release.yml for VERSION, newest first (by id: GitHub does not document the list's order)."""
         runs = json.loads(self.gh("api", f"repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=100"))
-        return [r for r in runs.get("workflow_runs", []) if r.get("display_title") == TITLE.format(version)]
+        return of_version(runs.get("workflow_runs", []), version)
 
     def download(self, run, out):
         out = Path(out)
@@ -252,6 +252,10 @@ class GitHub:
             shutil.rmtree(out)
         out.mkdir(parents=True)
         self.gh("run", "download", str(run), "--repo", REPO, "--name", ARTIFACT, "--dir", str(out))
+
+
+def of_version(runs, version):
+    return sorted((r for r in runs if r.get("display_title") == TITLE.format(version)), key=lambda r: -r["id"])
 
 
 def age(run, now):
@@ -276,10 +280,13 @@ def promote(git, gh, version, out, wait_minutes=WAIT_MINUTES, clock=time.monoton
             said.add(key)
             say(text)
 
+    refused = {}
     while True:
         going = False
         for run in gh.candidates(version):
             rid, status, conclusion = run["id"], run.get("status"), run.get("conclusion")
+            if rid in refused:
+                continue
             try:
                 same, why = same_files(git, run["head_sha"], sha)
             except Failed as e:
@@ -287,26 +294,36 @@ def promote(git, gh, version, out, wait_minutes=WAIT_MINUTES, clock=time.monoton
             if not same:
                 once((rid, "files"), f"run {rid} ({run['head_sha'][:7]}): {why}: not this tag's")
                 continue
+            # The newest run of the tag's files decides while it builds: it was started again for a reason (a push to
+            # its branch, a new release to make a delta from, an artifact that expired), so an older one is not taken
+            # instead of it.
             if status != "completed":
                 once((rid, status), f"run {rid} ({run['head_sha'][:7]}) has {why} and is {status}: waiting for it")
                 going = True
-                continue
+                break
             if conclusion == "cancelled" and age(run, now) < RESTART_GRACE:
                 # rerun-lost.yml starts a run again that no Mac took in fifteen minutes, a minute or two after.
                 once((rid, "cancelled"), f"run {rid} was cancelled: waiting a few minutes in case it is started again")
                 going = True
-                continue
+                break
             if conclusion != "success":
                 once((rid, conclusion), f"run {rid} ({run['head_sha'][:7]}) has {why} but ended {conclusion}")
                 continue
-            gh.download(rid, out)
-            m = check(version, out, run["head_sha"])
-            if not floor < m["build"] <= count:
-                raise Failed(f"run {rid}'s build number {m['build']} is not above the last release's ({floor}) and at "
-                             f"most the tag's ({count}): Sparkle would not offer it, or not the next release over it")
+            try:
+                gh.download(rid, out)
+                m = check(version, out, run["head_sha"])
+                if not floor < m["build"] <= count:
+                    raise Failed(f"run {rid}'s build number {m['build']} is not above the last release's ({floor}) and "
+                                 f"at most the tag's ({count}): Sparkle would not offer it, or not the next release over it")
+            except Failed as e:
+                # An older run of the same files may still do (an artifact that expired, a download cut short).
+                refused[rid] = str(e)
+                say(f"run {rid} refused: {e}")
+                continue
             return run, why, m
         if not going:
-            raise Failed(f"no candidate run for {tag} with its files passed")
+            raise Failed(f"no candidate run for {tag} with its files passed" +
+                         "".join(f"; run {r}: {e}" for r, e in refused.items()))
         if clock() > deadline:
             raise Failed(f"the candidate for {tag} was still building after {wait_minutes} minutes")
         sleep(POLL)
@@ -329,9 +346,10 @@ def self_test():
             return str(e)
         return ""
 
-    # A workflow's own commit is not the made-up tags'.
-    os.environ.pop("GITHUB_SHA", None)
-    os.environ.pop("GREENROOM_BUILD", None)
+    # A workflow's own commit is not the made-up tags', and a git hook's GIT_DIR or GIT_INDEX_FILE (a check run from
+    # one, or from `git rebase -x`) would point the made-up repository's commands at the real one.
+    for k in [k for k in os.environ if k.startswith("GIT_") or k in ("GITHUB_SHA", "GREENROOM_BUILD")]:
+        del os.environ[k]
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         repo = tmp / "repo"
@@ -452,6 +470,28 @@ def self_test():
         git("update-ref", "HEAD", engine)
         expect("Greenroom3-2.delta" in fails(collect, git, "0.2.0", tmp / "x5", gone), "a delta the appcast names is not left out")
         expect("not 0.2.1" in fails(check, "0.2.1", tmp / "c020"), "a candidate of another version is refused")
+
+        def altered(name, change):
+            """c020 with one thing changed."""
+            d = tmp / f"alt-{name}"
+            shutil.rmtree(d, ignore_errors=True)
+            shutil.copytree(tmp / "c020", d)
+            change(d)
+            return fails(check, "0.2.0", d)
+        sparkle = SPARKLE.strip("{}")
+
+        def appcast_edit(old, new):
+            return lambda d: (d / "appcast.xml").write_text((d / "appcast.xml").read_text().replace(old, new, 1))
+        expect("Greenroom3-1.delta" in altered("resized", lambda d: (d / "Greenroom3-1.delta").write_bytes(b"x")),
+               "a delta of another length than the appcast's is refused")
+        expect("signature for Greenroom-0.2.0.dmg" in altered("unsigned", appcast_edit(' sparkle:edSignature="sig"', "")),
+               "an image the appcast does not sign is refused")
+        expect("Greenroom3-9.delta" in altered("extra", lambda d: (d / "Greenroom3-9.delta").write_bytes(b"x")),
+               "a delta the appcast does not name is refused")
+        expect("no Greenroom-0.2.0.dSYM.zip" in altered("nodsym", lambda d: (d / "Greenroom-0.2.0.dSYM.zip").unlink()),
+               "a candidate without its dSYM is refused")
+        expect(sparkle and "not of v0.2.0" in altered("away", appcast_edit("download/v0.2.0/Greenroom3-2", "download/v0.2.0/x/Greenroom3-2")),
+               "a delta from another address is refused")
         expect("its run was of" in fails(check, "0.2.0", tmp / "c020", squash), "and one whose run was of another commit")
         os.environ["GREENROOM_BUILD"] = "3"
         try:
@@ -469,7 +509,7 @@ def self_test():
             def candidates(self, version):
                 runs = self.polls[min(self.asked, len(self.polls) - 1)]
                 self.asked += 1
-                return [r for r in runs if r["display_title"] == TITLE.format(version)]
+                return of_version(runs, version)
 
             def download(self, rid, out):
                 self.got.append(rid)
@@ -517,6 +557,11 @@ def self_test():
         expect(rid is None and not slept, "one cancelled long ago is passed over")
         rid, why, gh = attempt("0.2.0", "c020", [run(666, engine)])
         expect(rid is None and "SHA-256" in why, "an artifact that is not the run's files is refused")
+        rid, why, gh = attempt("0.2.0", "c020", [run(7, engine), run(666, engine)])
+        expect(rid == 7 and gh.got == [666, 7], "and an older run of the same files taken instead, whatever order GitHub lists them in")
+        rid, why, gh = attempt("0.2.0", "c020", [run(7, engine), run(9, engine, "in_progress", None)], [run(7, engine), run(9, engine)])
+        expect(rid == 9 and gh.got == [9] and len(slept) == 1,
+               "a newer run of the same files still building is waited for, not passed over for an older one")
         rid, why, gh = attempt("0.2.0", "c020", [run(5, "f" * 40), run(7, engine)])
         expect(rid == 7, "a candidate whose commit cannot be had is passed over")
         untag("v0.2.0")
@@ -549,8 +594,14 @@ def self_test():
     expect(re.search(rf"^\s+name: {ARTIFACT}\s*$", yml, re.M) is not None, f"release.yml keeps the candidate as the artifact {ARTIFACT}")
     tops = [p.name for p in ROOT.glob("*.md")]
     inert_named = re.compile(r"(?<![\w./-])(docs/|\.claude/|" + "|".join(re.escape(t) for t in tops) + r")")
+    # The scripts name the repository's files from its root ("$ROOT/README.md", "$ROOT"/docs/...) or from scripts/.
+    root = re.compile(r'"?\$\{?ROOT\}?"?/|\$\(dirname "\$0"\)/\.\./|(?<![\w.])\.\./')
+    expect(all(inert_named.search(root.sub(" ", line)) for line in
+               ['cp "$ROOT/README.md" x', 'cat "$ROOT"/docs/a', "ls ${ROOT}/.claude/x", 'cat ../docs/x']) and
+           not inert_named.search(root.sub(" ", 'cp "$C/Resources/docs/x" "$ROOT/plugin/README.md"')),
+           "the scan finds a file of the top named from the root, and not one below it")
     for script in ["scripts/bundle.sh", "scripts/dmg.sh", "scripts/appcast.sh", "scripts/smoke.sh", "scripts/fetch-engine.sh"]:
-        lines = [re.sub(r"(^|\s)#.*", "", line) for line in (ROOT / script).read_text().splitlines()]
+        lines = [root.sub(" ", re.sub(r"(^|\s)#.*", "", line)) for line in (ROOT / script).read_text().splitlines()]
         named = [line.strip() for line in lines if inert_named.search(line)]
         expect(not named, f"{script} reads nothing INERT says no release is built from{': ' + named[0] if named else ''}")
     expect(all(INERT.match(p) for p in ["docs/RELEASING.md", "README.md", ".claude/skills/release/SKILL.md"]) and

@@ -82,15 +82,20 @@ notes() {
 # pull request that needs the new engine, brought up to date with main first), or else on a branch of its own,
 # engine-X.Y.Z, off origin/main. Published, because Greenroom's builds fetch the engine from its public address, which
 # a draft does not have (apksim publishes its draft within a minute or two). The hashes are the release's SHA256SUMS;
-# scripts/fetch-engine.sh checks the files against them. Pushed at once so that CI and a candidate (`candidate VERSION
-# BRANCH`) start while apksim's release is still being finished: in the 0.30.0 release the engine's pull request was
-# opened 12 minutes after apksim 0.82.0 was published. Made without a checkout, of a temporary index. Exits 75 after
-# ~9 minutes of waiting.
+# scripts/fetch-engine.sh checks the files against them. Pushed at once so that a candidate (`candidate VERSION BRANCH`)
+# and CI (at once on a pull request's branch; on a new branch once its pull request is opened) start without waiting
+# on anything else: in the 0.30.0 release the engine's pull request was opened 12 minutes after apksim 0.82.0 was
+# published. Made without a checkout, of a temporary index. Exits 75 after ~9 minutes of waiting.
 engine() {
   local v=${1:-} onto=${2:-} start=$SECONDS said=''
-  git fetch -q origin
+  git fetch -q --prune origin
   local base; base=$(git rev-parse -q --verify "origin/${onto:-main}^{commit}") || die "no branch ${onto:-main} on origin"
-  if [[ -z $v ]]; then v=$(gh release view --repo "$APKSIM" --json tagName -q .tagName); v=${v#v}; fi
+  if [[ -z $v ]]; then
+    v=$(gh release view --repo "$APKSIM" --json tagName -q .tagName); v=${v#v}
+    # Without a version, one already in engine.lock is not news: the release being waited for is not out yet.
+    [[ $(git show "$base:engine.lock" | sed -n 's/^VERSION=//p') != "$v" ]] ||
+      die "apksim's newest published release, $v, is engine.lock's already: name the version to wait for"
+  fi
   [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "the apksim version is X.Y.Z, not '$v'"
   # releases/tags/TAG does not answer for a draft.
   until [[ $(gh api "repos/$APKSIM/releases/tags/v$v" -q .draft 2>/dev/null) == false ]]; do
@@ -99,31 +104,31 @@ engine() {
     sleep 15
   done
   local tmp; tmp=$(mktemp -d)
+  # shellcheck disable=SC2064  # the folder's name now
+  trap "rm -rf '$tmp'" EXIT
   gh release download "v$v" --repo "$APKSIM" --pattern SHA256SUMS --dir "$tmp"
   local tar="apksim-$v-macos-arm64.tar.gz" apk="apksim-testapp-$v.apk" e t   # as scripts/fetch-engine.sh names them
   e=$(awk -v f="$tar" '$2 == f || $2 == "*" f {print $1}' "$tmp/SHA256SUMS")
   t=$(awk -v f="$apk" '$2 == f || $2 == "*" f {print $1}' "$tmp/SHA256SUMS")
-  [[ $e =~ ^[0-9a-f]{64}$ && $t =~ ^[0-9a-f]{64}$ ]] || { rm -rf "$tmp"; die "apksim v$v's SHA256SUMS has no hash for $tar or $apk"; }
+  [[ $e =~ ^[0-9a-f]{64}$ && $t =~ ^[0-9a-f]{64}$ ]] || die "apksim v$v's SHA256SUMS has no hash for $tar or $apk"
   local was blob tree commit there branch=${onto:-engine-$v}
   was=$(git show "$base:engine.lock" | sed -n 's/^VERSION=//p')
   blob=$(git show "$base:engine.lock" | sed -e "s/^VERSION=.*/VERSION=$v/" -e "s/^ENGINE_SHA256=.*/ENGINE_SHA256=$e/" \
     -e "s/^TESTAPP_SHA256=.*/TESTAPP_SHA256=$t/" | git hash-object -w --stdin)
   if [[ $(git rev-parse "$base:engine.lock") == "$blob" ]]; then
-    rm -rf "$tmp"; echo "${onto:-main} has engine.lock at apksim $v already"; return 0
+    echo "${onto:-main} has engine.lock at apksim $v already"; return 0
   fi
   if [[ -z $onto ]] && there=$(git rev-parse -q --verify "origin/$branch^{commit}"); then
-    rm -rf "$tmp"
     [[ $(git rev-parse "$there:engine.lock") == "$blob" ]] || die "$branch exists with another engine.lock: delete it, or move it by hand"
     echo "$branch has engine.lock at apksim $v already ($(git rev-parse --short "$there"))"; return 0
   fi
   GIT_INDEX_FILE="$tmp/index" git read-tree "$base"
   GIT_INDEX_FILE="$tmp/index" git update-index --cacheinfo "100644,$blob,engine.lock"
   tree=$(GIT_INDEX_FILE="$tmp/index" git write-tree)
-  rm -rf "$tmp"
   commit=$(GIT_AUTHOR_EMAIL=$EMAIL GIT_COMMITTER_EMAIL=$EMAIL git commit-tree "$tree" -p "$base" -m "Greenroom bundles apksim $v")
   git push -q origin "$commit:refs/heads/$branch"   # on BRANCH, a fast-forward: refused if it moved meanwhile
   echo "pushed $branch ($(git rev-parse --short "$commit")): engine.lock from apksim $was to $v, with the hashes in its SHA256SUMS"
-  echo "now: its pull request, scripts/release.sh candidate VERSION $branch, and its screenshots while CI runs"
+  echo "now: scripts/release.sh candidate VERSION $branch, then its pull request${onto:+ (open already?)}, then its screenshots while CI runs"
 }
 
 # Builds the release of VERSION now, from BRANCH's head (main by default): release.yml run by hand, a candidate. The
@@ -139,15 +144,19 @@ candidate() {
   git merge-base --is-ancestor origin/main "$sha" ||
     echo "warning: $ref does not have main's last commit: its squash will not have these files, and the tag will build again"
   local seen; seen=$(gh run list --repo "$REPO" --workflow release.yml --event workflow_dispatch --limit 20 --json databaseId -q '[.[].databaseId] | max // 0')
-  gh workflow run release.yml --repo "$REPO" --ref "$ref" -f version="$v" >/dev/null
-  local id='' start=$SECONDS
+  local said id='' start=$SECONDS
+  said=$(gh workflow run release.yml --repo "$REPO" --ref "$ref" -f version="$v" 2>&1) || die "$said"
+  # gh 2.87 and later answer with the run's address; an older one leaves it to be found in the list.
+  [[ $said =~ /actions/runs/([0-9]+) ]] && id=${BASH_REMATCH[1]}
   until [[ -n $id ]]; do
     sleep 3
     id=$(gh run list --repo "$REPO" --workflow release.yml --event workflow_dispatch --branch "$ref" --limit 10 \
       --json databaseId,displayTitle -q "[.[] | select(.displayTitle == \"candidate v$v\" and .databaseId > $seen)][0].databaseId // empty")
     [[ -n $id ]] || (( SECONDS - start < 90 )) || die "no candidate run appeared: https://github.com/$REPO/actions/workflows/release.yml"
   done
-  echo "candidate v$v of $ref ($(git rev-parse --short "$sha")): https://github.com/$REPO/actions/runs/$id"
+  # The commit the run builds is the branch's head when GitHub took the request, which a push may have moved.
+  sha=$(gh api "repos/$REPO/actions/runs/$id" -q .head_sha)
+  echo "candidate v$v of $ref ($(git rev-parse --short "$sha" 2>/dev/null || echo "${sha:0:7}")): https://github.com/$REPO/actions/runs/$id"
   echo "the tag v$v promotes it if its files are these, or differ only in docs/, .claude/ and the Markdown at the top"
 }
 
@@ -155,11 +164,13 @@ candidate() {
 # when both have passed, dies when either fails, exits 75 when they outlast one call. It prints a line only when
 # something changes.
 wait_run() {
-  local tag=$1 id="" start=$SECONDS sha
+  local tag=$1 after=${2:-0} id="" start=$SECONDS sha
   git fetch -q origin --tags
   sha=$(git rev-parse -q --verify "$tag^{commit}") || die "no tag $tag"
+  # The run of this push of the tag: one of the tag pushed before (deleted and pushed again) can still be listed first.
   while [[ -z $id ]]; do
-    id=$(gh run list --repo "$REPO" --workflow release.yml --branch "$tag" --limit 1 --json databaseId -q '.[0].databaseId // empty')
+    id=$(gh run list --repo "$REPO" --workflow release.yml --branch "$tag" --event push --limit 5 --json databaseId,headSha \
+      -q "[.[] | select(.headSha == \"$sha\" and .databaseId > $after)][0].databaseId // empty")
     [[ -n $id ]] || { (( SECONDS - start < 120 )) || die "no release run for $tag after 2 minutes"; sleep 10; }
   done
   echo "release run $id: https://github.com/$REPO/actions/runs/$id"
@@ -274,9 +285,10 @@ tag_release() {
   # A cancelled run is started again (see wait_run), so only a failed one stops the tag.
   if (( s == 1 )) && [[ $line != *cancelled* ]]; then die "build has not passed on main's head: fix main first"; fi
   (( s == 0 )) || echo "the release builds alongside it; wait and publish wait for it to pass"
+  local seen; seen=$(gh run list --repo "$REPO" --workflow release.yml --event push --limit 20 --json databaseId -q '[.[].databaseId] | max // 0')
   git tag -a "v$v" "$sha" -m "Greenroom $v"
   git push origin "v$v"
-  wait_run "v$v"
+  wait_run "v$v" "$seen"
 }
 
 publish() {
@@ -319,5 +331,5 @@ case $cmd in
   tag) tag_release "$@" ;;
   wait) wait_run "v${1#v}" ;;
   publish) publish "${1#v}" "${2:-}" ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  *) sed -n '2,14p' "$0"; exit 2 ;;
 esac
