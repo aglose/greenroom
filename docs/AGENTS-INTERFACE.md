@@ -405,11 +405,25 @@ sent to the app, and the picture an agent's `screenshot` answers does not have i
   reads how far the person is takes them back, as its answer says it.
 - **The agent can drive the app between steps.** For a tour the person only watches, lay out the steps with
   `button`s and call `highlight` with `wait` (no marks or steps): the call answers when the person goes on from the
-  step shown or the path ends, at once if they did since the agent's last `highlight` call, or after `timeout_s`
-  (1 to 200, default 120) saying they did not, the steps staying. Then bring the app to the next step's screen (tap,
-  `wait_for`) and wait again; the step's mark appears when its node does. A waiting call runs beside the
-  simulator's other calls, so it holds up no other agent's taps. Running app actions for a step by itself (a
-  `then` on a step) is not offered: the agent drives as it does anywhere else.
+  step shown, asks something from it (below) or the path ends, at once if they did since the agent's last
+  `highlight` call, or after `timeout_s` (1 to 1800, default 120, as `review` may wait) saying they did not, the
+  steps staying. Then bring the app to the next step's screen (tap, `wait_for`) and wait again; the step's mark
+  appears when its node does. A waiting call runs beside the simulator's other calls, so it holds up no other
+  agent's taps, and the agent can cancel it as it can `review`. Running app actions for a step by itself (a `then`
+  on a step) is not offered: the agent drives as it does anywhere else.
+- **The agent's turn stays open while the person walks its steps** (#237). Once a turn had ended, a Next pressed in
+  Greenroom reached nobody, and the person had to type "next" in the agent's chat. Now a turn's end, where the
+  harness's hook can carry words back (below, "What the person writes"), is answered while a path the agent laid
+  out shows and the person is not through it: `The person is walking the steps you highlighted on s1 and is not
+  through them: step 2 of 4 is showing (...). Call highlight with sim s1, wait true and timeout_s up to 1800 ...`.
+  So the agent waits, drives the app on, and ends its turn again. It is held once for each thing the person did
+  since the last hold (a step on, a question): a path nobody touches lets the turn end after one wait, and so never
+  keeps an agent going. Claude Code's `stop_hook_active` is not the guard, as it is true for every hold after the
+  first and a tour holds once a step. A turn the person stopped is not held.
+- **The person can ask from a step.** The step's note has an ask button beside Next: it opens a line to write in,
+  and Return sends it to the agent that laid out the steps, as a comment of theirs is sent (the end of its next
+  answer, its `highlight` wait, which it ends, or its turn's end): `On step 2 of 4 you highlighted on s1: why did
+  this change?`. Escape closes the line.
 - It is an action: refused while agents are paused or the session's device is taken over; asking what shows is not.
   The recording of the agent's session lists the call as `highlight`, without its notes.
 - With reduced motion on (System Settings > Accessibility > Display) nothing turns or travels: the outline, the
@@ -830,7 +844,8 @@ What the person writes reaches the agent by the first of these, once:
 2. the turn's end, where the harness's hook can carry words back: `greenroom hook Stop` then prints
    `{"decision":"block","reason":"..."}` for Claude Code and Codex, and `{"followup_message":"..."}` for Cursor's
    own `stop` hook, which each harness documents as "carry on, with this as the next instruction". A pinned
-   comment's picture is named by its path. A turn the person stopped (Cursor's `status` not `completed`) is not
+   comment's picture is named by its path. A path of `highlight` steps the person is still walking is said there
+   too, for the agent to wait for them (above, `highlight`). A turn the person stopped (Cursor's `status` not `completed`) is not
    continued, and Cursor running Claude Code's hooks is not answered through those (its own hook takes it);
 3. the end of the next tool call's answer, as a block that begins `--- from the person at the Mac, in Greenroom`
    (pictures follow as image blocks).

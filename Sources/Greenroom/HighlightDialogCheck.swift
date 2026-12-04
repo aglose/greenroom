@@ -52,6 +52,15 @@ enum HighlightDialogCheck {
             ]])
             expect(laid.contains("1 tap \"Compose count\" (on screen)") && laid.contains("2 tap \"Compose close\" (on screen)"), "steps over the dialog name nodes on screen", laid)
             guard let view = wb.stage.view(for: sim), let model = sim.highlights else { expect(false, "the simulator's view and its highlights"); return finish() }
+            // Whose steps they are: the check's simulator is no session's, so a made-up worktree stands for its agent's (#237).
+            let agent = "/greenroom-check/agent"
+            model.agent = agent
+            let held = tools.holdTurn(agent)?.say ?? ""
+            expect(held.contains("step 1 of 3 is showing") && held.contains("wait true") && held.contains("timeout_s up to 1800"),
+                   "the agent's turn's end is held while the person has not walked its steps, with where they are", held)
+            say("turn's end held: " + held)
+            expect(tools.holdTurn(agent) == nil && tools.holdTurn("/greenroom-check/another") == nil,
+                   "... once, with nothing new from the person, and never for another agent")
 
             /// The outline the step's node should have, from where the engine has the node now.
             func wanted(_ label: String) async -> (ring: CGRect, node: CGRect)? {
@@ -96,6 +105,12 @@ enum HighlightDialogCheck {
             await click(CGPoint(x: ring.midX, y: ring.midY))
             _ = await wait("the app to count the tap", 5, { await taps() == "compose dialog taps: 1" })
             expect(model.index == 1, "a click on the outline reaches the app and does the step", "step \(model.index + 1)")
+            // Not on: the wait below would wait for the person for half an hour.
+            guard model.index == 1 else { return finish() }
+            let again = tools.holdTurn(agent)?.say ?? ""
+            expect(again.contains("step 2 of 3 is showing"), "a step done holds the turn's end once again", again)
+            let waited = await call("highlight", ["wait": true, "timeout_s": 1800])
+            expect(waited.contains("step 2 of 3 is showing"), "a wait of up to 1800 s answers at once when the person went on since the agent last heard", waited)
             guard await wait("the second step's outline", 10, { drawn() != nil }), let close = await wanted("Compose close") else { return finish() }
             try? await Task.sleep(nanoseconds: 900_000_000)
             expect(drawn() == close.ring, "the next step's outline is round its node in the dialog", "\(String(describing: drawn())) for \(close.ring)")
@@ -109,6 +124,7 @@ enum HighlightDialogCheck {
             try? await Task.sleep(nanoseconds: 900_000_000)
             await shot("h4-behind")
             model.next()
+            expect(tools.holdTurn(agent) == nil, "steps walked to the end hold no turn")
             let status = await call("highlight", [:])
             expect(status.contains("1 tapped \"Compose count\" (after 1 tap beside it); 2 tapped \"Compose close\"; 3 seen, the note's button pressed"),
                    "the agent hears how each step ended", status)

@@ -129,6 +129,16 @@ final class Highlights {
     var heard = 0
     /// How the path last went on to a step.
     private(set) var lastOn: On?
+    /// What the person did with the path shown that its agent has news of: each move on (or its end) and each question
+    /// asked from a step. The agent's turn's end is held for the path once for each (#237), never twice for the same
+    /// news, so a path nobody walks cannot keep an agent going.
+    private(set) var news = 0
+    /// `news` when the agent's turn's end was last held for the path shown; nil while it was not.
+    var heldAt: Int?
+    /// The person's question from the step shown, for its agent (nil: no agent hears it, and no field is offered).
+    var onAsk: ((String) -> Void)?
+    /// The worktree of the session whose agent laid out the path shown: its turn's end is held for it.
+    var agent: String?
 
     var isShowing: Bool { !steps.isEmpty }
     /// The marks to draw now.
@@ -211,6 +221,7 @@ final class Highlights {
         until = seconds.map { clock() + $0 }
         last = nil
         lastOn = nil
+        heldAt = nil
         stepEnds = []
         misses = Array(repeating: 0, count: steps.count)
         still = 0
@@ -241,6 +252,7 @@ final class Highlights {
 
     private func moved() {
         moves += 1
+        news += 1
         let w = waiters
         waiters = []
         w.forEach { $0.then() }
@@ -248,6 +260,23 @@ final class Highlights {
 
     /// The person closed it.
     func dismiss() { if isShowing { end(.dismissed) } }
+
+    /// The person asked the agent something from the step shown (#237). Answers whether it went to an agent.
+    @discardableResult func ask(_ text: String) -> Bool {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard stepsOn, !words.isEmpty, let onAsk else { return false }
+        news += 1
+        onAsk(words)
+        return true
+    }
+
+    /// Whether the end of its agent's turn is to be held for the path shown: one the person has not walked, with
+    /// news of them since the last time it was held (or never held yet). Marks it held.
+    func holdsTurn() -> Bool {
+        guard stepsOn, heldAt != news else { return false }
+        heldAt = news
+        return true
+    }
 
     /// The person pressed the note's button of the step shown: on to the next, whatever its gesture was.
     func next() {
@@ -258,6 +287,10 @@ final class Highlights {
     /// Replays the last guided walkthrough shown on this simulator, starting from step 1.
     func replay(nodes: [ScreenNode]? = nil) {
         guard let saved = savedPath, alive() else { return }
+        // The person walks it again by themselves: no agent's turn is held for it, and no agent waits for their
+        // questions (#237).
+        agent = nil
+        onAsk = nil
         if let nodes {
             show(saved.steps, path: true, seconds: nil, dims: saved.dims, nodes: nodes)
         } else {

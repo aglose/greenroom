@@ -313,6 +313,7 @@ final class AgentServer {
                 // agent has not been given goes back with it, and the harness carries on with the turn.
                 var say: String?
                 var handed: (String, (answer: Work.Review?, comments: [Work.Comment]))?
+                var held: (() -> Void)?
                 if params["answers"] as? Bool == true, HookSessions.kind(event.event) == .turnEnd,
                    let s = self.tools.workbench?.sessions.session(containing: event.cwd) {
                     var parts: [String] = []
@@ -321,6 +322,11 @@ final class AgentServer {
                         parts.append("The person at the Mac answered in Greenroom.\n" + WorkStore.words(given, paths: true).text)
                         handed = (s.worktree.path, given)
                     }
+                    // Steps of this agent's the person is still walking keep its turn going, for it to wait for them (#237).
+                    if let hold = self.tools.holdTurn(s.worktree.path) {
+                        parts.append(hold.say)
+                        held = hold.undo
+                    }
                     if !parts.isEmpty { say = parts.joined(separator: "\n") }
                 }
                 HookSessions.shared.heard(event, continues: say != nil)
@@ -328,7 +334,11 @@ final class AgentServer {
                 if let say {
                     // A hook that gave up waiting does not carry it: it is put back, for the agent's next call.
                     self.respond(connection, 200, json: ["say": say]) { sent in
-                        if !sent, let (path, given) = handed { DispatchQueue.main.async { WorkStore.shared.undeliver(path, given) } }
+                        guard !sent else { return }
+                        DispatchQueue.main.async {
+                            if let (path, given) = handed { WorkStore.shared.undeliver(path, given) }
+                            held?()
+                        }
                     }
                 } else { self.respond(connection, 202, "") }
             }
