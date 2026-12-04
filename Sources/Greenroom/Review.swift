@@ -48,6 +48,12 @@ struct SessionPanelState: Equatable {
         var note: String
         var status: String
         var canReplay: Bool
+        /// What the agent called the path, its step's body as blocks, and the picture of the screen before (#238).
+        var title = ""
+        var body: [Narration.Block] = []
+        var before: URL?
+        /// The simulator it is on, when that is not the session's own: "on Pixel 8".
+        var place = ""
     }
     enum Verdict: Equatable { case none, asked, ready, approved, changes }
 
@@ -125,6 +131,10 @@ final class SessionPanelModel: ObservableObject {
     @Published var askingChanges = false
     /// Set by clicking a step in the loop strip to scroll the Session panel to that card ("verdict", "spec", "tell").
     @Published var scrollRequest: (id: String, nonce: Int)?
+    /// A walkthrough on the chosen simulator while no session is chosen: the panel shows it alone (#238).
+    @Published var loose: SessionPanelState.Walkthrough?
+    /// The before picture of the step shown, made small: one at a time, and none when the step has none.
+    @Published var before: (url: URL, image: NSImage)?
 
     var onApprove: (() -> Void)?
     var onRequestChanges: (() -> Void)?
@@ -136,6 +146,7 @@ final class SessionPanelModel: ObservableObject {
     var onOpenPosted: (() -> Void)?
     var onAskForPull: (() -> Void)?
     var onOpenChanges: (() -> Void)?
+    var onOpenBefore: ((URL) -> Void)?
     var onWalkthroughNext: (() -> Void)?
     var onWalkthroughDismiss: (() -> Void)?
     var onWalkthroughReplay: (() -> Void)?
@@ -195,6 +206,10 @@ final class ReviewController {
     private var players: [NSWindow] = []
     private var highlightObserver: NSObjectProtocol?
     private var scrollNonce = 0
+    /// The simulator whose walkthrough the panel shows (walkthroughSimulator), and the before picture being made.
+    private weak var walkthroughSim: Simulator?
+    private var beforeWanted: URL?
+    private static let pictures = DispatchQueue(label: "greenroom-review-pictures", qos: .userInitiated)
 
     deinit {
         if let obs = highlightObserver { NotificationCenter.default.removeObserver(obs) }
@@ -218,17 +233,14 @@ final class ReviewController {
             guard let s = self?.session else { return }
             self?.workbench.showChanges(of: s)
         }
-        model.onWalkthroughNext = { [weak self] in
-            guard let s = self?.session else { return }
-            self?.sessions.simulator(for: s)?.highlights?.next()
-        }
-        model.onWalkthroughDismiss = { [weak self] in
-            guard let s = self?.session else { return }
-            self?.sessions.simulator(for: s)?.highlights?.dismiss()
-        }
-        model.onWalkthroughReplay = { [weak self] in
-            guard let s = self?.session else { return }
-            self?.sessions.simulator(for: s)?.highlights?.replay()
+        model.onWalkthroughNext = { [weak self] in self?.walkthroughSim?.highlights?.next() }
+        model.onWalkthroughDismiss = { [weak self] in self?.walkthroughSim?.highlights?.dismiss() }
+        model.onWalkthroughReplay = { [weak self] in self?.walkthroughSim?.highlights?.replay() }
+        model.onOpenBefore = { [weak self] url in
+            guard let self else { return }
+            let window = PictureViewer.window(file: url, title: "Before")
+            self.players = self.players.filter(\.isVisible) + [window]
+            window.makeKeyAndOrderFront(nil)
         }
         model.onPlay = { [weak self] c in self?.play(c) }
         model.onOpenPicture = { [weak self] c in self?.openPicture(c) }
@@ -245,9 +257,12 @@ final class ReviewController {
         strip.onTake = { [weak self] in self?.toggleTakeOver() }
         strip.onStep = { [weak self] name in self?.openLoopStep(name) }
         highlightObserver = NotificationCenter.default.addObserver(forName: Highlights.changed, object: nil, queue: .main) { [weak self] note in
-            guard let self, let s = self.session, let sim = self.sessions.simulator(for: s),
-                  note.object == nil || (note.object as AnyObject?) === sim else { return }
-            self.reload()
+            guard let self else { return }
+            // The session's simulator, or the chosen one, whose walkthrough the panel can show whether or not it has
+            // a session (#238).
+            let watched = [self.workbench.chosen, self.session.flatMap { self.sessions.simulator(for: $0) }].compactMap { $0 }
+            guard note.object == nil || watched.contains(where: { $0 === note.object as AnyObject? }) else { return }
+            self.workbench.reloadReview()
         }
         if Engine.agentCheck { watchForCheck() }
     }
@@ -269,14 +284,24 @@ final class ReviewController {
     func reload() {
         guard let s = session else {
             if model.state != nil { model.state = nil }
+            // With no session chosen, a walkthrough going on on the chosen simulator is still read here.
+            var loose = walkthrough(for: nil)
+            if loose?.active != true { loose = nil }
+            if model.loose != loose { model.loose = loose }
+            walkthroughSim = loose == nil ? nil : walkthroughSimulator(nil)
+            loadBefore(loose?.before)
             endPin()
             showStrip(nil)
             return
         }
+        if model.loose != nil { model.loose = nil }
         if pinTarget != nil, pinTarget?.worktree != s.worktree.path { endPin() }
         let next = state(for: s)
         if model.state?.worktree != next.worktree, model.askingChanges { model.askingChanges = false }
         if model.state != next { model.state = next }
+        // What the card's buttons act on and its picture follow the panel shown, not every state made.
+        walkthroughSim = next.walkthrough == nil ? nil : walkthroughSimulator(s)
+        loadBefore(next.walkthrough?.before)
         let ready = next.verdict == .asked || next.verdict == .ready
         if ready, lastSeen?.path != next.worktree, workbench.rightPane == nil { lastSeen = (next.worktree, ready); workbench.showSession() }
         lastSeen = (next.worktree, ready)
@@ -486,7 +511,7 @@ final class ReviewController {
         }
         st.steps = sessions.loop(for: s)
         st.changes = Self.changesSummary(for: sessions.evidence.entry(of: path))
-        st.walkthrough = Self.walkthroughSummary(for: sessions.simulator(for: s)?.highlights)
+        st.walkthrough = walkthrough(for: s)
         st.scripts = ScriptProposals.shared.pending(worktree: path)
         st.reads = ScriptReadRequests.shared.pending(worktree: path)
         return st
@@ -518,11 +543,57 @@ final class ReviewController {
         }
     }
 
+    /// The simulator whose walkthrough the panel shows: the chosen one or the session's, the one walking a path first.
+    /// The chosen one may belong to no session (an agent that launched an APK outside a worktree): the panel is the
+    /// one place beside it a step's body has room (#238).
+    private func walkthroughSimulator(_ s: Session?) -> Simulator? {
+        let candidates = [workbench.chosen, s.flatMap { sessions.simulator(for: $0) }].compactMap { $0 }
+        return candidates.first { $0.highlights?.stepsOn == true } ?? candidates.first { $0.highlights?.canReplay == true }
+    }
+
+    private func walkthrough(for s: Session?) -> SessionPanelState.Walkthrough? {
+        let sim = walkthroughSimulator(s)
+        guard let sim, var w = Self.walkthroughSummary(for: sim.highlights) else { return nil }
+        if s.map({ sessions.simulator(for: $0) !== sim }) ?? true { w.place = "on " + sim.effectiveLabel }
+        return w
+    }
+
+    /// Whether the panel is open beside the simulator on this one's walkthrough.
+    func showsWalkthrough(of sim: Simulator) -> Bool { workbench.sessionPanelShown && walkthroughSim === sim }
+
+    /// A path that says more than its notes began on this simulator: the panel that reads its bodies opens beside
+    /// it when the right side is free, as a session waiting for review does.
+    func walkthroughStarted(on sim: Simulator) {
+        guard sim === workbench.chosen, workbench.rightPane == nil else { return }
+        workbench.showSession()
+    }
+
+    /// The before picture of the step shown, made small off the main thread. Only the one shown is kept: a path of
+    /// twelve phone screenshots at full size would be over a hundred megabytes for an app open all day.
+    private func loadBefore(_ url: URL?) {
+        guard let url else {
+            beforeWanted = nil
+            if model.before != nil { model.before = nil }
+            return
+        }
+        guard beforeWanted != url else { return }
+        beforeWanted = url
+        if model.before != nil { model.before = nil }
+        Self.pictures.async { [weak self] in
+            let image = Narration.thumbnail(url, longest: 800)
+            DispatchQueue.main.async {
+                guard let self, self.beforeWanted == url, let image else { return }
+                self.model.before = (url, image)
+            }
+        }
+    }
+
     static func walkthroughSummary(for h: Highlights?) -> SessionPanelState.Walkthrough? {
         guard let h else { return nil }
         if h.stepsOn {
-            let note = h.steps[h.index].first?.note ?? ""
-            return SessionPanelState.Walkthrough(active: true, step: h.index + 1, total: h.steps.count, note: note, status: "Step \(h.index + 1) of \(h.steps.count)", canReplay: false)
+            let mark = h.steps[h.index].first
+            return SessionPanelState.Walkthrough(active: true, step: h.index + 1, total: h.steps.count, note: mark?.note ?? "", status: "Step \(h.index + 1) of \(h.steps.count)",
+                                                 canReplay: false, title: h.title, body: Narration.blocks(mark?.body ?? ""), before: mark?.before)
         }
         guard h.canReplay, h.replayCount > 0 else { return nil }
         let status: String
@@ -531,7 +602,7 @@ final class ReviewController {
         case .dismissed?: status = "Walkthrough dismissed (\(h.replayCount) steps)"
         default: status = "Walkthrough ready (\(h.replayCount) steps)"
         }
-        return SessionPanelState.Walkthrough(active: false, step: 0, total: h.replayCount, note: "", status: status, canReplay: true)
+        return SessionPanelState.Walkthrough(active: false, step: 0, total: h.replayCount, note: "", status: status, canReplay: true, title: h.replayTitle)
     }
 
     // MARK: The person's answer

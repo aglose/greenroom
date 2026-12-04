@@ -85,6 +85,10 @@ person sees that and can undo it.
    `highlight` with `wait` (`timeout_s` up to 1800): it answers when they press it, and you bring the app to the
    next step's screen. If your turn ends while they are still walking, it is answered with where they are: wait
    again. They can ask you something from a step; it comes as "--- from the person", and ends the wait.
+   The note is a label; say the rest in the step's `body` (Markdown: what the old build showed here, what this one
+   shows and why) and give its `before` picture (a PNG in your worktree, or `before_screen` with a screen id from
+   `changes`), with a `title` for the path: Greenroom's Session panel shows them beside the simulator while the step
+   does, so the person reads the walkthrough there rather than in your chat.
 10. **`review`**: when you are done, with a `summary` of what you did and checked. The session is filed as ready for
    review and the call waits for the person. It answers `approved`, or `changes requested:` with their comments; one
    pinned to a node names the node, where it is, and comes with a picture. Make the changes, check again, call

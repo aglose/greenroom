@@ -54,6 +54,13 @@ struct Highlight: Equatable {
     /// On a path, the words of the note's button the agent asked for (`"Next"`): the step then has the button
     /// whether or not it has a gesture, and either goes on (#191). Nil: the button its gesture implies.
     var button: String?
+    /// On a path, what the agent has to say at this stop, in Markdown: what the screen showed before, what it shows
+    /// now and why. The note on the screen is its label; this is read in the Session panel beside the simulator while
+    /// the step shows (#238).
+    var body = ""
+    /// On a path, a picture of the screen before the change (a file of the worktree's, or a comparison's base
+    /// capture), shown with the body for the person to compare with the simulator.
+    var before: URL?
     /// Where it is on the screen now; nil while its node is not there (scrolled away, another screen).
     var frame: CGRect?
     /// The box a touch on it lands in (the row a label was folded into): where the person's tap counts as done.
@@ -95,7 +102,9 @@ final class Highlights {
     /// Steps the person walks, one shown at a time; false for the marks of one screen, all shown together.
     private(set) var isPath = false
     /// The last guided path shown on this simulator, kept so the person can replay it from the Session panel.
-    private var savedPath: (steps: [[Highlight]], dims: Bool)?
+    private var savedPath: (steps: [[Highlight]], dims: Bool, title: String)?
+    /// What the agent called the path shown ("Walkthrough: the banner fix"), shown over its steps in the Session panel.
+    private(set) var title = ""
     private(set) var index = 0
     /// Counts up whenever other marks are to be drawn (shown, a step on, ended): the drawing is made anew then, and
     /// only moved otherwise.
@@ -149,6 +158,10 @@ final class Highlights {
     /// Whether a previously shown guided walkthrough can be replayed from the Session panel.
     var canReplay: Bool { !isShowing && savedPath != nil }
     var replayCount: Int { savedPath?.steps.count ?? 0 }
+    /// The title of the path that can be replayed.
+    var replayTitle: String { savedPath?.title ?? "" }
+    /// Whether the path shown says more than its notes: a step's body or before picture, or a title.
+    var isNarrated: Bool { isPath && (!title.isEmpty || steps.contains { $0.contains { !$0.body.isEmpty || $0.before != nil } }) }
 
     // What it reads the screen through: a simulator's, or a check's made-up one.
     var framesShown: () -> Int = { 0 }
@@ -208,12 +221,13 @@ final class Highlights {
     // MARK: Showing and ending
 
     /// Shows these marks instead of whatever was shown. `nodes` is the screen as it is now.
-    func show(_ steps: [[Highlight]], path: Bool, seconds: TimeInterval?, dims: Bool = true, nodes: [ScreenNode]) {
+    func show(_ steps: [[Highlight]], path: Bool, seconds: TimeInterval?, dims: Bool = true, title: String = "", nodes: [ScreenNode]) {
         if isShowing { end(.replaced) }
         guard !steps.isEmpty, steps.allSatisfy({ !$0.isEmpty }) else { return }
         self.steps = steps
         isPath = path
-        if path { savedPath = (steps, dims) }
+        self.title = path ? title : ""
+        if path { savedPath = (steps, dims, self.title) }
         self.dims = dims
         index = 0
         generation += 1
@@ -292,11 +306,11 @@ final class Highlights {
         agent = nil
         onAsk = nil
         if let nodes {
-            show(saved.steps, path: true, seconds: nil, dims: saved.dims, nodes: nodes)
+            show(saved.steps, path: true, seconds: nil, dims: saved.dims, title: saved.title, nodes: nodes)
         } else {
             askNodes { [weak self] current in
                 guard let self, let saved = self.savedPath, self.alive() else { return }
-                self.show(saved.steps, path: true, seconds: nil, dims: saved.dims, nodes: current)
+                self.show(saved.steps, path: true, seconds: nil, dims: saved.dims, title: saved.title, nodes: current)
             }
         }
     }
