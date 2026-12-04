@@ -59,6 +59,11 @@ public class MainActivity extends Activity {
         check.setText("Remember me");
         check.setId(R.id.remember);
         root.addView(check);
+        // Acts only on a long press, and a tap says it was not one: an agent's tap with ms holds it (#233).
+        Button hold = button("Hold me", R.id.hold);
+        hold.setOnClickListener(v -> hold.setText("Tapped, not held"));
+        hold.setOnLongClickListener(v -> { hold.setText("Held"); return true; });
+        root.addView(hold);
         EditText field = new EditText(this);
         field.setHint("Email");
         field.setId(R.id.email);

@@ -373,6 +373,7 @@ enum ConnectCheck {
         expect(AgentTools.engineCommand("audio", "mute") == "audio mute" && AgentTools.engineCommand("audio", "unmute") == "audio on", "set audio mute|unmute is the engine's audio mute|on")
         expect(shape("type", ["text": "hunter2"]) == "type: typed 7 characters", "typing stores only a count")
         expect(shape("tap", ["text": "Sign in"]) == "tap: text of 7 characters", "a tap stores only the text's length")
+        expect(shape("tap", ["text": "Sign in", "ms": 1500]) == "tap: held" && shape("tap", ["x": 4, "y": 9, "ms": 600]) == "tap: held", "a long press is stored as one, and nothing of what it held")
 
         // --- The other ways in (docs/AGENT-FIRST-SPEC.md, "Installing, per harness") ---
         ClaudeConnect.pathOverride = bin.path + ":/usr/bin:/bin"

@@ -275,9 +275,9 @@ The answers are built to be cheap to read:
 | `apps` | the apps of a device several share: which is in front, which run and as which simulators; `action` `open` with `app` (its label, its APK's name, its package or its simulator's id) brings one to the front, starting it when it does not run, and answers with its screen (one with no launcher activity has none: it is started in the background); `home` shows the device's home screen |
 | `label` | a name and a status for a simulator, shown under it to the person (below) |
 | `checkpoint` | app data kept under a name, to start later launches from: `save` (`name`, `sim`, `overwrite`), `list`, `delete` (`name`, `package`); see Checkpoints below |
-| `tap` | by `ref`, by `text`, or at `x`,`y` |
+| `tap` | by `ref`, by `text`, or at `x`,`y`; `ms` (100 to 10,000) holds the touch down that long, still, before lifting it: a long press (`held e3 "Item" for 1500 ms`), in a `sequence` too |
 | `type` | `text`, into the field named by `ref` or `tap_text`; `enter` |
-| `key`, `back`, `swipe`, `open_url` | keys, Back, a swipe by `direction` or coordinates, a deep link |
+| `key`, `back`, `swipe`, `open_url` | keys, Back, a swipe by `direction` or coordinates (`ms`, 50 to 5,000, how long it takes; it answers once the finger is up), a deep link |
 | `broadcast` | a broadcast intent to the running app, without a restart (below) |
 | `notifications` | the notifications the app posted, and the person's touches on them: `open`, `action` with `key`, `dismiss`, `clear` (below) |
 | `set` | appearance, locale, font scale, rotation, network, device, time zone, animation scale, permissions, GPS location (`"LAT LON"` or a moving route `run`/`bike`/`drive`, `none` clears it), `skin NAME` or `off` (this simulator only); home, resume, lock, unlock, recreate, restart, process-death |

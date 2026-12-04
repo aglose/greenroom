@@ -2,5 +2,5 @@
 <resources>
     <item type="id" name="root"/><item type="id" name="bar"/><item type="id" name="menu"/><item type="id" name="dialog"/>
     <item type="id" name="scroll"/><item type="id" name="stop"/><item type="id" name="remember"/><item type="id" name="email"/>
-    <item type="id" name="turned"/><item type="id" name="dot"/><item type="id" name="list"/>
+    <item type="id" name="turned"/><item type="id" name="dot"/><item type="id" name="list"/><item type="id" name="hold"/>
 </resources>

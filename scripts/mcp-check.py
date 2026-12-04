@@ -2747,6 +2747,17 @@ try:
     expect("with two simulators, an action must say which", err and "say which" in t, t)
     t, err, _ = call("sequence", steps=[{"tool": "tap", "text": "Add"}])
     expect("... a sequence too", err and "say which" in t, t)
+    # A long press (#233): the touch held still for ms where a tap lands, then lifted. The FAB counts it as the lift comes.
+    began = time.time()
+    t, err, _ = call("tap", sim="s2", text="Add", ms=800)
+    expect("tap with ms holds the touch down that long, then lifts it", not err and t.startswith('s2 held "Add" for 800 ms') and '"FAB clicks: 7"' in t
+           and time.time() - began >= 0.8, t)
+    t, err, _ = call("sequence", sim="s2", steps=[{"tool": "tap", "text": "Add", "ms": 5}, {"tool": "check", "visible": ["FAB clicks: 8"]}])
+    expect("... in a sequence too, for at least 100 ms", not err and '\n1 tap: s2 held "Add" for 100 ms' in t and "\n2 check: PASS" in t, t)
+    # The engine answers a drag at once and plays it frame by frame: one longer than settle's 2.5 s was answered mid-gesture.
+    began = time.time()
+    t, err, _ = call("swipe", sim="s2", x1=150, y1=244, x2=150, y2=244, ms=3000)
+    expect("a swipe answers once its finger is up, also one longer than settling waits", not err and time.time() - began >= 3, t)
     call("close", sim="s2")
     t, err, _ = call("close")
     expect("close stops the simulator", not err and "closed" in t, t)
