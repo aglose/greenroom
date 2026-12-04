@@ -312,7 +312,9 @@ enum Checkpoints {
     /// plain ones are named). ANDROID_ID, which every app has, is not listed.
     static func describe(settings: [String: String]?) -> String {
         guard let settings else { return "which Settings values it keeps could not be read" }
-        let keys = settings.keys.map { $0.hasPrefix("!") ? (key: String($0.dropFirst()), deleted: true) : (key: $0, deleted: false) }
+        // With its types: without them this took the type checker half a second of every build.
+        let keys: [(key: String, deleted: Bool)] = settings.keys
+            .map { (k: String) -> (key: String, deleted: Bool) in k.hasPrefix("!") ? (String(k.dropFirst()), true) : (k, false) }
             .filter { $0.key != "secure/android_id" }.sorted { $0.key < $1.key }
         guard !keys.isEmpty else { return "it keeps no Settings values: none differs from the defaults" }
         let named = keys.filter { matches($0.key, "\\A[a-z]+(@[0-9]+)?/[A-Za-z0-9_.:-]{1,80}\\z") }.prefix(settingsListed)

@@ -1030,8 +1030,13 @@ final class ScreenMap: NSView {
         parts.append(String(format: "%.0f s", map.seconds))
         // A sign-in the walk met: said after the counts, with what to do about it.
         let wall = live ? SignInWall.find(map).note(kept: lastSignedIn) : nil
-        setSummary(map.apkName + "  ·  " + parts.joined(separator: "  ·  ") + (wall.map { "\n" + $0.replacingOccurrences(of: "\"Sign In Once…\"", with: "\"Sign In Once…\" in the sign-in menu").replacingOccurrences(of: "\"Sign In Again…\"", with: "\"Sign In Again…\" in the sign-in menu") } ?? "")
-                   + ((live ? relaunchNote : nil).map { "\n" + $0 } ?? ""), problem: wall != nil)
+        // In steps, with their types: as one expression it took the type checker 5 s of every build.
+        let wallLine: String = wall.map { (note: String) -> String in
+            "\n" + note.replacingOccurrences(of: "\"Sign In Once…\"", with: "\"Sign In Once…\" in the sign-in menu")
+                .replacingOccurrences(of: "\"Sign In Again…\"", with: "\"Sign In Again…\" in the sign-in menu")
+        } ?? ""
+        let relaunchLine: String = (live ? relaunchNote : nil).map { "\n" + $0 } ?? ""
+        setSummary(map.apkName + "  ·  " + parts.joined(separator: "  ·  ") + wallLine + relaunchLine, problem: wall != nil)
         let crashes = map.crashes.count
         crashChip.isHidden = crashes == 0
         crashChip.title = crashes == 1 ? "1 crash" : "\(crashes) crashes"

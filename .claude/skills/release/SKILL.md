@@ -5,7 +5,7 @@ description: Merge Greenroom's open pull requests, refresh the docs for what lan
 
 # Greenroom release
 
-One run: merge ready PRs, update stale docs, tag, wait for CI, publish. Do not stop to ask between steps; stop only at
+One run: merge ready PRs, update stale docs, tag, wait for the release and for CI (they run at once), publish. Do not stop to ask between steps; stop only at
 a **stop condition**. All the gh and git plumbing is in `scripts/release.sh` (read its header, not its body): call it
 instead of composing your own commands, and keep its output as the only thing you read.
 
@@ -56,24 +56,26 @@ from step 1 to decide, read only the files a change touches. Commit in the docs 
 ```bash
 scripts/release.sh tag VERSION
 ```
-It tags only a commit whose files have passed `build`: it says how that is known (a run on main, the pull request's
-own run on the same files, or only docs on top of one) and waits for the commit's run on main only when none of
-those holds (`scripts/release.sh ci` asks without tagging). It then creates the annotated tag `vVERSION` on
-`origin/main`, pushes it and watches `release.yml` (sign, DMG, notarize with the deltas made meanwhile, appcast,
-draft release; about 20 min, more when Mac runners are scarce). It exits 75 after ~9 minutes with the run still going:
-run `scripts/release.sh wait VERSION` (foreground, 10-minute timeout) until it reports success. **Never end the turn
-while the run is in progress**: a background watch would leave the draft unpublished.
+It creates the annotated tag `vVERSION` on `origin/main` and pushes it without waiting for main's CI (it refuses a
+commit whose run on main failed): the release is built while that runs, and a draft reaches nobody. It then waits for
+both: `release.yml` (sign, DMG, notarize with the smoke and the deltas made meanwhile, appcast, draft release; about
+18 min, more when Mac runners are scarce), and `build` passing on the tagged files, which it says how it knows (a run
+on main, the pull request's own run on the same files, or only docs on top of one; `scripts/release.sh ci` asks
+without tagging). It exits 75 after ~9 minutes with either still going: run `scripts/release.sh wait VERSION`
+(foreground, 10-minute timeout) until it reports both. **Never end the turn while either is in progress**: a
+background watch would leave the draft unpublished.
 **Stop** if the run fails: the script prints the failing log tail. Fix on a branch via PR if it is code or workflow;
 if it is a missing secret, tell the owner which (docs/RELEASING.md). Move the tag only after the fix is on main, and
 say you are moving an unpublished tag (`gh release delete vX.Y.Z` if a partial draft exists, then delete and re-push
-the tag).
+the tag). **Stop** too if `build` fails on the tagged files: the draft must not be published. A flake: run main's run
+again (`gh run rerun ID --failed`) and wait again; otherwise the same as a failed run: fix main, then move the tag.
 
 ## 6. Publish
 ```bash
 scripts/release.sh publish VERSION notes.md
 ```
-Checks the draft has the DMG, its SHA-256, the dSYM zip and a signed appcast carrying VERSION, publishes it with the
-notes, and checks the live update feed (`releases/latest/download/appcast.xml`) now serves VERSION. Installed copies
+Refuses files `build` has not passed. Checks the draft has the DMG, its SHA-256, the dSYM zip and a signed appcast
+carrying VERSION, publishes it with the notes, and checks the live update feed (`releases/latest/download/appcast.xml`) now serves VERSION. Installed copies
 update from that feed. Publishing also runs the `tap` job, which puts the version in the Homebrew cask
 (`aglose/homebrew-apksim`, `Casks/greenroom.rb`); check it with `gh run list --workflow release.yml --event release -L 1`.
 Re-read the notes against the privacy rule before running.

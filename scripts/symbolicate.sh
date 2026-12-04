@@ -17,7 +17,7 @@ usage() {
 [[ $# -ge 2 ]] || usage
 
 TMP=
-cleanup() { [[ -n "$TMP" ]] && rm -rf "$TMP"; }
+cleanup() { [[ -z "$TMP" ]] || rm -rf "$TMP"; }   # (an && here made every run with a .dSYM path exit 1)
 trap cleanup EXIT
 
 if [[ "$1" == "--release" ]]; then

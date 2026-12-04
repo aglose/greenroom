@@ -225,9 +225,9 @@ struct MapGit {
         guard Self.safe(profile) else { return [] }
         let prefix = "\(Self.namespace)/\(profile)/"
         let r = git(["for-each-ref", "--format=%(refname)", prefix])
-        return r.text.split(separator: "\n").map(String.init)
-            .filter { $0.hasPrefix(prefix) && !$0.hasPrefix(prefix + "tree/") }
-            .map { String($0.dropFirst(prefix.count)) }.sorted()
+        // `.map(String.init)`, with its many overloads, took the type checker most of a second of every build.
+        let refs: [String] = r.text.split(separator: "\n").map { String($0) }
+        return refs.filter { $0.hasPrefix(prefix) && !$0.hasPrefix(prefix + "tree/") }.map { String($0.dropFirst(prefix.count)) }.sorted()
     }
 
     // MARK: Share

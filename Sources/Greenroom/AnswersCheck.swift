@@ -35,8 +35,11 @@ enum AnswersCheck {
         }
         /// A screen of a tab: its own texts and buttons, then the tab bar every tab has.
         func tab(_ name: String, texts: Int, buttons: Int, x: Int) -> [ScreenNode] {
-            (0..<texts).map { node("\(name) text \($0)", $0 * 2 + x, x: x) } + (0..<buttons).map { node("\(name) button \($0)", $0 * 2 + 1 + x, click: true, x: x) }
-                + ["Home", "Classes", "Profile"].enumerated().map { node($1, 900 + $0, click: true) }
+            // Three arrays with their types: as one expression it took the type checker a second of every build.
+            let own: [ScreenNode] = (0..<texts).map { node("\(name) text \($0)", $0 * 2 + x, x: x) }
+            let pressable: [ScreenNode] = (0..<buttons).map { node("\(name) button \($0)", $0 * 2 + 1 + x, click: true, x: x) }
+            let bar: [ScreenNode] = ["Home", "Classes", "Profile"].enumerated().map { node($1, 900 + $0, click: true) }
+            return own + pressable + bar
         }
         typealias Sized = ScreenTree.Size
         func change(_ from: [ScreenNode], _ to: [ScreenNode]) -> ScreenTree.Change {

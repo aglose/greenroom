@@ -5,9 +5,9 @@
 #   scripts/release.sh version patch|minor|X.Y.Z   print the next version
 #   scripts/release.sh notes VERSION          draft release notes (one bullet per merged PR) on stdout
 #   scripts/release.sh ci [SHA]               whether `build` has passed on a commit's files (origin/main by default), and how that is known
-#   scripts/release.sh tag VERSION            tag origin/main once its CI is green, push the tag, wait for the release run
-#   scripts/release.sh wait VERSION           keep waiting for the release run (tag exits 75 when it outlasts one call)
-#   scripts/release.sh publish VERSION FILE   check the draft's assets, publish it with FILE as notes, check the feed
+#   scripts/release.sh tag VERSION            tag origin/main, push the tag, wait for the release run and for `build` on its files
+#   scripts/release.sh wait VERSION           keep waiting for both (tag exits 75 when they outlast one call)
+#   scripts/release.sh publish VERSION FILE   refuse files `build` has not passed, check the draft's assets, publish it with FILE as notes, check the feed
 # Needs gh (logged in) and git. Never changes the checkout: it only fetches, tags origin/main and calls gh.
 set -euo pipefail
 
@@ -74,21 +74,47 @@ notes() {
   echo; echo "Group these under Added / Changed / Fixed by hand."
 }
 
+# Waits for the release run of TAG and for `build` on the tagged commit's files, which run at the same time: returns
+# when both have passed, dies when either fails, exits 75 when they outlast one call. It prints a line only when
+# something changes.
 wait_run() {
-  local tag=$1 id="" start=$SECONDS
+  local tag=$1 id="" start=$SECONDS sha
+  git fetch -q origin --tags
+  sha=$(git rev-parse -q --verify "$tag^{commit}") || die "no tag $tag"
   while [[ -z $id ]]; do
     id=$(gh run list --repo "$REPO" --workflow release.yml --branch "$tag" --limit 1 --json databaseId -q '.[0].databaseId // empty')
     [[ -n $id ]] || { (( SECONDS - start < 120 )) || die "no release run for $tag after 2 minutes"; sleep 10; }
   done
   echo "release run $id: https://github.com/$REPO/actions/runs/$id"
+  local built='' ci=2 line said='' since=''
   while :; do
-    read -r st con < <(gh run view "$id" --repo "$REPO" --json status,conclusion -q '"\(.status) \(.conclusion)"')
-    if [[ $st == completed ]]; then
-      if [[ $con == success ]]; then echo "release run succeeded"; return 0; fi
-      gh run view "$id" --repo "$REPO" --log-failed | tail -60
-      die "release run $con (see log tail above)"
+    if [[ -z $built ]]; then
+      read -r st con < <(gh run view "$id" --repo "$REPO" --json status,conclusion -q '"\(.status) \(.conclusion)"')
+      if [[ $st == completed ]]; then
+        if [[ $con != success ]]; then
+          gh run view "$id" --repo "$REPO" --log-failed | tail -60
+          die "release run $con (see log tail above)"
+        fi
+        echo "release run succeeded"; built=1
+      fi
     fi
-    if (( SECONDS - start > WAIT_CAP )); then echo "still running; call: scripts/release.sh wait $tag"; exit 75; fi
+    if (( ci != 0 )); then
+      ci=0; line=$(ci_state "$sha") || ci=$?
+      [[ $line == "$said" ]] || { echo "$line"; said=$line; }
+      # A run no Mac took is started again by rerun-lost.yml within a minute or two, and GitHub takes a moment to
+      # start a run for a fresh push: neither is an answer yet.
+      if [[ $ci == 1 && $line == *cancelled* ]] || [[ $ci == 2 && $line == *"no run on main"* ]]; then
+        since=${since:-$SECONDS}
+        if (( SECONDS - since > 300 )); then ci=1; else ci=2; fi
+      else since=; fi
+      (( ci != 1 )) || die "build has not passed on $tag's files: its draft must not be published. A flake: run main's run again (gh run rerun ID --failed) once nothing newer runs on main, then wait again; otherwise fix main, delete the draft and the tag, and tag the fix."
+    fi
+    if [[ -n $built ]] && (( ci == 0 )); then echo "$tag is built, and build has passed on its files"; return 0; fi
+    if (( SECONDS - start > WAIT_CAP )); then
+      local left=; [[ -n $built ]] || left=" the release run"; (( ci == 0 )) || left+="${left:+ and} build on its files"
+      echo "still going:$left; call: scripts/release.sh wait $tag"
+      exit 75
+    fi
     sleep 30
   done
 }
@@ -127,24 +153,46 @@ proven() { # SHA [DEPTH]
   return 1
 }
 
+# Where `build` stands on the files of commit SHA, in one line. Returns 0 when they have passed (`proven` says how
+# that is known); 1 when they have not and will not by themselves: the commit's run on main failed, or was cancelled
+# (a newer push to main cancels it, ci.yml's concurrency; rerun-lost.yml starts one no Mac took again); 2 while that
+# run is queued or going, or GitHub has not started it yet.
+ci_state() { # SHA
+  local sha=$1 short how; short=$(git rev-parse --short "$sha")
+  how=$(proven "$sha") && { echo "$how" | tail -1; return 0; }
+  local id st con
+  read -r id st con < <(gh run list --repo "$REPO" --workflow ci.yml --commit "$sha" --branch main --event push --limit 1 \
+    --json databaseId,status,conclusion -q '.[0] | "\(.databaseId // "-") \(.status // "-") \(.conclusion // "-")"')
+  if [[ ${id:--} == - ]]; then echo "$short: no run on main for it yet"; return 2; fi
+  local url="https://github.com/$REPO/actions/runs/$id"
+  if [[ $st != completed ]]; then echo "$short: its run on main is $st: $url"; return 2; fi
+  if [[ $con == success ]]; then echo "$short: ci passed on main"; return 0; fi   # it ended between the two questions
+  echo "$short: its run on main ended $con: $url"; return 1
+}
+
 ci() {
   git fetch -q origin
   local sha; sha=$(git rev-parse "${1:-origin/main}^{commit}")
-  proven "$sha" || { echo "$(git rev-parse --short "$sha"): not known to have passed build; tag waits for its run on main"; return 1; }
+  local s=0; ci_state "$sha" || s=$?
+  (( s != 2 )) || echo "tag builds the release alongside that run, and publish waits for it"
+  return $s
 }
 
+# The release is built while main's CI runs, not after it: a draft reaches nobody, and publish refuses files that
+# `build` has not passed. Waiting first put main's CI (20 to 37 minutes) in front of the release run (about 18) in
+# five of the nine releases from v0.22.0 to v0.30.0: two pull requests merged in a row leave a tree that no pull
+# request's run has seen, so only main's own run proves it.
 tag_release() {
   local v=${1:?VERSION}; [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION is X.Y.Z, no leading v"
   git fetch -q origin --tags
   git rev-parse -q --verify "refs/tags/v$v" >/dev/null && die "v$v exists already"
   local sha; sha=$(git rev-parse origin/main)
   echo "== CI for main ($(git rev-parse --short "$sha"))"
-  if ! proven "$sha"; then
-    echo "waiting for its run on main"
-    local id; id=$(gh run list --repo "$REPO" --workflow ci.yml --commit "$sha" --limit 1 --json databaseId -q '.[0].databaseId // empty')
-    [[ -n $id ]] || die "no ci run for main's head yet; try again in a minute"
-    gh run watch "$id" --repo "$REPO" --exit-status --interval 30 >/dev/null || die "CI on main failed: gh run view $id --log-failed"
-  fi
+  local line s=0; line=$(ci_state "$sha") || s=$?
+  echo "$line"
+  # A cancelled run is started again (see wait_run), so only a failed one stops the tag.
+  if (( s == 1 )) && [[ $line != *cancelled* ]]; then die "build has not passed on main's head: fix main first"; fi
+  (( s == 0 )) || echo "the release builds alongside it; wait and publish wait for it to pass"
   git tag -a "v$v" "$sha" -m "Greenroom $v"
   git push origin "v$v"
   wait_run "v$v"
@@ -153,6 +201,11 @@ tag_release() {
 publish() {
   local v=${1:?VERSION} file=${2:?notes file} tag="v$1"
   grep -q TODO "$file" && die "$file still has a TODO: finish the notes"
+  git fetch -q origin --tags
+  local sha; sha=$(git rev-parse -q --verify "$tag^{commit}") || die "no tag $tag"
+  local s=0; ci_state "$sha" || s=$?
+  (( s != 2 )) || die "build has not finished on $tag's files: scripts/release.sh wait $v first"
+  (( s == 0 )) || die "build has not passed on $tag's files: its draft must not be published"
   [[ $(gh release view "$tag" --repo "$REPO" --json isDraft -q .isDraft) == true ]] || die "$tag is not a draft"
   local assets; assets=$(gh release view "$tag" --repo "$REPO" --json assets -q '.assets[].name')
   for pat in "^Greenroom-$v\.dmg$" "^Greenroom-$v\.dmg\.sha256$" "dSYM\.zip$" "^appcast\.xml$"; do
