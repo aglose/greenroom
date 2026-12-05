@@ -2202,8 +2202,21 @@ def restarts(expect):
             except OSError:
                 return
             time.sleep(0.1)
-    shims, app = [], subprocess.Popen([program, "--background", "--agent-check"], stdout=open(root + "/app.log", "w"), stderr=subprocess.STDOUT, env=env)
+    shims, app = [], None
     try:
+        # A harness connecting while Greenroom is closed gets its handshake and tools at once without starting the app.
+        cold = Shim(); shims.append(cold)
+        began = time.time()
+        cold_hi = cold.hello()
+        cold_disc = cold.rpc("server/discover")
+        cold_tools = cold.rpc("tools/list").get("result", {}).get("tools", [])
+        cold_ping = cold.rpc("ping")
+        cold_took = time.time() - began
+        expect("handshake while the app is closed answers at once and does not start it",
+               "instructions" in cold_hi.get("result", {}) and "supportedVersions" in cold_disc.get("result", {})
+               and len(cold_tools) > 10 and cold_ping.get("result") == {} and cold_took < 2 and starts() == 0,
+               f"{cold_took:.2f} s, starts={starts()}: {cold_hi}")
+        app = subprocess.Popen([program, "--background", "--agent-check"], stdout=open(root + "/app.log", "w"), stderr=subprocess.STDOUT, env=env)
         for _ in range(600):
             if app_pid():
                 break
@@ -2302,7 +2315,7 @@ def restarts(expect):
         pid = app_pid()
         if pid and pid != os.getpid():
             quit_app(pid)
-        if app.poll() is None:
+        if app is not None and app.poll() is None:
             app.kill()
         remove(root)
 

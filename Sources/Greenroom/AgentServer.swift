@@ -766,11 +766,12 @@ enum AgentShim {
             p.executableURL = URL(fileURLWithPath: checkStart)
         } else if bundle.pathExtension == "app" {
             p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-            p.arguments = ["-g", bundle.path]
+            p.arguments = ["-g", bundle.path, "--args", "--background"]
         } else if Engine.isBareOnThePersonsState {
             return   // it would only refuse (`absence` says so)
         } else {
             p.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])   // a development build: the bare executable
+            p.arguments = ["--background"]
         }
         p.standardOutput = FileHandle.nullDevice   // the protocol's, in a shim
         p.standardError = FileHandle.nullDevice
@@ -785,7 +786,7 @@ enum AgentShim {
     /// here would be an ordinary one on the person's real state folder, left running after the check. It waits for the
     /// check's copy instead, unless it is given a way to start it. `dead`: an endpoint nothing listens at (a copy that
     /// was killed leaves it, and its process id may be another program's by now).
-    static func reach(by deadline: Date, not dead: Endpoint? = nil) -> Reached {
+    static func reach(by deadline: Date, not dead: Endpoint? = nil, launch: Bool = true) -> Reached {
         // A bare build does not start the app on the person's own state (`start`): there is then no one to wait
         // for, beyond the moment an app that is open may take to publish again.
         let none = checkStart == nil && bundle.pathExtension != "app" && Engine.isBareOnThePersonsState
@@ -793,7 +794,7 @@ enum AgentShim {
         while true {
             if let e = endpoint(), e.token != dead?.token { firstStart = nil; return .app(e) }
             let left = Departure.read()
-            if !Engine.agentCheck || checkStart != nil, left?.holds != true, isWhole { start() }
+            if launch, !Engine.agentCheck || checkStart != nil, left?.holds != true, isWhole { start() }
             if Date() >= deadline || (none && left?.recent != true && Date() >= patience) { return .none(absence(left)) }
             Thread.sleep(forTimeInterval: 0.1)
         }
@@ -844,19 +845,19 @@ enum AgentShim {
 
     /// One message to the running app, which is started if it is not open. Sent again only when the first time cannot
     /// have done anything: the app never had it, refused it, or quit under a message that only reads.
-    static func deliver(_ body: Data, _ message: [String: Any]?, cwd: String? = nil, call: String? = nil, timeout: TimeInterval, patience: TimeInterval = patience) -> Delivered {
+    static func deliver(_ body: Data, _ message: [String: Any]?, cwd: String? = nil, call: String? = nil, timeout: TimeInterval, patience: TimeInterval = patience, launch: Bool = true) -> Delivered {
         var dead: Endpoint?
         var why = "\(Variant.name) is not running and could not be started"
         for _ in 0..<2 {
             let e: Endpoint
-            switch reach(by: Date().addingTimeInterval(patience), not: dead) {
+            switch reach(by: Date().addingTimeInterval(patience), not: dead, launch: launch) {
             case .app(let up): e = up
             case .none(let absence): return .absent(absence)
             }
             let posted = send(body, to: e, cwdOverride: cwd, call: call, timeout: timeout)
             switch posted {
             case .answered(200, _), .answered(202, _): break
-            default: Thread.sleep(forTimeInterval: 0.5)   // the app may be just quitting: then it is gone by now
+            default: if launch { Thread.sleep(forTimeInterval: 0.5) }   // the app may be just quitting: then it is gone by now
             }
             switch posted {
             case .answered(200, let data): return .answer(data, from: e.pid)
@@ -1068,19 +1069,20 @@ enum AgentShim {
                 if let data = try? JSONSerialization.data(withJSONObject: answer.merging(["jsonrpc": "2.0", "id": id]) { $1 }) { say(data) }
             }
             // A harness that gets no answer, or an error, to its first messages gives the server up for the whole
-            // session. So these are answered here when there is no app to: they say the same whoever does.
+            // session, and every agent sends them at startup whether it ever calls a tool or not. When the app is
+            // open, forward to it; when it is not, answer here without starting the app — only a call starts it.
             let introduces = AgentServer.handshake(method, params) != nil
             if method == "initialize" { state.lock(); hello = body; state.unlock() }
             let key = callKey(id)
             let one = {
                 state.lock()
                 // Calls made together wait for one app: once one has waited in vain, the others do not wait as long.
-                let patience = introduces ? 5 : Date().timeIntervalSince(absent) < 5 ? 1 : AgentShim.patience
+                let patience: TimeInterval = introduces ? 0 : Date().timeIntervalSince(absent) < 5 ? 1 : AgentShim.patience
                 state.unlock()
                 let progress = method == "tools/call" ? (params["_meta"] as? [String: Any])?["progressToken"] : nil
                 let watcher = progress.flatMap { token in key.map { Progress(token: token, call: $0) } }
                 watcher?.start()
-                let delivered = deliver(body, message, call: method == "tools/call" ? key : nil, timeout: introduces ? 10 : timeout(for: message), patience: patience)
+                let delivered = deliver(body, message, call: method == "tools/call" ? key : nil, timeout: introduces ? 10 : timeout(for: message), patience: patience, launch: !introduces)
                 watcher?.stop()
                 state.lock()
                 if case .absent = delivered { if patience == AgentShim.patience { absent = Date() } } else { absent = .distantPast }
