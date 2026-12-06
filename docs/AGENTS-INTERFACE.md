@@ -116,9 +116,10 @@ at user scope left by an earlier build and offers to remove it. Its server instr
 Greenroom Debug, the development build of Greenroom itself. Use it only when asked to test the debug build; for
 testing an Android app use the greenroom server."
 
-`Greenroom --mcp` holds no simulators itself. It passes each message to the running app, starting Greenroom in
-the background if it is not open, so what an agent launches appears in the window and what the person opened is
-there for the agent.
+`Greenroom --mcp` holds no simulators itself. It answers `initialize`, `server/discover`, `tools/list` and `ping`
+itself when the app is not open (connecting an agent never starts Greenroom until a tool is called), and passes tool
+calls to the running app, starting Greenroom in the background if it is not open, so what an agent launches appears in
+the window and what the person opened is there for the agent.
 
 **When Greenroom restarts or updates.** `Greenroom --mcp` outlives the app: it finds the next one by itself, so the
 agent's connection stays. Meanwhile it answers `initialize`, `server/discover`, `tools/list` and `ping` itself (an
