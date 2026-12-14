@@ -21,6 +21,9 @@ final class BuildJob {
     /// is that commit's, not the session's once it has moved on (issue 248: a CI run cancelled because a newer push
     /// superseded it was shown as the newer commit's failure).
     fileprivate(set) var sha: String
+    /// The session's head when it was asked for: the row may not have caught up with a commit the tree has when
+    /// the job starts, and its failure is shown against either.
+    let askedSHA: String
     private(set) var state: State = .queued
     private(set) var lines: [String] = []
     let started = Date()
@@ -56,6 +59,7 @@ final class BuildJob {
         self.recipeName = recipeName
         self.source = Recipe.source(ofRecipeNamed: recipeName)
         self.sha = session.head
+        self.askedSHA = session.head
         self.recipe = recipe
         self.module = workspace.module ?? ""
         self.variant = workspace.variant
@@ -74,7 +78,7 @@ final class BuildJob {
     var failure: String? { if case .failed(let why) = state { return why }; return nil }
     var shortSHA: String { String(sha.prefix(7)) }
     /// Whether it builds the commit `head`: a job whose commit is not known is taken to.
-    func builds(_ head: String) -> Bool { sha.isEmpty || head.isEmpty || sha == head }
+    func builds(_ head: String) -> Bool { sha.isEmpty || head.isEmpty || sha == head || askedSHA == head }
     /// Its failure, when it is one of the session's commit as it is now: a failure of a commit the session has moved
     /// on from is kept in its log and in Jobs, and turns nothing red.
     func failure(at head: String) -> String? { builds(head) ? failure : nil }
