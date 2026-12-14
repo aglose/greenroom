@@ -60,7 +60,7 @@ fi
 #   kind: plain   --NAME-check
 #         dir     --NAME-check DIR                               no window; state, if any, in DIR
 #         state   --agent-check --NAME-check, GREENROOM_STATE    no window
-#         view    --NAME-check DIR                               a window of its own, no engine
+#         view    --background --NAME-check DIR                  a window of its own, no engine
 #         win     --background --NAME-check DIR                  the app's window, no engine; state in DIR
 #         winst   --background --agent-check --NAME-check DIR, GREENROOM_STATE
 #         apk     --background --NAME-check DIR APK              the app's window and the engine; state in DIR
@@ -249,7 +249,7 @@ for row in $CHECKS; do
     plain)  cmd=("$BIN" "$flag") ;;
     dir)    cmd=("$BIN" "$flag" "$dir") ;;
     state)  cmd=("$BIN" --agent-check "$flag") ;;
-    view)   cmd=("$BIN" "$flag" "$dir") ;;
+    view)   cmd=("$BIN" --background "$flag" "$dir") ;;
     win)    cmd=("$BIN" --background "$flag" "$dir") ;;
     winst)  cmd=("$BIN" --background --agent-check "$flag" "$dir") ;;
     apk)    cmd=("$BIN" --background "$flag" "$dir" "$app" ${extra[@]+"${extra[@]}"}) ;;

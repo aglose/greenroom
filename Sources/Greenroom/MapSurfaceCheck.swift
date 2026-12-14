@@ -1,6 +1,6 @@
 import AppKit
 
-/// `Greenroom --map-surface-check DIR`: the map's renderer (MapSurface) on made-up maps (MapFixtures), in a window of
+/// `Greenroom --background --map-surface-check DIR`: the map's renderer (MapSurface) on made-up maps (MapFixtures), in a window of
 /// its own, with no workbench and no simulator. On the 2,000-screen pair it sweeps the magnification from the whole
 /// map to 8x, pans at four details and zooms all the way in and out, driven by the display link; it counts the layers
 /// alive at every step, times the scroll handler with `CACurrentMediaTime` (culling, paths and Core Animation's commit
@@ -163,7 +163,7 @@ enum MapSurfaceCheck {
             window.contentView = scroll
             window.center()
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate()
+            if !CommandLine.arguments.contains("--background") { NSApp.activate() }   // behind the app the person types in
         }
 
         func expect(_ good: Bool, _ what: String) {

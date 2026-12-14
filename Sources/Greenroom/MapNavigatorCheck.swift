@@ -1,6 +1,6 @@
 import AppKit
 
-/// `Greenroom --map-navigator-check DIR`: getting around the map (MapNavigator) on made-up maps (MapFixtures), in a
+/// `Greenroom --background --map-navigator-check DIR`: getting around the map (MapNavigator) on made-up maps (MapFixtures), in a
 /// window of its own, with no simulator. On the 500-screen "mixed" pair it checks what opens (the changed screens and
 /// their one-step neighbours, the rest folded), the filters' counts against the comparison's, search, folding a group
 /// and opening it again, the removed screen, the minimap and the keys. On the 2,000-screen pair it times opening from a
@@ -38,7 +38,7 @@ enum MapNavigatorCheck {
             window.contentView = nav
             window.center()
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate()
+            if !CommandLine.arguments.contains("--background") { NSApp.activate() }   // behind the app the person types in
         }
 
         func expect(_ good: Bool, _ what: String) {

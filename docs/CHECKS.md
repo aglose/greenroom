@@ -41,7 +41,8 @@ By hand, the forms are (EXE is `.build/debug/Greenroom`, ENGINE and APK as in AG
 
 ```bash
 EXE --<name>-check                                                      # plain
-EXE --<name>-check DIR                                                  # dir, view
+EXE --<name>-check DIR                                                  # dir
+EXE --background --<name>-check DIR                                     # view
 GREENROOM_ENGINE=ENGINE EXE --background --<name>-check DIR APK         # apk
 GREENROOM_STATE=DIR/state EXE --background --agent-check --<name>-check DIR   # agent
 ```

@@ -29,7 +29,10 @@ scripts/bundle.sh --check                 # the release build and every check CI
 - `build` runs in a VM on the owner's Mac when that is free, and on GitHub's Macs when it is not
   (docs/MAC-RUNNER.md). The two have different Xcodes; a release is always built on GitHub's.
 - Every debug build shares one bundle id and one state folder. Quit the Greenroom Debug that is running before
-  opening another, and open the new one yourself.
+  opening another, and open the new one yourself, behind the window the owner is typing in:
+  `open -g "build/Greenroom Debug.app"`. Anything you start to try a change stays in the background: `open -g` for an
+  app, `--background` for the executable, and no `osascript ... activate`. Taking the keyboard from the owner breaks
+  what they are writing in another window.
 - Run `scripts/bundle.sh --check` on a commit in a throwaway `git clone --local`, never in the checkout being
   edited: a source that changes during the build fails it.
 

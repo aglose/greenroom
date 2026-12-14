@@ -5,7 +5,7 @@ import SwiftUI
 /// made-up person: a mark finds its node again and follows it, a path goes on when its step is done, and following
 /// asks the engine only when the picture changed. Then where the outline and the note are put. No window, no engine.
 ///
-/// `Greenroom --highlight-check DIR` goes on to draw every kind of mark over a made-up phone in a window of its own
+/// `Greenroom --background --highlight-check DIR` goes on to draw every kind of mark over a made-up phone in a window of its own
 /// and saves the pictures to DIR, for a person to look at.
 enum HighlightCheck {
     static func run(dir: URL?) -> Never {
@@ -610,7 +610,7 @@ enum HighlightCheck {
             window.contentView = content
             window.center()
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate()
+            if !CommandLine.arguments.contains("--background") { NSApp.activate() }   // behind the app the person types in
             stage.model = world.model
             NotificationCenter.default.addObserver(forName: Highlights.changed, object: nil, queue: .main) { [weak self] _ in self?.stage.sync() }
         }

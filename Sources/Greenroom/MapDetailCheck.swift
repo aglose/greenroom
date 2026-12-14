@@ -1,6 +1,6 @@
 import AppKit
 
-/// `Greenroom --map-detail-check DIR`: the detail column (MapDetail) and the time strip (MapTimeline) on a history of
+/// `Greenroom --background --map-detail-check DIR`: the detail column (MapDetail) and the time strip (MapTimeline) on a history of
 /// six made-up snapshots, in a window, with no simulator. The history is `MapFixtures.make` with the mutations applied
 /// one after another (restyle, retext, restructure, add, remove with retarget); each blob is a small picture drawn from
 /// its name. It checks the words and lists of each kind of change, the difference picture, the filmstrip's frames, the
@@ -89,7 +89,7 @@ enum MapDetailCheck {
             window.contentView = content
             window.center()
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate()
+            if !CommandLine.arguments.contains("--background") { NSApp.activate() }   // behind the app the person types in
         }
 
         func expect(_ good: Bool, _ what: String) {
