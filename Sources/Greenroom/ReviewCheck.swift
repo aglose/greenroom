@@ -924,6 +924,50 @@ enum ReviewCheck {
             CIWatch.enabled = true
             CIWatch.now = { Date() }
 
+            // A build that runs out of time gives its job's id, and jobs with action wait answers how that job ended,
+            // also when it ended between the two calls, without running the recipe again (#245: a second build call
+            // after the first had failed started the recipe once more). A stand-in recipe counts its runs and waits
+            // for a file that says how to end.
+            let slowRuns = base.appendingPathComponent("slow-runs.txt"), slowGo = base.appendingPathComponent("slow-go")
+            let slowRecipe = base.appendingPathComponent("slow-recipe.sh")
+            try? """
+                #!/bin/sh
+                echo run >> "\(slowRuns.path)"
+                while [ ! -e "\(slowGo.path)" ]; do sleep 0.2; done
+                if [ "$(cat "\(slowGo.path)")" = fail ]; then echo "error: made-up failure for the check"; exit 3; fi
+                cp "\(fake.path)" "$GREENROOM_OUT"
+
+                """.write(to: slowRecipe, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: slowRecipe.path)
+            if let i = sessions.workspaces.firstIndex(where: { $0.root.path == repo.path }) { sessions.workspaces[i].recipes["slow"] = Recipe(executable: slowRecipe.path) }
+            func slowRunCount() -> Int { ((try? String(contentsOf: slowRuns, encoding: .utf8)) ?? "").split(separator: "\n").count }
+            for outcome in ["built", "fail"] {
+                guard let s = row("total-rounding") else { expect(false, "the session to build"); finish() }
+                try? fm.removeItem(at: slowRuns); try? fm.removeItem(at: slowGo)
+                said = await tool("build", ["recipe": "slow", "timeout_s": 10], as: author, in: s)
+                let id = said.range(of: "as job [0-9a-f]{8}\\.", options: .regularExpression).map { String(said[$0].dropFirst(7).dropLast()) } ?? ""
+                expect(said.hasPrefix("error: still building after 10 s: the slow build goes on in Greenroom as job ") && !id.isEmpty
+                       && said.contains("call jobs with action wait and job \(id)"), "a build out of time says its job's id and how to wait for it: \(said)")
+                if outcome == "built" {
+                    said = await tool("jobs", ["action": "wait", "job": id, "timeout_s": 1], as: author, in: s)
+                    expect(said.hasPrefix("error: job \(id) is not over after 1 s: \(id) build running"), "a wait that runs out of time says the job goes on: \(said)")
+                }
+                try? outcome.write(to: slowGo, atomically: true, encoding: .utf8)
+                _ = await wait("the slow build to end", 30) { sessions.buildQueue.job(for: s)?.isActive == false }
+                said = await tool("jobs", ["action": "wait", "job": id, "timeout_s": 5], as: author, in: s)
+                if outcome == "built" {
+                    expect(said.hasPrefix("built ") && said.contains("with the slow recipe"), "waiting for a build that ended meanwhile answers its build at once: \(said)")
+                } else {
+                    expect(said.hasPrefix("error: build failed (slow recipe): ") && said.contains("made-up failure for the check"),
+                           "... and a failed one its reason and the log's error lines: \(said)")
+                }
+                expect(slowRunCount() == 1 && sessions.buildQueue.job(for: s)?.isActive == false, "the recipe ran once, and nothing was started again (\(outcome)): \(slowRunCount()) run(s)")
+            }
+            said = await tool("jobs", ["action": "wait", "job": "ffffffff"], as: author, in: row("total-rounding") ?? total2)
+            expect(said.hasPrefix("error: no job ffffffff in Greenroom: it was never queued, or it ended long enough ago to be dropped"), "a job that is not there is said to be missing or expired: \(said)")
+            expect(AgentTools.waits("jobs", ["action": "wait"]) && !AgentTools.waits("jobs", [:]) && AgentTools.readsOnly("jobs", ["action": "wait"]),
+                   "jobs wait runs beside the other tools, and only reads")
+
             Merger.answerForCheck = nil
             LoginEnvironment.override = nil
             WorkStore.now = { Date() }
