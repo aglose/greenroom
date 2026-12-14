@@ -46,6 +46,9 @@ final class BuildJob {
     fileprivate var taskCounts: String?
     /// A sandbox the remote recipe made from a template (it says so in a line of its log).
     fileprivate(set) var createdSandbox: String?
+    /// The worktree had changes that were not committed when it started: what it built is then no commit's, and
+    /// whether its result still stands is told by when the sources last changed (HeadStatus.swift, #250).
+    fileprivate(set) var dirty = false
     /// Pull request metadata associated with this session at launch time, if any.
     fileprivate var prNumber: Int?
     fileprivate var prTitle: String?
@@ -199,6 +202,7 @@ final class Builds {
             if !sha.isEmpty { job.sha = sha }
             let ref = state?.branch ?? hint?.branch ?? ""
             let dirty = state?.dirty ?? true   // not read is not clean: a build filed as its commit's would stand for it (issue 244)
+            job.dirty = dirty
             var extra = job.extra
             if let slug = await GitHubRemote.repoSlug(for: wt) { extra["GREENROOM_REPO_SLUG"] = slug }
             let rj = RecipeJob(worktree: wt, repo: job.workspace, ref: ref, sha: sha, dirty: dirty, module: job.module, variant: job.variant, out: job.out,

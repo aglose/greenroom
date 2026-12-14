@@ -70,9 +70,13 @@ extension SessionsController {
         return "\(s / 86_400) d"
     }
 
-    /// What a card's last line says: why the session is in its group, and for how long.
-    func attentionLine(for s: Session, _ state: AttentionState) -> String {
+    /// What a card's last line says: why the session is in its group, and for how long. While its commit's APK is
+    /// on the way or failed, that is what it says, with the commit, in the words the stage and the panel use (#250).
+    /// `headline`, `steps`: the session's and its loop's, when the caller has them already.
+    func attentionLine(for s: Session, _ state: AttentionState, headline: SessionHeadline? = nil, steps: [LoopStep]? = nil) -> String {
         let now = WorkStore.now()
+        let head = headline == nil ? headStatus(for: s) : nil
+        if let card = (headline ?? head.map { self.headline(for: s, state, $0) })?.card { return card }
         let age = since(s).map { Self.short(now.timeIntervalSince($0)) }
         switch state.group {
         case .ready, .needs:
@@ -80,7 +84,7 @@ extension SessionsController {
             return state.line + " · " + age + " ago"
         case .working:
             // The step of the loop it is in, when one is under way.
-            let going = loop(for: s).first { $0.state == .going && $0.name != "Review" }
+            let going = (steps ?? loop(for: s, head: head)).first { $0.state == .going && $0.name != "Review" }
             let what = going.map { $0.detail.isEmpty ? state.line : "\($0.name): \($0.detail)" } ?? state.line
             guard let age, age != "just now" else { return what }
             return what + " · " + age
@@ -109,12 +113,16 @@ extension SessionsController {
         let simMuted = liveSim?.audio?.rawValue ?? ""
         let simKind = liveSim.map(Self.deviceKindLabel) ?? ""
         let taken = workbench?.review.isTaken(s) == true ? "t" : ""
-        let driving = facts(for: s).calls ? "d" : ""
+        let head = headStatus(for: s)
+        let headline = headline(for: s, state, head)
+        let facts = facts(for: s, head: head)
+        let driving = facts.calls ? "d" : ""
         let selected = liveSim != nil && liveSim === workbench?.selected
         let mark = Self.mark(for: s.displayAgent)
-        let steps: String = loop(for: s).map { $0.state.rawValue + $0.detail }.joined(separator: ",")
+        let loop = loop(for: s, head: head, facts: facts)
+        let steps: String = loop.map { $0.state.rawValue + $0.detail }.joined(separator: ",")
         let shortcut: String = shortcutIndex(for: s).map(String.init) ?? ""
-        var parts: [String] = [s.title, mark?.letters ?? "", mark?.name ?? "", attentionWhere(s), attentionLine(for: s, state)]
+        var parts: [String] = [s.title, mark?.letters ?? "", mark?.name ?? "", attentionWhere(s), attentionLine(for: s, state, headline: headline, steps: loop), headline.kind.rawValue]
         parts += ["\(state.group.rawValue)", steps, sim, simMuted, simKind, taken, driving, jobKey, evidence.badgeKey(for: s)]
         parts += [selected ? "sel" : "", shortcut, s.prURL?.absoluteString ?? ""]
         return parts.joined(separator: "\u{1f}")
@@ -154,9 +162,12 @@ extension SessionsController {
         let liveSim = simulator(for: s) ?? s.simulator
         let selected = liveSim != nil && liveSim === workbench?.selected
         let isTaken = workbench?.review.isTaken(s) ?? false
-        let isDriving = facts(for: s).calls
+        let head = headStatus(for: s)
+        let headline = headline(for: s, state, head)
+        let facts = facts(for: s, head: head)
+        let isDriving = facts.calls
         let hasAgent = isTaken || isDriving || s.displayAgent != nil
-        let steps = loop(for: s)
+        let steps = loop(for: s, head: head, facts: facts)
 
         // Line 1: the harness's mark, the task's title, a running build, the key that picks the row.
         var header: [NSView] = []
@@ -277,15 +288,17 @@ extension SessionsController {
         pips.steps = steps
         pips.setContentHuggingPriority(.required, for: .horizontal)
         pips.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // The line's colour goes with what it says: the commit's build, when that is what it says.
+        let said = headline.card != nil
         let tone: NSColor
-        switch state.tone {
+        switch said ? headline.tone : state.tone {
         case .ok: tone = Design.accent
         case .bad: tone = Design.record
         case .warn: tone = Design.warning
         case .go: tone = Attention.working.color
         case .plain: tone = .secondaryLabelColor
         }
-        let why = Self.line(attentionLine(for: s, state), size: 10.5, weight: state.group == .quiet ? .regular : .medium, color: tone)
+        let why = Self.line(attentionLine(for: s, state, headline: headline, steps: steps), size: 10.5, weight: state.group == .quiet && !said ? .regular : .medium, color: tone)
         let lineRow = NSStackView(views: [pips, why])
         lineRow.orientation = .horizontal
         lineRow.alignment = .centerY

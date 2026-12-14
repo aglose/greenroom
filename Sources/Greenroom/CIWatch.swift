@@ -29,6 +29,9 @@ final class CIWatch {
     struct Entry: Equatable {
         var sha: String
         var runs: [Run] = []
+        /// The commit's runs of other workflows than the one set for the repository's APK: its other checks, counted
+        /// beside the APK's in the Session panel and nowhere else (HeadStatus.swift, #250).
+        var others: [Run] = []
         /// When the commit was first seen pushed, and when GitHub was last asked.
         var first: Date
         var asked: Date?
@@ -60,6 +63,12 @@ final class CIWatch {
 
     private unowned let sessions: SessionsController
     private(set) var entries: [String: Entry] = [:]
+    /// What was known of the commit a session was at before the one it is at now, when that had runs: its last
+    /// previous build, which the Session panel lists as superseded. One a session, and never asked about again.
+    private(set) var superseded: [String: Entry] = [:]
+    /// The repositories found to have fetched a CI build before, by their root's path: each one's history of builds
+    /// is read from disk once, and a CI build filed later is noted as it comes (`noteFetched`).
+    private var fetchedBefore: [String: Bool] = [:]
     private var asking = Set<String>()
     private var timer: Timer?
     var onChange: (() -> Void)?
@@ -127,6 +136,12 @@ final class CIWatch {
         return mine.isEmpty ? runs : mine
     }
 
+    /// The runs that do not count: the commit's other checks, when the set workflow has runs of its own.
+    static func others(_ runs: [Run], workflow: String) -> [Run] {
+        let mine = Set(counted(runs, workflow: workflow).map(\.id))
+        return runs.filter { !mine.contains($0.id) }
+    }
+
     /// Whether a session is one to ask GitHub about now.
     private func due(_ s: Session, now: Date) -> Bool {
         let path = s.worktree.path
@@ -134,9 +149,13 @@ final class CIWatch {
         // The base branch is nobody's work in progress (Keep main built looks after it).
         if let base = sessions.workspace(of: s)?.baseRef, branch == base || base.hasSuffix("/" + branch) { return false }
         guard let e = entries[path], e.sha == s.head else { return true }
-        if e.over { return false }
+        // The other checks are counted beside an APK that is waited for or failed, and nowhere else: they are asked
+        // about after the APK's own runs only when those failed, and for half an hour at most (a run that waits for
+        // someone's approval never ends, and each look starts git and gh).
+        let others = e.failed != nil && e.others.contains(where: \.active) && now.timeIntervalSince(e.first) <= Self.giveUp
+        if e.over, !others { return false }
         guard let asked = e.asked else { return true }
-        if e.active { return now.timeIntervalSince(asked) >= Self.whileActive }
+        if e.active || others { return now.timeIntervalSince(asked) >= Self.whileActive }
         // No run yet: a minute apart, for half an hour after the push (a repository with no CI is then left alone).
         if now.timeIntervalSince(e.first) > Self.giveUp { return false }
         return now.timeIntervalSince(asked) >= Self.whileNone
@@ -145,13 +164,14 @@ final class CIWatch {
     /// Looks at every shown session: asks GitHub about those that are due, and forgets those that are gone.
     func tick() {
         guard Self.enabled else {
-            if !entries.isEmpty { entries = [:]; onChange?() }
+            if !entries.isEmpty || !superseded.isEmpty { entries = [:]; superseded = [:]; onChange?() }
             return
         }
         let now = Self.now()
         let shown = sessions.groups().flatMap(\.sessions)
         let paths = Set(shown.map(\.worktree.path))
         for gone in entries.keys where !paths.contains(gone) { entries[gone] = nil }
+        for gone in superseded.keys where !paths.contains(gone) { superseded[gone] = nil }
         for s in shown {
             settle(s)
             guard due(s, now: now) else { continue }
@@ -171,7 +191,8 @@ final class CIWatch {
     var busy: Bool { !asking.isEmpty }
 
     /// What a look found: the commit is not what the upstream has, GitHub could not be asked, or the commit's runs.
-    enum Found: Equatable { case unpushed, unanswered, runs([Run]) }
+    /// `others`: the commit's runs of other workflows than the one set for its APK.
+    enum Found: Equatable { case unpushed, unanswered, runs([Run], others: [Run] = []) }
 
     /// Asks git whether the head is what the upstream has, then GitHub for that commit's runs.
     private static func look(_ s: Session, workflow: String) async -> Found {
@@ -181,7 +202,8 @@ final class CIWatch {
         if let slug = await GitHubRemote.repoSlug(for: s.worktree) { args += ["-R", slug] }
         let r = await GH.run(args, in: s.worktree, timeout: 30)
         guard r.status == 0 else { return .unanswered }
-        return .runs(counted(parse(r.out, sha: s.head), workflow: workflow))
+        let all = parse(r.out, sha: s.head)
+        return .runs(counted(all, workflow: workflow), others: others(all, workflow: workflow))
     }
 
     /// What was found out about a session's commit.
@@ -189,6 +211,8 @@ final class CIWatch {
         let path = s.worktree.path
         let now = Self.now()
         let before = entries[path]
+        // The commit before this one is kept as it was last known, to be listed and never to be the state again.
+        if let old = before, old.sha != s.head, !old.runs.isEmpty { superseded[path] = old }
         var e = before.flatMap { $0.sha == s.head ? $0 : nil } ?? Entry(sha: s.head, first: now)
         e.asked = now
         switch found {
@@ -196,10 +220,15 @@ final class CIWatch {
             // Looked at again in a minute; the half hour a run is waited for counts from the push, not the commit.
             e.first = now
             e.runs = []
+            e.others = []
         case .unanswered: break
-        case .runs(let runs): e.runs = runs
+        case .runs(let runs, let others):
+            e.runs = runs
+            e.others = others
         }
         entries[path] = e
+        // What is said of these runs depends on whether the repository's APKs come from CI: found out once here.
+        if !e.runs.isEmpty, let ws = sessions.workspace(of: s) { _ = fetches(ws) }
         settle(s)
         if entries[path] != before { onChange?() }
     }
@@ -245,13 +274,31 @@ final class CIWatch {
     /// (most repositories' runs are tests and linters, with no APK in them).
     func fetches(_ ws: Workspace) -> Bool {
         if ws.recipe(named: "ci") == nil { return false }
-        if ws.defaultRecipeName == "ci" || !ws.ci.artifact.isEmpty || !ws.ci.workflow.isEmpty || ws.ci.hasStore { return true }
+        if Self.setToFetch(ws) { return true }
+        if let known = fetchedBefore[ws.root.path] { return known }
         let store = sessions.store
-        return sessions.sessions.contains { s in
+        let found = sessions.sessions.contains { s in
             s.workspace.path == ws.root.path && store.history(of: s.worktree.path).contains { store.build($0)?.source == .ci }
         }
+        fetchedBefore[ws.root.path] = found
+        return found
+    }
+
+    /// `fetches`, as far as it is known without reading a build's record: what the status of a row's commit asks
+    /// (HeadStatus.swift), at every look. The same answer once `fetches` was asked, which `apply` does when GitHub
+    /// answers for a session, before anything is said of its runs.
+    func knownToFetch(_ ws: Workspace) -> Bool { Self.setToFetch(ws) || (fetchedBefore[ws.root.path] ?? false) }
+
+    /// A build from CI was filed for a session of the repository at `root`: its APKs come from CI from now on.
+    func noteFetched(workspace root: String) { fetchedBefore[root] = true }
+
+    /// Whether the repository's own settings say its APKs come from CI: what `fetches` knows without reading a
+    /// build's record, so it can be asked for every row at every look.
+    static func setToFetch(_ ws: Workspace) -> Bool {
+        // What is set for it first: the default recipe's name is read from the app's settings.
+        ws.recipe(named: "ci") != nil && (!ws.ci.artifact.isEmpty || !ws.ci.workflow.isEmpty || ws.ci.hasStore || ws.defaultRecipeName == "ci")
     }
 
     /// For a check: as if nothing was ever asked.
-    func reset() { entries = [:]; asking = [] }
+    func reset() { entries = [:]; superseded = [:]; fetchedBefore = [:]; asking = [] }
 }

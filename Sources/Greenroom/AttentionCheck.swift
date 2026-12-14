@@ -6,9 +6,12 @@ import AppKit
 /// harness's hooks heard (a turn running, a permission asked for, a turn's end), a `check` noted, a build filed.
 /// It asserts where each session is filed and in what order, the counts in the top bar, the Dock badge, the
 /// notification for a session that became ready or came to need the person (handed to the check, never posted), the
-/// ⌘' order, the six marks of the loop, the grouping by repository given back, and first run's last screen. A
-/// picture of each is written to DIR (set.png, attention.png, repositories.png, status-unknown.png: a worktree whose
-/// `git status` fails, issue 244). No engine is started, nothing is
+/// ⌘' order, the six marks of the loop, the grouping by repository given back, and first run's last screen. Also
+/// the one status of a session's commit (HeadStatus.swift, #250): its rule by itself (building, failed, a build or
+/// a CI run of the commit before, the headline and the panel's steps made from it), and on two cards, with CI's
+/// answers handed to the watch (no `gh` is run). A
+/// picture of each is written to DIR (set.png, attention.png, cards.png, repositories.png, status-unknown.png: a
+/// worktree whose `git status` fails, issue 244). No engine is started, nothing is
 /// built, and the person's settings are neither read nor changed. One `[greenroom] attention: ok|FAIL ...` line per
 /// step, then `attention check: PASS|FAIL`; exits 0 or 1.
 enum AttentionCheck {
@@ -85,6 +88,142 @@ enum AttentionCheck {
             t3.source = .t3
             t3.provider = "codex"
             expect(SessionsController.mark(for: t3)?.letters == "CX" && SessionsController.mark(for: t3)?.name == "Codex in T3 Code" && SessionsController.mark(for: nil) == nil, "a T3 Code thread is marked by the harness it runs")
+
+            // MARK: A commit's one status, by itself (#250)
+
+            typealias H = HeadStatus
+            let shaA = "a71e604" + String(repeating: "a", count: 33), shaB = "c52db7e" + String(repeating: "b", count: 33)
+            let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+            func run(_ id: Int, _ status: String, _ conclusion: String = "", workflow: String = "Build", url: String? = nil) -> CIWatch.Run {
+                CIWatch.Run(id: id, status: status, conclusion: conclusion, workflow: workflow, url: url, created: t0.addingTimeInterval(-200))
+            }
+            func ci(_ sha: String, _ runs: [CIWatch.Run], others: [CIWatch.Run] = []) -> CIWatch.Entry { CIWatch.Entry(sha: sha, runs: runs, others: others, first: t0) }
+            func built(_ sha: String) -> Build { Build(key: "k", apk: URL(fileURLWithPath: "/x/app.apk"), source: .local, sha: sha, ref: nil, dirty: false, date: t0) }
+            /// The status of a session at commit B, from what is known of it.
+            func status(job: H.Job? = nil, ci: CIWatch.Entry? = nil, build: Build? = nil, current: Bool = false, fromCI: Bool = true, asked: Bool = false, sources: Date? = nil) -> H {
+                var f = H.Facts(head: shaB)
+                f.job = job; f.ci = ci; f.build = build; f.buildCurrent = current; f.apkFromCI = fromCI; f.askedRemote = asked; f.now = t0
+                f.built = build?.date; f.sources = sources
+                return H.judge(f)
+            }
+            let going = ci(shaB, [run(4812, "in_progress")])
+            let broke = H.Job(state: .failed("Execution failed for task ':app:compileDebugKotlin'\nCompilation error"), head: shaB, recipe: "local", since: t0.addingTimeInterval(60), ended: t0.addingTimeInterval(90))
+            expect(status() == H(sha: "c52db7e") && status().step.state == LoopStep.State.none, "nothing known of a commit: no status, and no Build mark")
+            let compiling = status(job: H.Job(state: .running, head: shaB, recipe: "local", progress: "40%"))
+            expect(compiling.phase == .building && compiling.title == "Building APK" && compiling.working == "Building with local" && compiling.apk == "Compiling · 40%"
+                   && compiling.step == LoopStep(name: "Build", state: .going, detail: "local") && compiling.withoutAPK,
+                   "a recipe running: Building APK, in the sidebar's words and the Build step's: \(compiling.title) | \(compiling.apk)")
+            let queued = status(job: H.Job(state: .queued, head: shaB, recipe: "local", waiting: "waiting for Build main"))
+            expect(queued.phase == .queued && queued.title == "Waiting to build" && queued.working == "Waiting to build with local" && queued.apk == "Queued: waiting for Build main",
+                   "a build that waits its turn says why: \(queued.apk)")
+            expect(status(job: H.Job(state: .running, head: shaB, recipe: "ci", source: .ci)).apk == "Fetching from CI", "the ci recipe compiles nothing: it fetches")
+            // The case the issue is about: the build of the commit before ended red while CI compiles this one.
+            let old = H.Job(state: .failed("cancelled by GitHub"), head: shaA, recipe: "ci", source: .ci)
+            let replaced = status(job: old, ci: going)
+            expect(replaced.phase == .building && replaced.title == "Building APK" && replaced.detail == "CI run 4812 · 3 min" && replaced.step.state == .going
+                   && judge(F(building: replaced.working)) == AttentionState(group: .working, line: "CI run 4812 · 3 min", tone: .go),
+                   "a job that failed for the commit before, while CI builds this one: building, in the group, the Build mark and the headline alike (\(replaced.title), \(replaced.step.state.rawValue))")
+            expect(old.superseded(by: shaB) && !broke.superseded(by: shaB) && !H.Job(state: .failed("x"), head: "", recipe: "local").superseded(by: shaB)
+                   && !H.Job(state: .running, head: shaA, recipe: "local").superseded(by: shaB),
+                   "a job is of another commit when it ended at one; one that names no commit, or still runs, is this commit's")
+            expect(status(job: old).phase == H.Phase.none && status(job: H.Job(state: .cancelled, head: shaA, recipe: "ci")).phase == H.Phase.none
+                   && status(job: old, build: built(shaB), current: true).phase == .built,
+                   "a late result of the commit before, with nothing else known: never this commit's failure")
+            expect(status(ci: ci(shaA, [run(9, "completed", "failure")])).phase == H.Phase.none, "nor are CI's runs of the commit before, which the watch holds until GitHub answers for this one")
+            // A build of a worktree with changes in it built no commit: whether it still stands is told by the sources.
+            let dirty = H.Job(state: .failed("Compilation error"), head: shaA, recipe: "local", dirty: true, since: t0.addingTimeInterval(-100), ended: t0.addingTimeInterval(-50))
+            expect(!dirty.superseded(by: shaB, sources: t0.addingTimeInterval(-80)) && status(job: dirty, sources: t0.addingTimeInterval(-80)).phase == .failed,
+                   "changes committed while they were being built: the build's failure is still the session's, though its commit is another")
+            expect(dirty.superseded(by: shaB, sources: t0) && dirty.superseded(by: shaA, sources: t0) && status(job: dirty, sources: t0).phase == H.Phase.none && !dirty.superseded(by: shaB),
+                   "... and no longer once the sources changed after it ended")
+            // A failure that is this commit's own still says so.
+            let failed = status(job: broke)
+            expect(failed.phase == .failed && failed.title == "Build failed" && failed.detail == "local failed" && failed.reason == "Compilation error." && failed.link == .log
+                   && failed.step.state == .failed && failed.withoutAPK && failed.working == nil,
+                   "a build of this commit that failed here: Build failed, why in a line, its log to read: \(failed.reason)")
+            expect(status(job: broke, ci: going).phase == .building && status(job: broke, ci: going, fromCI: false).phase == .failed,
+                   "... unless CI is building its APK; CI that only checks it does not hide the failure")
+            let since = Build(key: "k2", apk: URL(fileURLWithPath: "/x/app.apk"), source: .local, sha: shaB, ref: nil, dirty: false, date: t0.addingTimeInterval(120))
+            expect(status(job: broke, build: built(shaB), current: true).phase == .failed && status(job: broke, build: since, current: true).phase == .built,
+                   "... or an APK was made since, by a build of the agent's own or a linked file: that is what the session has")
+            let red = status(ci: ci(shaB, [run(77, "completed", "failure", url: "https://example.invalid/runs/77")]))
+            expect(red.phase == .failed && red.title == "Build failed" && red.detail == "CI run 77 failed" && red.reason == "CI run 77 (Build) ended in failure." && red.link == .url("https://example.invalid/runs/77"),
+                   "CI failing on this commit: Build failed, which run, and where it is read: \(red.reason)")
+            let checksFailed = status(ci: ci(shaB, [run(77, "completed", "failure")]), fromCI: false)
+            expect(checksFailed.title == "CI failed" && checksFailed.phase == .failed && !checksFailed.withoutAPK, "in a repository that fetches no APK from CI that is CI failing, not the build")
+            expect(status(ci: ci(shaB, [run(77, "completed", "failure")]), build: built(shaB), current: true).step == LoopStep(name: "Build", state: .done, detail: "local"),
+                   "CI failing on a commit that was built since: the build stands")
+            expect(status(build: built(shaA), current: false).step == LoopStep(name: "Build", state: .waiting, detail: "local · stale"), "a build older than the sources: stale")
+            let checking = status(ci: going, fromCI: false)
+            expect(checking.phase == .checking && checking.title == "CI is running" && checking.working == "CI run 4812 · 3 min" && !checking.pending && checking.apk.isEmpty,
+                   "CI running where no APK comes from it: work under way, and no APK promised")
+            let again = status(ci: going, build: built(shaB), current: true)
+            expect(again.phase == .checking && again.reason == "Its APK is here already." && !again.withoutAPK,
+                   "CI running again on a commit whose APK is here: checks, not a build to wait for (nothing more is fetched for it)")
+            expect(status(asked: true).step == LoopStep(name: "Build", state: .waiting, detail: "needs your yes") && status(job: H.Job(state: .running, head: shaB, recipe: "remote"), asked: true).phase == .building,
+                   "the remote recipe's yes is waited for, until a build runs")
+            let lint = run(1, "completed", "success", workflow: "Lint"), tests = run(2, "in_progress", workflow: "Tests"), audit = run(3, "completed", "failure", workflow: "Audit")
+            expect(status(ci: ci(shaB, [run(4812, "in_progress")], others: [lint, tests])).checks?.words == "1 of 2 passed"
+                   && status(ci: ci(shaB, [run(4812, "in_progress")], others: [lint, tests, audit])).checks?.words == "1 of 3 passed · 1 failed" && going.others.isEmpty && status(ci: going).checks == nil,
+                   "the commit's other CI checks are counted apart from its APK's")
+            expect(CIWatch.others([run(4812, "in_progress"), lint, tests], workflow: "build.yml").map(\.id) == [1, 2] && CIWatch.others([lint, tests], workflow: "").isEmpty
+                   && CIWatch.others([lint, tests], workflow: "build.yml").isEmpty, "... they are the runs of other workflows than the one set for the APK, when that has runs")
+
+            // What is said first, from where the session is filed and its commit's status.
+            typealias Head = SessionHeadline
+            let working = AttentionState(group: .working, line: "CI run 4812 · 3 min", tone: .go)
+            let onWay = Head.judge(working, replaced, device: .opens, now: t0)
+            expect(onWay.kind == .building && onWay.title == "Building APK" && onWay.sha == "c52db7e" && onWay.elapsed == "3 min" && onWay.line == "Its simulator opens by itself when the APK is ready."
+                   && onWay.card == "Building APK · c52db7e · 3 min", "while the APK is on the way: what, of which commit, for how long, and what happens next: \(onWay.card ?? "-") | \(onWay.line)")
+            expect(Head.judge(working, replaced, device: .running, now: t0).line == "Its simulator reloads on the new APK when it is ready."
+                   && Head.judge(working, replaced, device: .none, now: t0).line.hasPrefix("Nothing to do until the APK is ready."), "... in words that are true of its simulator")
+            let quietFailed = Head.judge(judge(F()), failed, device: .none, now: t0)
+            expect(quietFailed.kind == .failed && quietFailed.title == "Build failed" && quietFailed.tone == .bad && quietFailed.card == "Build failed · c52db7e"
+                   && quietFailed.line == "Compilation error. Its simulator needs a build that succeeds.", "a failed build is said in red, with the reason: \(quietFailed.line)")
+            expect(Head.judge(judge(F(working: "Codex")), failed, device: .running, now: t0).line == "Compilation error. Its simulator still runs the build before it.", "... and what its simulator still runs")
+            let asks = AttentionState(group: .ready, line: "5 of 5 checks passed", tone: .ok)
+            expect(Head.judge(asks, failed, device: .none, now: t0) == Head(kind: .ready, title: "Ready for review", line: "5 of 5 checks passed", sha: "c52db7e", tone: .ok)
+                   && Head.judge(judge(F(waiting: "Codex")), compiling, device: .none, now: t0).kind == .needs && Head.judge(asks, failed, device: .none, now: t0).card == nil,
+                   "a session that is ready, or needs the person, says that first whatever its build does")
+            expect(Head.judge(AttentionState(group: .completed, line: "Pull request merged", tone: .plain), red, device: .none, now: t0).card == nil, "... and so does one whose pull request merged")
+            let plain = Head.judge(judge(F(working: "Codex")), status(build: built(shaB), current: true), device: .running, now: t0)
+            expect(plain.kind == .working && plain.title == "Working" && plain.line == "Codex is working" && plain.card == nil && Head.judge(judge(F()), status(), device: .none, now: t0).title == "Quiet",
+                   "with a build that stands, the session says what it said before")
+            let checked = Head.judge(working, checking, device: .none, now: t0)
+            expect(checked.kind == .working && checked.title == "CI is running" && checked.card == nil && checked.line == "CI is checking c52db7e. No APK is fetched from CI for this repository.",
+                   "CI that only checks is work under way, not an APK to wait for: \(checked.line)")
+
+            // The panel's list of steps, and what it lists as previous builds.
+            let loop = LoopStep.names.map { LoopStep(name: $0, state: .none, detail: "") }
+            func listed(_ head: H, _ change: (inout [LoopStep]) -> Void = { _ in }) -> [SessionPanelState.Step] {
+                var steps = loop
+                steps[2] = head.step
+                change(&steps)
+                return SessionPanelState.steps(steps, head: head, apk: "Debug APK")
+            }
+            let waiting = listed(status(ci: ci(shaB, [run(4812, "in_progress")], others: [lint, tests])))
+            expect(waiting.map(\.reason) == ["None declared", "No changes yet", "CI run 4812 · 3 min", "Waiting for the APK", "Waiting for the APK", "Not asked for yet"],
+                   "every step has a reason, and those after Build wait for the APK: \(waiting.map(\.reason))")
+            expect(waiting[2].parts == [SessionPanelState.Step.Part(name: "Debug APK", value: "Building on CI", state: .going), SessionPanelState.Step.Part(name: "Other CI checks", value: "1 of 2 passed", state: .none)],
+                   "under Build, the APK and the other CI checks have a line each: \(waiting[2].parts.map { "\($0.name): \($0.value)" })")
+            let stood = listed(status(build: built(shaB), current: true)) { $0[0] = LoopStep(name: "Spec", state: .done, detail: "3 criteria"); $0[3].state = .done; $0[4] = LoopStep(name: "Verify", state: .done, detail: "3 of 3") }
+            expect(stood.map(\.reason) == ["3 criteria", "No changes yet", "local", "Running", "3 of 3 passed", "Not asked for yet"] && stood[2].parts.isEmpty, "with a build that stands they say what they did: \(stood.map(\.reason))")
+            expect(listed(failed)[2].reason == "Failed" && listed(failed)[2].parts.map(\.value) == ["Failed"] && listed(status())[3].reason == "Not launched", "a failed build says so under Build")
+            let past = SessionPanelState.previous(head: shaB, job: old, ci: ci(shaA, [run(9, "in_progress")]))
+            expect(past == [SessionPanelState.Previous(sha: "a71e604", reason: "Its ci build failed before c52db7e replaced it: cancelled by GitHub.")] && past.first?.label == "Superseded",
+                   "a build that ended for the commit before is a previous build, superseded, one line a commit: \(past.map(\.reason))")
+            expect(SessionPanelState.previous(head: shaB, job: H.Job(state: .cancelled, head: shaA, recipe: "ci"), ci: nil).first?.reason == "Its ci build was cancelled. c52db7e replaced it."
+                   && SessionPanelState.previous(head: shaB, job: nil, ci: ci(shaA, [run(9, "in_progress")])).first?.reason == "CI was still running it when c52db7e was pushed."
+                   && SessionPanelState.previous(head: shaB, job: nil, ci: ci(shaA, [run(9, "completed", "failure")])).first?.reason == "CI run 9 failed on it before c52db7e was pushed.",
+                   "... cancelled, still running or failed, each in neutral words")
+            expect(SessionPanelState.previous(head: shaA, job: dirty, ci: nil, sources: t0).first?.reason == "Its local build failed before the sources changed: Compilation error."
+                   && SessionPanelState.previous(head: shaA, job: dirty, ci: nil, sources: t0.addingTimeInterval(-80)).isEmpty, "... as is one whose worktree changed since, of the same commit")
+            expect(SessionPanelState.previous(head: shaB, job: broke, ci: going).isEmpty && SessionPanelState.previous(head: shaB, job: H.Job(state: .built, head: shaA, recipe: "local"), ci: nil).isEmpty,
+                   "what is of this commit, and a build that succeeded before, are not listed there")
+            let kotlin = ["> Task :app:compileDebugKotlin FAILED", "e: file:///x/wt/app/src/CalendarView.kt:42:9 Unresolved reference: savedView", "", "FAILURE: Build failed with an exception."]
+            expect(H.excerpt(kotlin, worktree: "/x/wt") == ["e: app/src/CalendarView.kt:42:9 Unresolved reference: savedView"], "a failed build's own lines are the compiler's, the worktree's path taken off: \(H.excerpt(kotlin, worktree: "/x/wt"))")
+            expect(H.excerpt(["* What went wrong:", "Execution failed for task ':app:mergeDebugResources'.", "> A failure occurred", "* Try:", "> Run with --stacktrace"]) == ["Execution failed for task ':app:mergeDebugResources'.", "> A failure occurred"]
+                   && H.excerpt(["one", "two", "", "three", "four"]) == ["two", "three", "four"] && H.excerpt([]).isEmpty, "... else what Gradle says went wrong, else the log's last lines")
 
             // MARK: First run's last screen
 
@@ -239,9 +378,60 @@ enum AttentionCheck {
                 clock = clock.addingTimeInterval(240)
                 expect(sessions.attentionLine(for: s, sessions.attention(of: s)).hasPrefix("Codex is working · "), "a working card says who and for how long: \(sessions.attentionLine(for: s, sessions.attention(of: s)))")
             }
+            // A commit's status on the cards (#250): CI building one session's APK and failing on another's, handed to
+            // the watch as GitHub's answers are (this check asks no gh). The repository is one whose APKs come from CI.
+            let watch = sessions.ciWatch
+            CIWatch.now = { clock }
+            func fromCI(_ on: Bool) {
+                guard let i = sessions.workspaces.firstIndex(where: { $0.root.path == repo.path }) else { return }
+                sessions.workspaces[i].recipes["ci"] = on ? Recipe(executable: "/usr/bin/true") : nil
+                sessions.workspaces[i].ci.artifact = on ? "app-debug" : ""
+            }
+            fromCI(true)
+            if let dark = row("settings-dark"), let banner = row("offline-banner") {
+                // What the watch still holds of the commit before: a failed run that is not this commit's.
+                var before = dark
+                before.head = shaA
+                watch.apply(before, .runs([CIWatch.Run(id: 9, status: "completed", conclusion: "failure", workflow: "Build", url: nil, created: clock)]))
+                expect(watch.entry(for: dark.worktree.path)?.failed != nil && sessions.headStatus(for: dark).phase == HeadStatus.Phase.none && sessions.loop(for: dark)[2].state == LoopStep.State.none,
+                       "a failed run of another commit than the session is at marks nothing on its card")
+                watch.apply(dark, .runs([CIWatch.Run(id: 4812, status: "in_progress", conclusion: "", workflow: "Build", url: nil, created: clock.addingTimeInterval(-200))]))
+                let line = sessions.attentionLine(for: dark, sessions.attention(of: dark))
+                expect(group("settings-dark") == .working && sessions.loop(for: dark)[2].state == .going && line == "Building APK · \(dark.shortHead) · 3 min" && sessions.headline(for: dark).kind == .building,
+                       "CI building its commit's APK: the card is Working, its Build mark goes, and its line says which commit: \(line)")
+                expect(watch.superseded[dark.worktree.path]?.sha == shaA && wb.review.state(for: dark).previous.map(\.sha) == ["a71e604"] && wb.review.state(for: dark).headline == "Building APK",
+                       "... and the commit before is in its panel's previous builds, while the panel says Building APK too")
+                watch.apply(banner, .runs([CIWatch.Run(id: 77, status: "completed", conclusion: "failure", workflow: "Build", url: "https://example.invalid/runs/77", created: clock)]))
+                let failedLine = sessions.attentionLine(for: banner, sessions.attention(of: banner))
+                expect(group("offline-banner") == .working && sessions.loop(for: banner)[2].state == .failed && failedLine == "Build failed · \(banner.shortHead)" && sessions.headline(for: banner).tone == .bad,
+                       "CI failing on a commit: its card says Build failed, in red, where it was filed before: \(failedLine)")
+            }
+            // The two cards drawn by themselves (cards.png): a window photographed while the screen is locked has no sidebar.
+            let shown = ["settings-dark", "offline-banner"].compactMap(row)
+            let cards = NSStackView(views: shown.map { sessions.attentionCell(for: $0, sessions.attention(of: $0)) })
+            cards.orientation = .vertical
+            cards.spacing = 8
+            cards.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+            cards.appearance = NSAppearance(named: .darkAqua)
+            cards.wantsLayer = true
+            cards.layer?.backgroundColor = Design.stage.cgColor
+            cards.frame = NSRect(x: 0, y: 0, width: 300, height: shown.reduce(CGFloat(20)) { $0 + sessions.attentionHeight(for: $1) + 8 })
+            for card in cards.views { card.widthAnchor.constraint(equalToConstant: 280).isActive = true }
+            cards.layoutSubtreeIfNeeded()
+            if let rep = cards.bitmapImageRepForCachingDisplay(in: cards.bounds) {
+                cards.cacheDisplay(in: cards.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("cards.png"))
+            }
+            expect(shown.count == 2 && fm.fileExists(atPath: dir.appendingPathComponent("cards.png").path), "the two cards are drawn by themselves (cards.png)")
             wb.window.setContentSize(NSSize(width: 1280, height: 860))
             await settle(1.2)
             capture(dir.appendingPathComponent("attention.png"))
+            watch.reset()
+            CIWatch.now = { Date() }
+            fromCI(false)
+            sessions.onChange?()
+            await settle(0.3)
+            if let s = row("offline-banner") { expect(sessions.attentionLine(for: s, sessions.attention(of: s)).hasPrefix("Codex is working · "), "with nothing known of its commit's build the card says what it said: \(sessions.attentionLine(for: s, sessions.attention(of: s)))") }
             // With room under the rows: a right-click there opens nothing (it showed what the last row had left).
             await rightClick("below the rows", nil)
 
