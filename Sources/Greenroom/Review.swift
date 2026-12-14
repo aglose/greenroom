@@ -346,7 +346,9 @@ final class ReviewController {
         case "Code":
             if let url = info(s)?.url ?? s.githubPR?.url { NSWorkspace.shared.open(url) } else { focusPanel("verdict") }
         case "Build":
-            if sessions.buildQueue.job(for: s) != nil {
+            // Jobs when the step shows the job; the CI run when it shows that (a failure of an older commit's job
+            // does not hide the newer commit's run in the loop, issue 248).
+            if let job = sessions.buildQueue.job(for: s), job.isActive || job.failure(at: s.head) != nil {
                 workbench.showJobs(nil)
             } else if let e = sessions.ciWatch.entry(for: s.worktree.path), e.sha == s.head,
                       let raw = (e.failed ?? e.runs.first(where: \.active) ?? e.runs.first)?.url,

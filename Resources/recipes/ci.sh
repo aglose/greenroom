@@ -436,7 +436,14 @@ good="$(printf '%s\n' "$runs" | awk -F'\t' '$3 == "success" { print $1 }')"
 bad="$(printf '%s\n' "$runs" | awk -F'\t' 'NF && $3 != "success" && $3 != "skipped" && $3 != "neutral" { print $1 }' | head -n 1)"
 
 run_url() { gh run view ${R[@]+"${R[@]}"} "$1" --json url --jq .url 2>/dev/null || echo "run $1"; }
-failed_run() { fail "CI run $1 of $short did not succeed: $(run_url "$1")"; }
+# How a run that did not succeed ended. A run GitHub cancelled is said to be: a newer push cancels the older commit's
+# run when the workflow's concurrency says so (issue 248), which is no failure of the newer commit.
+run_ended() {
+  local conclusion
+  conclusion="$(printf '%s\n' "$runs" | awk -F'\t' -v id="$1" '$1 == id { print $3; exit }')"
+  if [ "$conclusion" = cancelled ]; then echo "was cancelled, by a newer push or by hand"; else echo "did not succeed"; fi
+}
+failed_run() { fail "CI run $1 of $short $(run_ended "$1"): $(run_url "$1")"; }
 
 if [ "$needs_run" = 1 ] && [ -z "$good" ]; then
   [ -z "$bad" ] || failed_run "$bad"
@@ -456,7 +463,7 @@ if [ "$store" = 1 ]; then
   fi
   store_why="${store_why:-the store has no build of $short.}"
   # A run that failed may be why the store has nothing: said with what the store said.
-  if [ -z "$good" ] && [ -n "$bad" ]; then store_why="$store_why CI run $bad of $short did not succeed: $(run_url "$bad")"; fi
+  if [ -z "$good" ] && [ -n "$bad" ]; then store_why="$store_why CI run $bad of $short $(run_ended "$bad"): $(run_url "$bad")"; fi
   fail "$store_why"
 fi
 

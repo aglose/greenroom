@@ -17,6 +17,13 @@ final class BuildJob {
     let title: String
     let recipeName: String
     let source: Build.Source
+    /// The commit it builds: the session's head when it was asked for, then the tree's when it started. A failure
+    /// is that commit's, not the session's once it has moved on (issue 248: a CI run cancelled because a newer push
+    /// superseded it was shown as the newer commit's failure).
+    fileprivate(set) var sha: String
+    /// The session's head when it was asked for: the row may not have caught up with a commit the tree has when
+    /// the job starts, and its failure is shown against either.
+    let askedSHA: String
     private(set) var state: State = .queued
     private(set) var lines: [String] = []
     let started = Date()
@@ -51,6 +58,8 @@ final class BuildJob {
         self.title = session.title
         self.recipeName = recipeName
         self.source = Recipe.source(ofRecipeNamed: recipeName)
+        self.sha = session.head
+        self.askedSHA = session.head
         self.recipe = recipe
         self.module = workspace.module ?? ""
         self.variant = workspace.variant
@@ -67,6 +76,12 @@ final class BuildJob {
     var isActive: Bool { state == .queued || state == .running }
     var lastLine: String? { lines.last { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
     var failure: String? { if case .failed(let why) = state { return why }; return nil }
+    var shortSHA: String { String(sha.prefix(7)) }
+    /// Whether it builds the commit `head`: a job whose commit is not known is taken to.
+    func builds(_ head: String) -> Bool { sha.isEmpty || head.isEmpty || sha == head || askedSHA == head }
+    /// Its failure, when it is one of the session's commit as it is now: a failure of a commit the session has moved
+    /// on from is kept in its log and in Jobs, and turns nothing red.
+    func failure(at head: String) -> String? { builds(head) ? failure : nil }
 
     fileprivate func set(_ s: State) { state = s }
     fileprivate func append(_ l: String) {
@@ -181,6 +196,7 @@ final class Builds {
             let wt = URL(fileURLWithPath: job.session, isDirectory: true)
             let state = await Git.state(of: wt)
             let sha = state?.head ?? hint?.head ?? ""
+            if !sha.isEmpty { job.sha = sha }
             let ref = state?.branch ?? hint?.branch ?? ""
             let dirty = state?.dirty ?? true   // not read is not clean: a build filed as its commit's would stand for it (issue 244)
             var extra = job.extra
@@ -224,7 +240,8 @@ final class Builds {
             guard let t = job.ticket else { return }
             switch job.state {
             case .built: JobQueue.shared.finish(t, .done, detail: "built with the \(job.recipeName) recipe")
-            case .failed(let why): JobQueue.shared.finish(t, .failed(why))
+            // Jobs keeps it after a newer build of the session replaced it here: it says which commit it was of.
+            case .failed(let why): JobQueue.shared.finish(t, .failed(job.sha.isEmpty || why.contains(job.shortSHA) ? why : why + " (\(job.shortSHA))"))
             default: JobQueue.shared.finish(t, .cancelled)
             }
         }

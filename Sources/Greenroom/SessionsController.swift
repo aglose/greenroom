@@ -1811,7 +1811,7 @@ final class SessionsController {
     func rowKey(for s: Session) -> String {
         let p = presentation(for: s)
         let job = buildQueue.job(for: s)
-        let jobKey = job.map { "\($0.id)|\($0.state == .queued)|\($0.isActive)|\($0.lastLine ?? "")|\($0.failure ?? "")" } ?? "-"
+        let jobKey = job.map { "\($0.id)|\($0.state == .queued)|\($0.isActive)|\($0.lastLine ?? "")|\($0.failure(at: s.head) ?? "")" } ?? "-"
         let liveSim = simulator(for: s) ?? s.simulator
         let sim = liveSim.map { ($0.state == .running ? "run" : "on") + ($0.audio?.rawValue ?? "") } ?? "off"
         let taken = workbench?.review.isTaken(s) == true ? "t" : ""

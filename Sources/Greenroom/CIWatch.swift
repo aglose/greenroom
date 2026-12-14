@@ -224,7 +224,7 @@ final class CIWatch {
             if have?.sha == e.sha, have?.source == .ci {
                 e.told = true
                 tell?(path, "CI built \(short): Greenroom fetched its APK (build \(have!.key)), and \(sessions.whatRuns(have!, of: s)).")
-            } else if let job = sessions.buildQueue.job(for: s), let why = job.failure {
+            } else if let job = sessions.buildQueue.job(for: s), let why = job.failure(at: e.sha) {
                 e.told = true
                 tell?(path, "CI passed for \(short), but its APK could not be fetched: \(why)")
             }

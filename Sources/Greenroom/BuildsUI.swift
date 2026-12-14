@@ -180,7 +180,7 @@ extension SessionsController {
             if job.state == .queued { detail = job.ticket?.held == true ? "build paused: resume it in Jobs" : "build queued: " + (job.ticket?.waiting ?? "waiting for its turn") }
             else { detail = "building: " + (job.lastLine ?? job.recipeName) }
         } else {
-            if let job, let why = job.failure {
+            if let job, let why = job.failure(at: s.head) {
                 detail = "build failed: " + (why.split(separator: "\n").last.map(String.init) ?? why)
                 color = .systemRed
             }
