@@ -17,8 +17,11 @@ import SwiftUI
 /// failed, one ticked by a second agent, and what was checked posted to the pull request through the stand-in `gh`:
 /// by the panel's button, and with the person's switch on by Approve and before Merge; and criteria ticked on an APK
 /// beside the session, with what they were seen on. And `evidence`, each criterion's before and after as PNG files
-/// and a table, cropped or whole, from made-up stills (issue 196). Pictures are written to DIR
-/// (review.png, review-spec-file.png, review-superseded-ci.png).
+/// and a table, cropped or whole, from made-up stills (issue 196). And the one status of a session's commit (#250):
+/// the panel, the stage and the card while CI builds its APK, when its build fails on CI and when a stand-in recipe
+/// fails here, and that a build which failed for the commit before, or ends late for it, is a previous build and
+/// not the session's state. Pictures are written to DIR (review.png, review-spec-file.png, review-superseded-ci.png,
+/// review-building.png, review-failed.png, review-failed-here.png, review-superseded.png).
 /// One `[greenroom] review: ok|FAIL ...` line per step, then `review check: PASS|FAIL`; exits 0 or 1.
 enum ReviewCheck {
     static func run(workbench wb: Workbench, dir: URL, capture: @escaping (URL) -> Void) {
@@ -194,6 +197,11 @@ enum ReviewCheck {
             let wtReplay = ReviewController.walkthroughSummary(for: hModel)
             expect(wtReplay?.active == false && wtReplay?.canReplay == true && wtReplay?.total == 2,
                    "a dismissed walkthrough stays replayable from the Session panel")
+            // One the person never walked is theirs to start: a ready session's headline offers it first (#250).
+            hModel.replay(nodes: [])
+            hModel.clear()
+            expect(wtReplay?.fresh == false && ReviewController.walkthroughSummary(for: hModel)?.fresh == true && ReviewController.walkthroughSummary(for: hModel)?.canReplay == true,
+                   "a walkthrough that was closed is replayed; one that was taken off the screen unwalked is still to start")
 
             // Per-criterion evidence image encoding (JPEG, PNG, WebP) and persistence.
             if let ctx = CGContext(data: nil, width: 1200, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
@@ -894,6 +902,37 @@ enum ReviewCheck {
             sessions.refresh(supersede: true)
             _ = await wait("the newer commit") { row("trip-rename")?.head != trip2.head && row("trip-rename")?.ahead == 0 }
             guard let trip3 = row("trip-rename") else { finish() }
+            // While CI builds the APK of the commit the session is at (#250): its card, its stage and its panel say
+            // so in the same words, with the commit; the APK is told apart from the commit's other checks; nothing is
+            // offered for review; and the commit before is a previous build.
+            func workflow(_ name: String) { if let i = sessions.workspaces.firstIndex(where: { $0.root.path == repo.path }) { sessions.workspaces[i].ci.workflow = name } }
+            workflow("Build")
+            let began = ISO8601DateFormatter().string(from: clock.addingTimeInterval(-200))
+            let two = #"[{"databaseId":4900,"status":"in_progress","conclusion":"","workflowName":"Build","headSha":"\#(trip3.head)","url":"https://github.com/example/homesafe/actions/runs/4900","createdAt":"\#(began)"},{"databaseId":4901,"status":"completed","conclusion":"success","workflowName":"Lint","headSha":"\#(trip3.head)","createdAt":"\#(began)"}]"#
+            try? two.write(to: base.appendingPathComponent("runs-\(trip3.head).json"), atomically: true, encoding: .utf8)
+            await tick()
+            sessions.go(to: trip3)
+            wb.reload()
+            await settle()
+            let onWay = state()
+            expect(onWay?.kind == .building && onWay?.headline == "Building APK" && onWay?.elapsed == "3 min" && onWay?.sha == trip3.shortHead && onWay?.canAnswer == false
+                   && onWay?.summary.hasPrefix("Nothing to do until the APK is ready.") == true && onWay?.errorAction == "",
+                   "while CI builds its commit's APK the panel says Building APK, for how long, and what to do: \(onWay?.headline ?? "-") | \(onWay?.elapsed ?? "-") | \(onWay?.summary ?? "-")")
+            let buildStep = onWay?.progress.first { $0.name == "Build" }
+            expect(buildStep?.state == .going && buildStep?.reason.hasPrefix("CI run 4900") == true
+                   && buildStep?.parts.map { "\($0.name): \($0.value)" } == ["Debug APK: Building on CI", "Other CI checks: 1 of 1 passed"]
+                   && onWay?.progress.map(\.name) == LoopStep.names && onWay?.progress.first { $0.name == "Run" }?.reason == "Waiting for the APK",
+                   "its steps are a list with a reason each, the APK apart from the other CI checks: \(buildStep?.parts.map { "\($0.name): \($0.value)" } ?? []), \(onWay?.progress.map(\.reason) ?? [])")
+            expect(sessions.attentionLine(for: trip3, sessions.attention(of: trip3)) == "Building APK · \(trip3.shortHead) · 3 min" && sessions.attention(of: trip3).group == .working,
+                   "its card says the same, with the commit: \(sessions.attentionLine(for: trip3, sessions.attention(of: trip3)))")
+            expect(wb.sessionStageShown && wb.sessionStageWords.state == "Building APK" && wb.sessionStageWords.sha == trip3.shortHead && wb.sessionStageWords.line == onWay?.summary
+                   && wb.sessionStageWords.action.isEmpty && wb.sessionStageTexts.first == trip3.title,
+                   "and so does the stage, in place of a blank one: \(wb.sessionStageWords.state) · \(wb.sessionStageWords.sha)")
+            expect(onWay?.previous == [SessionPanelState.Previous(sha: trip2.shortHead, reason: "CI passed on it before \(trip3.shortHead) was pushed.")] && onWay?.previous.first?.label == "Superseded",
+                   "the commit before is listed as a previous build, superseded: \(onWay?.previous.map(\.reason) ?? [])")
+            await settle()
+            capture(dir.appendingPathComponent("review-building.png"))
+            clock = clock.addingTimeInterval(31)
             runs(trip3.head, "completed", "success", id: 4900)
             await tick()
             _ = await wait("CI's build", 60) { row("trip-rename").flatMap { sessions.currentBuild(of: $0) }.map { $0.source == .ci && $0.sha == trip3.head } ?? false }
@@ -904,6 +943,11 @@ enum ReviewCheck {
                    "the recipe is told to start no workflow, and none was started")
             await tick()
             expect(wb.agentTools?.takeNotice(tripPath) == "CI built \(trip3.head.prefix(7)): Greenroom fetched its APK (build \(fetched?.key ?? "-")), and no simulator of the session runs it (launch starts the session's).", "the agent is told its build is there, and that nothing runs it")
+            wb.reload()
+            await settle()
+            let there = state()?.progress.first { $0.name == "Build" }
+            expect(state()?.kind != .building && state()?.headline != "Building APK" && there?.state == .done && there?.parts.isEmpty == true && state()?.canAnswer == true && wb.sessionStageWords.state.isEmpty,
+                   "once its APK is there the panel and the stage stop saying it builds, and there is something to answer: \(state()?.headline ?? "-"), Build \(there?.state.rawValue ?? "-") \(there?.reason ?? "-"), stage \"\(wb.sessionStageWords.state)\"")
             // A run a newer push cancelled (issue 248): the ci recipe of commit A still waits for CI when B is pushed,
             // and its failure arrives after the session has moved on to B, before another build is queued.
             let release = base.appendingPathComponent("ci-release")
@@ -962,6 +1006,92 @@ enum ReviewCheck {
                    "and the loop's Build step says it failed: \(sessions.loop(for: total2)[2].detail)")
             await tick()
             expect(wb.agentTools?.takeNotice(totalPath) == nil, "... once")
+            // A failed build of the commit it is at (#250): said in red by the card, the stage and the panel, with the
+            // reason and a way to the run.
+            sessions.go(to: total2)
+            wb.reload()
+            await settle()
+            let failing = state()
+            expect(failing?.kind == .failed && failing?.headline == "Build failed" && failing?.summary == "CI run 77 (Build) ended in failure. Its simulator needs a build that succeeds."
+                   && failing?.errorAction == "Open CI Run" && failing?.canAnswer == false && failing?.elapsed == "" && failing?.progress.first { $0.name == "Build" }?.reason == "Failed",
+                   "CI failing on its commit: the panel says Build failed, why, and offers the run: \(failing?.headline ?? "-") | \(failing?.summary ?? "-") | \(failing?.errorAction ?? "-")")
+            expect(sessions.attentionLine(for: total2, sessions.attention(of: total2)) == "Build failed · \(total2.shortHead)" && wb.sessionStageWords.state == "Build failed"
+                   && wb.sessionStageWords.action == "Open CI Run" && wb.sessionStageWords.sha == total2.shortHead && wb.sessionStageWords.line == failing?.summary,
+                   "its card and its stage say the same: \(sessions.attentionLine(for: total2, sessions.attention(of: total2))) | \(wb.sessionStageWords.state)")
+            await settle()
+            capture(dir.appendingPathComponent("review-failed.png"))
+            // A build that fails here, by a recipe that says what a compiler says.
+            func standIn(_ name: String, _ body: String) {
+                let file = base.appendingPathComponent(name + "-recipe.sh")
+                try? ("#!/bin/sh\n" + body + "\n").write(to: file, atomically: true, encoding: .utf8)
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+                if let i = sessions.workspaces.firstIndex(where: { $0.root.path == repo.path }) { sessions.workspaces[i].recipes[name] = Recipe(executable: file.path) }
+            }
+            func start(_ s: Session, _ name: String) -> BuildJob? {
+                sessions.workspace(of: s).flatMap { sessions.buildQueue.start(s, workspace: $0, recipeName: name, store: sessions.store) }
+            }
+            // What the session had before: a build made an hour ago (the check's own clock runs ahead of the Mac's, and
+            // a build dated by it would be newer than any job).
+            sessions.adopt(Build(key: "key-earlier", apk: base.appendingPathComponent("none.apk"), source: .local, sha: total.head, ref: total.branch, dirty: false, date: Date().addingTimeInterval(-3600)), forWorktree: totalPath)
+            standIn("broken", "echo \"> Task :app:compileDebugKotlin FAILED\"\necho \"e: file://$GREENROOM_WORKTREE/app/src/main/kotlin/CalendarView.kt:42:9 Unresolved reference: savedView\"\nexit 1")
+            let broken = start(total2, "broken")
+            _ = await wait("the build to fail", 30) { broken?.failure != nil }
+            // No reload is asked for here: the rows follow the job by themselves, and the panel and the stage with them.
+            _ = await wait("the panel to say so") { state()?.errorAction == "Show Build Log" }
+            let here = state()
+            expect(broken?.sha == total2.head && here?.headline == "Build failed" && here?.errorAction == "Show Build Log"
+                   && here?.summary == "Task :app:compileDebugKotlin FAILED. Its simulator needs a build that succeeds."
+                   && here?.errorDetails == ["e: app/src/main/kotlin/CalendarView.kt:42:9 Unresolved reference: savedView"] && sessions.loop(for: total2)[2] == LoopStep(name: "Build", state: .failed, detail: "broken failed"),
+                   "a build of its commit that failed here: the compiler's own line in the panel, and the log to open: \(here?.errorDetails ?? []) | \(here?.summary ?? "-")")
+            expect(wb.sessionStageWords.action == "Show Build Log" && wb.sessionStageWords.line == here?.summary,
+                   "the stage follows the rows, so it says what the panel says: \(wb.sessionStageWords.line) | \(wb.sessionStageWords.action)")
+            await settle()
+            capture(dir.appendingPathComponent("review-failed-here.png"))
+            // The session moves on to another commit: what failed is the commit before's, and says nothing of this one.
+            guard git(["commit", "-q", "--allow-empty", "-m", "fix"], in: total.worktree) else { expect(false, "could not commit the fix"); finish() }
+            sessions.refresh(supersede: true)
+            _ = await wait("the fix's commit") { row("total-rounding")?.head != total2.head }
+            guard let total3 = row("total-rounding") else { finish() }
+            wb.reload()
+            await settle()
+            let moved = state()
+            expect(sessions.headStatus(for: total3).phase != .failed && sessions.loop(for: total3)[2].state != .failed && moved?.kind != .failed && moved?.errorAction == "" && moved?.errorDetails.isEmpty == true
+                   && sessions.attentionLine(for: total3, sessions.attention(of: total3)).hasPrefix("Build failed") == false && wb.sessionStageWords.state.isEmpty,
+                   "a build that failed for the commit before is not this commit's state, on the card, the stage or the panel: \(moved?.headline ?? "-")")
+            expect(moved?.previous.map(\.sha) == [total2.shortHead] && moved?.previous.first?.label == "Superseded"
+                   && moved?.previous.first?.reason.hasPrefix("Its broken build failed before \(total3.shortHead) replaced it:") == true,
+                   "it is a previous build, superseded: \(moved?.previous.map(\.reason) ?? [])")
+            // A result that comes late: a build still running for one commit when the session goes on to the next,
+            // whose APK CI is building. Its failing afterwards changes nothing that is said of the newer commit.
+            standIn("late", "sleep 4\necho 'error: the build ended late' >&2\nexit 1")
+            let slow = start(total3, "late")
+            // Its recipe is started: it builds the commit the worktree was at then, whatever is committed after.
+            _ = await wait("the slow build to run") { slow?.state == .running && slow?.run != nil }
+            guard git(["commit", "-q", "--allow-empty", "-m", "again"], in: total.worktree) else { expect(false, "could not commit again"); finish() }
+            sessions.refresh(supersede: true)
+            _ = await wait("the newest commit") { row("total-rounding")?.head != total3.head }
+            guard let total4 = row("total-rounding") else { finish() }
+            watch.apply(total4, .runs([CIWatch.Run(id: 5001, status: "in_progress", conclusion: "", workflow: "Build", url: nil, created: clock)]))
+            _ = await wait("the slow build to fail", 30) { slow?.failure != nil }
+            wb.reload()
+            await settle()
+            let late = state()
+            expect(slow?.sha == total3.head && late?.kind == .building && late?.headline == "Building APK" && sessions.loop(for: total4)[2].state == .going
+                   && sessions.attentionLine(for: total4, sessions.attention(of: total4)).hasPrefix("Building APK · \(total4.shortHead)") && wb.sessionStageWords.state == "Building APK",
+                   "a late failure of the commit before leaves the newest commit's state as it is: \(late?.headline ?? "-"), \(sessions.loop(for: total4)[2].state.rawValue)")
+            expect(late?.previous.first?.sha == total3.shortHead && late?.previous.first?.reason.hasPrefix("Its late build failed before \(total4.shortHead) replaced it:") == true,
+                   "... and is listed under previous builds: \(late?.previous.map { "\($0.sha) \($0.reason)" } ?? [])")
+            await settle()
+            capture(dir.appendingPathComponent("review-superseded.png"))
+            // An answer the person gives to this very commit keeps its place, with the build's state under it.
+            review.approve()
+            wb.reloadReview()
+            expect(state()?.verdict == .approved && state()?.headline.hasPrefix("Approved") == true && state()?.answerNote.hasPrefix("Building APK · \(total4.shortHead)") == true && state()?.canAnswer == false,
+                   "approving the commit that is building says Approved, and that it builds: \(state()?.headline ?? "-") | \(state()?.answerNote ?? "-")")
+            // With nothing known of CI's runs any more, the late failure is still the commit before's.
+            watch.reset()
+            wb.reloadReview()
+            expect(state()?.kind != .failed && state()?.previous.first?.sha == total3.shortHead, "with CI's runs forgotten, the late failure is still only a previous build: \(state()?.headline ?? "-")")
             // The person's switch.
             CIWatch.enabled = false
             await tick()

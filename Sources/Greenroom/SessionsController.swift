@@ -1468,6 +1468,7 @@ final class SessionsController {
     /// selected or not) reloads on it with its data kept. A build the simulator already runs reloads nothing.
     func adopt(_ build: Build, forWorktree path: String) {
         builds[path] = build
+        if build.source == .ci, let s = sessions.first(where: { $0.worktree.path == path }) { ciWatch.noteFetched(workspace: s.workspace.path) }
         if mainBuilds.adopted(build, worktree: path) { onChange?(); return }
         let waiting = openWhenBuilt.remove(path) != nil   // clicked with no build: it opens now
         buildArrivedForEvidence(path, build)

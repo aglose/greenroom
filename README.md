@@ -30,14 +30,19 @@ version of it and adds the workbench.
   build its base branch until you turn "Keep main built" on.
 - **Sessions, by what they need from you.** The sidebar files every agent's session under Ready for review, Needs
   you, Working or Quiet, each card with the harness's mark, six small steps for the loop (Spec, Code, Build, Run,
-  Verify, Review) and one line saying why it is there. A session whose pull request merged moves to Completed, a
+  Verify, Review) and one line saying why it is there. While the APK of the commit a session is at is being built,
+  or its build failed, that line says so with the commit (`Building APK · c52db7e · 3 min`, `Build failed · c52db7e`),
+  and the stage of a session with no simulator and the session panel say the same in place of a blank stage: what
+  is happening, why, and the build log or CI run to open. A build that ended for a commit the session has moved on
+  from is never the session's state; the panel lists it under Previous builds, as superseded. A session whose pull request merged moves to Completed, a
   section at the bottom of the sidebar that folds; Reopen on its card, or a new pull request of it, brings it back. A session is ready when its agent asked for a review, or
   when its turn ended on a current build with at least one check on it. The top bar counts them, the Dock icon
   carries a badge, a notification tells you when one becomes ready or comes to need you (if you turn that on), and
   ⌘' goes to the next one. Window > Group Sessions by Repository gives the list by repository back.
 - **What it set out to do, and your answer.** An agent declares a spec (`spec`: a title, the task, its acceptance
   criteria) and ticks each criterion with a `check`; the session panel (⇧⌘', or Review in the strip over the
-  device) shows them with when each passed or failed, and plays that moment of the recording. `review` says it is
+  device) shows them with when each passed or failed, and plays that moment of the recording; above them it lists
+  the loop's steps with a reason each, the APK apart from the commit's other CI checks. `review` says it is
   done and waits for you. **Approve** or **Request Changes** answers it; a comment can be **pinned to the screen**
   (click a node on the device: the agent gets its name, where it is and a picture). What you write reaches the
   agent with the answer to its review, when its turn ends, or on its next call, whichever comes first. **Merge**

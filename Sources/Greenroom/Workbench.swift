@@ -191,6 +191,8 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     /// Whether it is shown, and what it says (for a check).
     var sessionStageShown: Bool { stageWanted[ObjectIdentifier(sessionStage)] ?? !sessionStage.isHidden }
     var sessionStageTexts: [String] { sessionStage.texts }
+    /// All of what it shows (for a check).
+    var sessionStageWords: StageWords { sessionStage.words }
     /// The Connect screen (first run, and File > Connect Agents…): on the stage only while `showingConnect`.
     private let connectStage = ConnectStage(frame: .zero)
     private var showingConnect = false
@@ -283,6 +285,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         review.onStrip = { [weak self] on in self?.gridTop.constant = Design.barHeight + 8 + (on ? 44 : 0) }
         emptyStage.isHidden = true
         sessionStage.isHidden = true
+        sessionStage.onAction = { [weak self] in
+            guard let self, let staged = self.sessions.stagedSession else { return }
+            self.sessions.openError(of: staged)
+        }
         connectStage.isHidden = true
         connectStage.flow.onDone = { [weak self] in self?.leaveConnectScreen() }
         connectStage.flow.onRunAPK = { [weak self] in self?.runAPK(nil) }
@@ -844,7 +850,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         setStage(connectStage, shown: showingConnect && !showingAPK) { self.reloadConnectStage() }
         setStage(waitingStage, shown: sims.isEmpty && !showingAPK && !showingConnect) { self.reloadWaitingStage() }
         let staged = sessions.stagedSession
-        if let staged { sessionStage.show(title: staged.title, line: sessions.stageLine(for: staged)) }
+        reloadSessionStage()
         setStage(sessionStage, shown: staged != nil && !showingAPK && !showingConnect) {}
         if showingLog { logPanel.follow(selected) }
         if showingNetwork { networkPane.follow(selected) }
@@ -904,6 +910,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         sessions.noteAttention()   // which group each session is in, since when, and the news of it
         attentionChip.show(sessions.lastCounts)
         reloadReview()
+        // The stage of a session with no simulator says where its commit's build stands, which changes with the rows
+        // (a job ends, CI answers) and not with the stage: it follows them, or it would say Building beside a panel
+        // that says Build failed.
+        reloadSessionStage()
         // The sessions whose pull request merged: one section at the very bottom, however the rest is grouped.
         var completed: [Session] = []
         if sessions.groupByRepository {
@@ -1227,6 +1237,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
 
     /// A comment began or stopped being pinned: the device's clicks pick a node meanwhile.
     func pinChanged() { refreshGrid() }
+
+    /// What the stage says of the chosen session with no simulator. Sets only what changed.
+    private func reloadSessionStage() {
+        if let staged = sessions.stagedSession { sessionStage.show(sessions.stageWords(for: staged)) }
+    }
 
     /// The review side follows the session the person chose.
     func reloadReview() {

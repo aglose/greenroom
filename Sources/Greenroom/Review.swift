@@ -54,6 +54,8 @@ struct SessionPanelState: Equatable {
         var before: URL?
         /// The simulator it is on, when that is not the session's own: "on Pixel 8".
         var place = ""
+        /// It can be replayed and the person has neither walked it to its end nor closed it: theirs to start.
+        var fresh = false
     }
     enum Verdict: Equatable { case none, asked, ready, approved, changes }
 
@@ -88,7 +90,21 @@ struct SessionPanelState: Equatable {
     var criteria: [Criterion] = []
     var comments: [Comment] = []
     var calls: [Call] = []
-    var steps: [LoopStep] = []
+    /// What the panel says first is of this kind and of this commit (HeadStatus.swift, #250): the same words as the
+    /// session's card and its stage.
+    var kind = SessionHeadline.Kind.quiet
+    var sha = ""
+    /// For how long the commit's APK has been building ("" when it is not).
+    var elapsed = ""
+    /// A failed build's own lines, and what the button that opens the rest of it says ("" for no button).
+    var errorDetails: [String] = []
+    var errorAction = ""
+    /// The agent left a walkthrough the person has not started, and the session is ready: offered first.
+    var offersWalkthrough = false
+    /// The loop from top to bottom, a reason beside each step.
+    var progress: [Step] = []
+    /// What ended for commits the session has moved on from.
+    var previous: [Previous] = []
     var hasSimulator = false
     /// What the walk / Changes comparison found for this session's build, when known.
     var changes: Changes?
@@ -147,6 +163,8 @@ final class SessionPanelModel: ObservableObject {
     var onAskForPull: (() -> Void)?
     var onOpenChanges: (() -> Void)?
     var onOpenBefore: ((URL) -> Void)?
+    var onOpenError: (() -> Void)?
+    var onStep: ((String) -> Void)?
     var onWalkthroughNext: (() -> Void)?
     var onWalkthroughDismiss: (() -> Void)?
     var onWalkthroughReplay: (() -> Void)?
@@ -209,6 +227,8 @@ final class ReviewController {
     /// The simulator whose walkthrough the panel shows (walkthroughSimulator), and the before picture being made.
     private weak var walkthroughSim: Simulator?
     private var beforeWanted: URL?
+    /// A failed build's telling lines, and the job they were read from (errorLines).
+    private var excerpt: (job: UUID, lines: [String])?
     private static let pictures = DispatchQueue(label: "greenroom-review-pictures", qos: .userInitiated)
 
     deinit {
@@ -253,6 +273,11 @@ final class ReviewController {
             guard let s = self?.session, let url = self?.info(s)?.url ?? s.githubPR?.url else { return }
             NSWorkspace.shared.open(url)
         }
+        model.onOpenError = { [weak self] in
+            guard let self, let s = self.session else { return }
+            self.sessions.openError(of: s)
+        }
+        model.onStep = { [weak self] name in self?.openLoopStep(name) }
         strip.onOpen = { [weak self] in self?.workbench.showSession() }
         strip.onTake = { [weak self] in self?.toggleTakeOver() }
         strip.onStep = { [weak self] name in self?.openLoopStep(name) }
@@ -346,9 +371,10 @@ final class ReviewController {
         case "Code":
             if let url = info(s)?.url ?? s.githubPR?.url { NSWorkspace.shared.open(url) } else { focusPanel("verdict") }
         case "Build":
-            // Jobs when the step shows the job; the CI run when it shows that (a failure of an older commit's job
-            // does not hide the newer commit's run in the loop, issue 248).
-            if let job = sessions.buildQueue.job(for: s), job.isActive || job.failure(at: s.head) != nil {
+            // Where the commit's status is from: a job of it here, or CI's run. A job that ended for another commit
+            // is in Jobs still, and is not what the step is about.
+            let job = sessions.buildQueue.job(for: s).map(HeadStatus.Job.init)
+            if job?.active == true || sessions.headStatus(for: s).link == .log {
                 workbench.showJobs(nil)
             } else if let e = sessions.ciWatch.entry(for: s.worktree.path), e.sha == s.head,
                       let raw = (e.failed ?? e.runs.first(where: \.active) ?? e.runs.first)?.url,
@@ -414,7 +440,11 @@ final class ReviewController {
     func state(for s: Session) -> SessionPanelState {
         let path = s.worktree.path
         let work = WorkStore.shared.work(path)
-        let attention = sessions.attention(of: s)
+        // The commit's status once, and from it where the session is filed and what is said first: the card, the
+        // stage and this panel read the same three (HeadStatus.swift).
+        let head = sessions.headStatus(for: s)
+        let attention = AttentionState.judge(sessions.facts(for: s, head: head))
+        let first = sessions.headline(for: s, attention, head)
         let build = sessions.currentBuild(of: s)?.key
         let harness = SessionsController.mark(for: s.displayAgent)
         let who = harness?.name ?? "The agent"
@@ -422,6 +452,8 @@ final class ReviewController {
                                    mark: harness?.letters ?? "·", group: attention.group, line: attention.line, verdict: SessionPanelState.Verdict.none,
                                    headline: "", summary: "", answerNote: "", canAnswer: true)
         st.hasSimulator = sessions.simulator(for: s)?.state == .running
+        st.kind = first.kind
+        st.sha = head.sha
         // Where it stands, and whether the person's answer is still wanted.
         let stands = work.review.flatMap { r -> Work.Review? in
             guard r.answer != nil, attention.group != .ready else { return nil }
@@ -431,11 +463,29 @@ final class ReviewController {
             st.verdict = .asked
             st.headline = "Ready for review"
             st.summary = r.summary.isEmpty ? "\(who) says it is done, and waits for your answer." : r.summary
+        } else if first.kind == .building || first.kind == .failed, !(stands.map { $0.head == nil || $0.head == s.head } ?? false) {
+            // The APK of the commit it is at is on the way, or failed: said before an answer the person gave to a
+            // commit before this one. An answer to this very commit keeps its place (below), and says the build's
+            // state under it.
+            st.headline = first.title
+            st.summary = first.line
+            st.elapsed = first.elapsed
+            // Approve and Request Changes are offered once there is something of this commit to look at.
+            st.canAnswer = !head.withoutAPK
+            if first.kind == .failed {
+                st.errorAction = SessionsController.errorAction(head.link)
+                if head.link == .log { st.errorDetails = errorLines(of: s) }
+            }
+            if let r = stands, let at = r.answered {
+                st.answerNote = (r.answer == .approved ? "You approved it " : "You asked for changes ") + Self.ago(at) + "."
+            }
         } else if let r = stands, let at = r.answered {
             st.verdict = r.answer == .approved ? .approved : .changes
             st.headline = (r.answer == .approved ? "Approved" : "Changes requested") + " · " + Self.ago(at)
             st.summary = r.summary
             st.answerNote = r.delivered ? "The agent has been told." : "The agent hears it with its next call, or when its turn ends."
+            // What its commit's build does meanwhile, in the card's words.
+            if let card = first.card { st.answerNote = card + ". " + st.answerNote }
             // After asking for changes the person can still approve what came of it, asked again or not.
             st.canAnswer = r.answer == .changes && r.delivered
         } else if attention.group == .ready {
@@ -443,8 +493,8 @@ final class ReviewController {
             st.headline = "Ready for review"
             st.summary = "Its turn ended on a build of the sources as they are. " + attention.line + "."
         } else {
-            st.headline = attention.group == .quiet ? "Quiet" : attention.group.title
-            st.summary = attention.line
+            st.headline = first.title
+            st.summary = first.line
             if let r = work.review, r.answer == .approved, r.head != nil, r.head != s.head {
                 st.summary = "You approved \(r.head!.prefix(7)); the session is at \(s.shortHead) now."
             }
@@ -511,12 +561,25 @@ final class ReviewController {
         st.calls = workbench.agentActivity.entries(session: path, all: false).suffix(12).enumerated().map { i, e in
             SessionPanelState.Call(id: i, time: f.string(from: e.time), tool: e.tool, summary: e.summary, failed: e.failed)
         }
-        st.steps = sessions.loop(for: s)
+        let variant = sessions.workspace(of: s)?.variant ?? ""
+        st.progress = SessionPanelState.steps(sessions.loop(for: s, head: head), head: head, apk: variant.isEmpty ? "APK" : variant.prefix(1).uppercased() + variant.dropFirst() + " APK")
+        st.previous = SessionPanelState.previous(head: s.head, job: sessions.buildQueue.job(for: s).map(HeadStatus.Job.init), ci: sessions.ciWatch.superseded[path], sources: s.sourcesDate)
         st.changes = Self.changesSummary(for: sessions.evidence.entry(of: path))
         st.walkthrough = walkthrough(for: s)
+        st.offersWalkthrough = (st.verdict == .asked || st.verdict == .ready) && st.walkthrough?.fresh == true
         st.scripts = ScriptProposals.shared.pending(worktree: path)
         st.reads = ScriptReadRequests.shared.pending(worktree: path)
         return st
+    }
+
+    /// The lines of the session's failed build that say what went wrong. Kept for the job they are of: the panel's
+    /// state is made at every look at the rows, and a log has thousands of lines.
+    private func errorLines(of s: Session) -> [String] {
+        guard let job = sessions.buildQueue.job(for: s), job.failure != nil else { return [] }
+        if let kept = excerpt, kept.job == job.id { return kept.lines }
+        let lines = HeadStatus.excerpt(job.lines, worktree: s.worktree.path)
+        excerpt = (job.id, lines)
+        return lines
     }
 
     static func changesSummary(for entry: Evidence.Entry?) -> SessionPanelState.Changes? {
@@ -604,7 +667,8 @@ final class ReviewController {
         case .dismissed?: status = "Walkthrough dismissed (\(h.replayCount) steps)"
         default: status = "Walkthrough ready (\(h.replayCount) steps)"
         }
-        return SessionPanelState.Walkthrough(active: false, step: 0, total: h.replayCount, note: "", status: status, canReplay: true, title: h.replayTitle)
+        let walked = h.last?.end == .finished || h.last?.end == .dismissed
+        return SessionPanelState.Walkthrough(active: false, step: 0, total: h.replayCount, note: "", status: status, canReplay: true, title: h.replayTitle, fresh: !walked)
     }
 
     // MARK: The person's answer

@@ -45,6 +45,7 @@ private func heading(_ text: String) -> some View {
 struct SessionPanelView: View {
     @ObservedObject var model: SessionPanelModel
     @FocusState private var writing: Bool
+    @State private var previousOpen = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -54,11 +55,13 @@ struct SessionPanelView: View {
                     ScrollView(.vertical, showsIndicators: false) {
                         VStack(alignment: .leading, spacing: 10) {
                             verdict(s).id("verdict")
-                            if let w = s.walkthrough { walkthrough(w) }
+                            progress(s)
+                            if let w = s.walkthrough { walkthrough(w, offeredAbove: s.offersWalkthrough) }
                             ForEach(s.scripts) { proposed($0) }
                             ForEach(s.reads) { asked($0) }
                             if model.merge.number != nil || !model.merge.blocked.isEmpty { pull } else if model.merge.none { noPull }
                             spec(s).id("spec")
+                            if !s.previous.isEmpty { previous(s) }
                             tell(s).id("tell")
                             if !s.calls.isEmpty { activity(s) }
                         }
@@ -79,7 +82,7 @@ struct SessionPanelView: View {
             } else if let w = model.loose {
                 // A walkthrough on a simulator with no session: its card alone (#238).
                 ScrollView(.vertical, showsIndicators: false) {
-                    walkthrough(w).padding(.horizontal, 12).padding(.bottom, 14)
+                    walkthrough(w, offeredAbove: false).padding(.horizontal, 12).padding(.bottom, 14)
                 }
             } else {
                 Text("Choose a session to see what its agent set out to do, what it checked, and to answer it.")
@@ -105,7 +108,14 @@ struct SessionPanelView: View {
                     .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(SettingsTheme.agent.opacity(0.75)))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(s.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink).lineLimit(1).truncationMode(.middle)
-                    Text(s.repository).font(.system(size: 10.5)).foregroundStyle(SettingsTheme.mute).lineLimit(1)
+                    HStack(spacing: 5) {
+                        Text(s.repository).font(.system(size: 10.5)).foregroundStyle(SettingsTheme.mute).lineLimit(1)
+                        if !s.sha.isEmpty {
+                            // The commit everything below is said of.
+                            Text(s.sha).font(.system(size: 10, design: .monospaced)).foregroundStyle(SettingsTheme.mute).lineLimit(1).fixedSize()
+                                .help("The commit this session is at").accessibilityLabel("Commit \(s.sha)")
+                        }
+                    }
                 }
             } else {
                 Text(model.loose != nil ? "Walkthrough" : "Session").font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink)
@@ -134,20 +144,57 @@ struct SessionPanelView: View {
         switch s.verdict {
         case .asked, .ready, .approved: return SettingsTheme.accent
         case .changes: return SettingsTheme.warning
-        case .none: return Color(nsColor: s.group.color)
+        case .none: return s.kind == .failed ? SettingsTheme.record : Color(nsColor: s.group.color)
+        }
+    }
+
+    /// The mark before the headline: a symbol while the commit's APK is on the way or failed, which reads apart
+    /// from the others without its colour; else the dot it always was.
+    @ViewBuilder private func mark(_ s: SessionPanelState) -> some View {
+        if s.verdict == .none, s.kind == .building || s.kind == .failed {
+            Image(systemName: s.kind == .failed ? "exclamationmark.circle.fill" : "shippingbox.fill")
+                .font(.system(size: 12, weight: .semibold)).foregroundStyle(tone(s))
+        } else {
+            Circle().fill(tone(s)).frame(width: 8, height: 8)
         }
     }
 
     private func verdict(_ s: SessionPanelState) -> some View {
         Card {
             HStack(spacing: 7) {
-                Circle().fill(tone(s)).frame(width: 8, height: 8)
+                mark(s)
                 Text(s.headline).font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink)
+                Spacer(minLength: 4)
+                if !s.elapsed.isEmpty {
+                    Text(s.elapsed).font(.system(size: 11).monospacedDigit()).foregroundStyle(SettingsTheme.mute).lineLimit(1).fixedSize()
+                        .accessibilityLabel("Building for \(s.elapsed)")
+                }
             }
             if !s.summary.isEmpty {
                 Text(s.summary).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize(horizontal: false, vertical: true)
             }
-            LoopPipsRow(steps: s.steps)
+            if !s.errorDetails.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Array(s.errorDetails.enumerated()), id: \.offset) { _, l in
+                        Text(l).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .textSelection(.enabled)
+                .padding(7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(SettingsTheme.wellFill))
+                .accessibilityLabel("What went wrong")
+            }
+            if !s.errorAction.isEmpty {
+                Button(s.errorAction) { model.onOpenError?() }
+                    .buttonStyle(PanelButton())
+                    .help(s.errorAction == "Open CI Run" ? "Open the failed run on GitHub, in your browser" : "The whole log of the build that failed")
+            }
+            if s.offersWalkthrough {
+                Button { model.onWalkthroughReplay?() } label: { Label("Start Walkthrough", systemImage: "play.fill") }
+                    .buttonStyle(PanelButton(kind: .primary))
+                    .help("Walk the path the agent verified, on the simulator, at your own pace")
+            }
             if let ch = s.changes {
                 HStack(spacing: 6) {
                     Image(systemName: ch.crashes > 0 ? "exclamationmark.triangle.fill" : "plusminus")
@@ -171,7 +218,7 @@ struct SessionPanelView: View {
             if s.canAnswer {
                 HStack(spacing: 8) {
                     Button("Approve") { model.onApprove?() }
-                        .buttonStyle(PanelButton(kind: s.verdict == .asked || s.verdict == .ready ? .primary : .plain))
+                        .buttonStyle(PanelButton(kind: (s.verdict == .asked || s.verdict == .ready) && !s.offersWalkthrough ? .primary : .plain))
                         .help("Tell the agent its work is approved, for the commit the session is at")
                     Button("Request Changes") { model.onRequestChanges?() }
                         .buttonStyle(PanelButton())
@@ -182,7 +229,53 @@ struct SessionPanelView: View {
         }
     }
 
-    private func walkthrough(_ w: SessionPanelState.Walkthrough) -> some View {
+    // MARK: The loop, a step a line
+
+    private func progress(_ s: SessionPanelState) -> some View {
+        Card {
+            heading("Session progress")
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(s.progress.enumerated()), id: \.element.id) { i, step in
+                    Button { model.onStep?(step.name) } label: { StepRow(step: step, last: i == s.progress.count - 1) }
+                        .buttonStyle(.plain)
+                        .help("Open what \(step.name) is about")
+                }
+            }
+        }
+    }
+
+    private func previous(_ s: SessionPanelState) -> some View {
+        Card {
+            Button { previousOpen.toggle() } label: {
+                HStack(spacing: 6) {
+                    heading("Previous builds")
+                    Spacer()
+                    Image(systemName: previousOpen ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(SettingsTheme.mute)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(previousOpen ? "Previous builds, shown" : "Previous builds, hidden")
+            if previousOpen {
+                ForEach(s.previous) { p in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text(p.sha).font(.system(size: 11, design: .monospaced)).foregroundStyle(SettingsTheme.ink)
+                            Spacer(minLength: 4)
+                            // Neutral on purpose: a build the session moved on from is not a failure of the session.
+                            Text(p.label).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(SettingsTheme.mute)
+                                .padding(.horizontal, 6).frame(height: 16)
+                                .background(Capsule().fill(Color.white.opacity(0.08)))
+                        }
+                        Text(p.reason).font(.system(size: 11)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+        }
+    }
+
+    private func walkthrough(_ w: SessionPanelState.Walkthrough, offeredAbove: Bool) -> some View {
         Card {
             HStack(spacing: 6) {
                 heading("Walkthrough" + (w.place.isEmpty ? "" : " " + w.place))
@@ -214,7 +307,7 @@ struct SessionPanelView: View {
                     Button("Dismiss") { model.onWalkthroughDismiss?() }
                         .buttonStyle(PanelButton())
                         .help("Close the guided walkthrough overlay")
-                } else if w.canReplay {
+                } else if w.canReplay, !offeredAbove {
                     Button("Replay Walkthrough") { model.onWalkthroughReplay?() }
                         .buttonStyle(PanelButton())
                         .help("Start the agent's guided walkthrough again from step 1")
@@ -596,21 +689,59 @@ struct SessionPanelView: View {
     }
 }
 
-/// The six steps as a row of marks with their names under them.
-private struct LoopPipsRow: View {
-    let steps: [LoopStep]
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                VStack(spacing: 3) {
-                    Capsule().fill(step.tint).frame(height: 4)
-                    Text(step.name).font(.system(size: 9, weight: .medium)).foregroundStyle(step.state == .none ? SettingsTheme.mute.opacity(0.6) : SettingsTheme.mute)
-                }
-                .help(step.detail.isEmpty ? step.name : "\(step.name): \(step.detail)")
-            }
+/// One step of the loop in the panel's list: its mark, with a line down to the next, its name, and the reason
+/// beside it. Under Build, while the commit's APK is waited for, the APK and the other CI checks have a line each.
+private struct StepRow: View {
+    let step: SessionPanelState.Step
+    let last: Bool
+
+    private var tint: Color { Color(nsColor: LoopStep(name: step.name, state: step.state, detail: "").color) }
+    private var symbol: String {
+        switch step.state {
+        case .done: return "checkmark.circle.fill"
+        case .going: return "ellipsis.circle.fill"
+        case .failed: return "xmark.circle.fill"
+        case .waiting: return "pause.circle.fill"
+        case .none: return "circle"
         }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 9) {
+            VStack(spacing: 2) {
+                Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(step.state == .none ? SettingsTheme.mute.opacity(0.5) : tint)
+                    .frame(width: 16, height: 16)
+                if !last { Rectangle().fill(Color.white.opacity(0.10)).frame(width: 1).frame(maxHeight: .infinity) }
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(step.name).font(.system(size: 12, weight: step.state == .going || step.state == .failed ? .semibold : .medium))
+                        .foregroundStyle(step.state == .none ? SettingsTheme.mute : SettingsTheme.ink).fixedSize()
+                    Spacer(minLength: 4)
+                    Text(step.reason).font(.system(size: 11)).foregroundStyle(step.state == .failed ? SettingsTheme.record : SettingsTheme.mute)
+                        .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                }
+                if !step.parts.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(step.parts) { part in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(part.name).font(.system(size: 11)).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize()
+                                Spacer(minLength: 4)
+                                Text(part.value).font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(part.state == .none ? SettingsTheme.mute : Color(nsColor: LoopStep(name: "", state: part.state, detail: "").color))
+                                    .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(SettingsTheme.wellFill))
+                }
+            }
+            .padding(.bottom, last ? 0 : 10)
+        }
+        .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(steps.filter { $0.state != .none }.map { "\($0.name) \($0.state.rawValue)" }.joined(separator: ", "))
+        .accessibilityLabel(([step.name, step.state == .none ? "not yet" : step.state.rawValue, step.reason] + step.parts.map { "\($0.name): \($0.value)" }).joined(separator: ", "))
     }
 }
 

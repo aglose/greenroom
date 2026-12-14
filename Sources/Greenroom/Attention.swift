@@ -176,10 +176,12 @@ extension SessionsController {
         return !(s.sourcesDate.map { $0 > date } ?? false)
     }
 
-    func facts(for s: Session) -> AttentionFacts {
+    /// `head`: the status of the session's commit, when the caller has it already.
+    func facts(for s: Session, head: HeadStatus? = nil) -> AttentionFacts {
         let path = s.worktree.path
         let work = WorkStore.shared.work(path)
         let now = WorkStore.now()
+        let head = head ?? headStatus(for: s, work: work)
         var f = AttentionFacts()
         let agents = s.activeAgentSessions
         f.review = reviewAsked(path)
@@ -190,12 +192,10 @@ extension SessionsController {
         f.read = ScriptReadRequests.shared.pending(worktree: path).first.map { "\($0.script) asks to read \($0.read.field)" }
         // What was asked for stands only while it is still missing (the remote recipe's yes may have been given since).
         if work.asked == "remote", workspace(of: s)?.refusal(forRecipe: "remote") != nil { f.asked = "remote" }
-        if let job = buildQueue.job(for: s), job.isActive {
-            f.building = job.state == .queued ? "Waiting to build with \(job.recipeName)" : "Building with \(job.recipeName)"
-            f.asked = nil   // a build is under way: what was asked for was given, or is no longer wanted
-        }
-        // CI is building the commit it pushed (CIWatch): work under way, though nothing runs on this Mac.
-        if f.building == nil, let e = ciWatch.entry(for: path), e.sha == s.head, e.active { f.building = CIWatch.line(e, now: CIWatch.now()) }
+        // A build of its commit is under way, here or on CI (CIWatch: work under way, though nothing runs on this
+        // Mac). Said by the commit's one status, which the loop and the panel read too (HeadStatus.swift).
+        f.building = head.working
+        if buildQueue.isBuilding(path) { f.asked = nil }   // a build is under way: what was asked for was given, or is no longer wanted
         // Being driven: a call that acts on a simulator, in the last minute, and since the turn's end if one was
         // heard (a harness with hooks says when it stops; one without is driven until its calls stop arriving).
         if let last = workbench?.agentActivity.entries(session: path, all: false).last(where: { AgentTools.driving.contains($0.tool) || $0.tool == "launch" }) {
@@ -205,7 +205,7 @@ extension SessionsController {
         f.taken = workbench?.agentTools?.takenSince(path) != nil
         let settled = work.settled ?? .distantPast
         f.turnEnded = work.turnEnded.map { $0 > settled } ?? false
-        f.buildCurrent = buildIsCurrent(s)
+        f.buildCurrent = head.buildCurrent
         let counted = work.checks(on: currentBuild(of: s)?.key).filter { $0.at > settled }
         f.passed = counted.filter(\.passed).count
         f.failed = counted.count - f.passed
@@ -256,6 +256,12 @@ extension SessionsController {
 
     func attention(of s: Session) -> AttentionState { AttentionState.judge(facts(for: s)) }
 
+    /// What a session's card, its stage and its panel say first: where it is filed and its commit's status, as one.
+    func headline(for s: Session) -> SessionHeadline {
+        let head = headStatus(for: s)
+        return headline(for: s, AttentionState.judge(facts(for: s, head: head)), head)
+    }
+
     /// The repository's base branch, kept built: quiet, unless it is being fetched or built.
     func attention(of row: MainRow) -> AttentionState {
         row.isBusy ? AttentionState(group: .working, line: "", tone: .go) : AttentionState(group: .quiet, line: "", tone: .plain)
@@ -277,34 +283,20 @@ extension SessionsController {
     }
 
     /// The six steps of the loop for a session, from what is known of it.
-    func loop(for s: Session) -> [LoopStep] {
-        let f = facts(for: s)
+    /// `head`, `facts`: the status of the session's commit and what is known of it, when the caller has them already.
+    func loop(for s: Session, head: HeadStatus? = nil, facts: AttentionFacts? = nil) -> [LoopStep] {
+        let head = head ?? headStatus(for: s)
+        let f = facts ?? self.facts(for: s, head: head)
         let state = AttentionState.judge(f)
         let work = WorkStore.shared.work(s.worktree.path)
-        let job = buildQueue.job(for: s)
         let build = currentBuild(of: s)
         var steps = LoopStep.names.map { LoopStep(name: $0, state: .none, detail: "") }
         // Spec: what the agent said it is for (A6 declares it; until then a session has none).
         if let spec = specSummary(s.worktree.path) { steps[0] = LoopStep(name: "Spec", state: .done, detail: spec) }
         // Code: commits or edits on top of the base.
         steps[1] = Self.codeStep(for: s, working: f.working != nil, building: build != nil)
-        // Build.
-        if let job, job.isActive {
-            steps[2] = LoopStep(name: "Build", state: .going, detail: job.recipeName)
-        } else if let job, job.failure(at: s.head) != nil {
-            // Only a failure of the commit the session is on: one of an older commit (a CI run a newer push
-            // cancelled, issue 248) does not hide the newer commit's CI below.
-            steps[2] = LoopStep(name: "Build", state: .failed, detail: "\(job.recipeName) failed")
-        } else if f.asked == "remote" {
-            steps[2] = LoopStep(name: "Build", state: .waiting, detail: "needs your yes")
-        } else if let e = ciWatch.entry(for: s.worktree.path), e.sha == s.head, e.active, let line = CIWatch.line(e, now: CIWatch.now()) {
-            steps[2] = LoopStep(name: "Build", state: .going, detail: line)
-        } else if let e = ciWatch.entry(for: s.worktree.path), e.sha == s.head, e.failed != nil, build?.sha != e.sha, let line = CIWatch.line(e, now: CIWatch.now()) {
-            steps[2] = LoopStep(name: "Build", state: .failed, detail: line)
-        } else if build != nil || s.outputs != nil {
-            let source = build.map { $0.source.rawValue } ?? "local"
-            steps[2] = LoopStep(name: "Build", state: f.buildCurrent ? .done : .waiting, detail: f.buildCurrent ? source : "\(source) · stale")
-        }
+        // Build: the commit's one status (HeadStatus.swift), so this mark cannot say other than the card's line.
+        steps[2] = head.step
         // Run: its simulator.
         if let sim = simulator(for: s) {
             steps[3] = LoopStep(name: "Run", state: f.signIn ? .waiting : (sim.state == .running ? .done : .going), detail: f.signIn ? "sign-in needed" : "")
