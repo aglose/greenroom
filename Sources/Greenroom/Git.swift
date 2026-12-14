@@ -16,12 +16,25 @@ enum Git {
     struct State: Equatable {
         var branch: String?
         var head: String
+        /// Whether the worktree may differ from its head commit: true when it has changes, and also when that is not
+        /// known (`unknown`), so that nothing takes it for exactly its commit (issue 244).
         var dirty: Bool
         var ahead: Int
         /// The newest of the head commit's date and the modified times of the changed files.
         var sourcesDate: Date?
         /// The branch's upstream ("origin/main"), or nil with none: a push or fetch that moves it changes `ahead`.
         var upstream: String? = nil
+        /// Why its changes are not known ("git status timed out after 8 s"), or nil when `git status` answered or
+        /// `git diff` found changes after it did not. `dirty` is true while this is set.
+        var unknown: String? = nil
+    }
+
+    /// What a program did: its standard output, its exit status, and whether its timeout stopped it.
+    struct Outcome {
+        var out: String
+        var status: Int32
+        var timedOut: Bool
+        var ok: Bool { status == 0 && !timedOut }
     }
 
     private static let git = URL(fileURLWithPath: "/usr/bin/git")
@@ -70,6 +83,18 @@ enum Git {
     /// uses the pool, an agent's call included (issue 112).
     /// `named` is what a recording calls the run (Signpost): the program, and git's subcommand; never its other arguments.
     static func exec(_ program: URL, _ args: [String], in dir: URL, lane: Lane = .caller, timeout: TimeInterval = 20, named: String? = nil) async -> String? {
+        await outcome(program, args, in: dir, lane: lane, timeout: timeout, named: named).flatMap { $0.ok ? $0.out : nil }
+    }
+
+    /// Runs git as `run` does and says what it did, or nil when it could not be started: for a caller that tells a
+    /// timeout from a failure, or reads an exit status (`git diff --exit-code`).
+    static func runOutcome(_ args: [String], in dir: URL, lane: Lane = .caller, timeout: TimeInterval = 20) async -> Outcome? {
+        guard available else { return nil }
+        return await outcome(git, safe + args, in: dir, lane: lane, timeout: timeout, named: "git " + (args.first ?? ""))
+    }
+
+    /// `exec`, saying what the program did. Nil when it could not be started.
+    static func outcome(_ program: URL, _ args: [String], in dir: URL, lane: Lane = .caller, timeout: TimeInterval = 20, named: String? = nil) async -> Outcome? {
         await withCheckedContinuation { cont in
             turns.run(lane) {
                 let p = Process()
@@ -86,7 +111,9 @@ enum Git {
                 p.standardError = FileHandle.nullDevice
                 p.standardInput = FileHandle.nullDevice
                 guard (try? p.run()) != nil else { cont.resume(returning: nil); return }
-                let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+                let stopped = NSLock()
+                var timedOut = false
+                let killer = DispatchWorkItem { if p.isRunning { stopped.lock(); timedOut = true; stopped.unlock(); p.terminate() } }
                 timeouts.asyncAfter(deadline: .now() + timeout, execute: killer)
                 let data = Signpost.interval("Program run", detail: named ?? program.lastPathComponent) { () -> Data in
                     let data = out.fileHandleForReading.readDataToEndOfFile()
@@ -94,7 +121,10 @@ enum Git {
                     return data
                 }
                 killer.cancel()
-                cont.resume(returning: p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil)
+                stopped.lock(); let late = timedOut; stopped.unlock()
+                // The killer can fire after the program has finished but before it is reaped: only a stop counts.
+                cont.resume(returning: Outcome(out: String(decoding: data, as: UTF8.self), status: p.terminationStatus,
+                                               timedOut: late && p.terminationReason == .uncaughtSignal))
             }
         }
     }
@@ -161,7 +191,7 @@ enum Git {
         async let branchOut = run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: worktree, lane: lane)
         async let aheadOut = run(["rev-list", "--count", "@{upstream}..HEAD"], in: worktree, lane: lane)   // fails with no upstream: 0
         async let dateOut = run(["log", "-1", "--format=%ct"], in: worktree, lane: lane)
-        async let statusOut = run(["status", "--porcelain=v1", "-z"], in: worktree, lane: lane, timeout: 8)
+        async let statusOut = runOutcome(statusArgsForCheck ?? ["status", "--porcelain=v1", "-z"], in: worktree, lane: lane, timeout: statusTimeout)
         async let upstreamOut = run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], in: worktree, lane: lane)   // fails with none
         let head = (await headOut?.trimmingCharacters(in: .whitespacesAndNewlines)) ?? ""
         let branch = await branchOut?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -169,10 +199,21 @@ enum Git {
         guard !head.isEmpty || (branch?.isEmpty == false) else { return nil }
         let ahead = Int((await aheadOut)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") ?? 0
         var newest = (await dateOut).flatMap { Double($0.trimmingCharacters(in: .whitespacesAndNewlines)) }.map { Date(timeIntervalSince1970: $0) }
-        let status = await statusOut ?? ""
+        // A status that timed out or failed is not an empty one: read as "clean", a worktree with eight staged files
+        // was taken for its commit and sent to that commit's build (issue 244).
+        let statusRun = await statusOut
+        var unknown: String?
+        var tracked: [String] = []
+        if statusRun?.ok != true {
+            unknown = statusRun.map { $0.timedOut ? "git status timed out after \(Int(statusTimeout)) s" : "git status failed (exit \($0.status))" }
+                ?? "git status could not be run"
+            tracked = await trackedChanges(in: worktree, lane: lane)
+            if !tracked.isEmpty { unknown = nil }   // changed, as far as anything here is concerned: untracked files would not make it less so
+        }
+        let status = statusRun?.ok == true ? statusRun!.out : ""
         let entries = status.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
         // "XY path" records; a rename or copy is followed by its source path as a record of its own.
-        var changed: [String] = []
+        var changed = tracked
         var skip = false
         for e in entries {
             if skip { skip = false; continue }
@@ -185,8 +226,29 @@ enum Git {
             if let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d > (newest ?? .distantPast) { newest = d }
         }
         let upstream = (await upstreamOut)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return State(branch: branch?.isEmpty == false ? branch : nil, head: head, dirty: !changed.isEmpty, ahead: ahead, sourcesDate: newest,
-                     upstream: upstream?.isEmpty == false ? upstream : nil)
+        return State(branch: branch?.isEmpty == false ? branch : nil, head: head, dirty: !changed.isEmpty || unknown != nil, ahead: ahead,
+                     sourcesDate: newest, upstream: upstream?.isEmpty == false ? upstream : nil, unknown: unknown)
+    }
+
+    /// How long `state` gives `git status`: on a large worktree it can take seconds, and a scan must not wait longer.
+    static var statusTimeout: TimeInterval { statusTimeoutForCheck ?? 8 }
+    /// What `--git-check` puts in place of `git status` and its timeout, to make only that call fail or time out. Nil
+    /// everywhere else.
+    static var statusArgsForCheck: [String]?
+    static var statusTimeoutForCheck: TimeInterval?
+
+    /// The tracked files `git diff` finds staged or unstaged changes to, after `git status` did not answer. Only a
+    /// found change counts (exit 1): an answer of none, or no answer, says nothing of untracked files.
+    private static func trackedChanges(in worktree: URL, lane: Lane) async -> [String] {
+        let args = ["--name-only", "-z", "--exit-code", "--no-ext-diff", "--no-renames"]
+        async let unstaged = runOutcome(["diff"] + args, in: worktree, lane: lane, timeout: 4)
+        async let staged = runOutcome(["diff", "--cached"] + args, in: worktree, lane: lane, timeout: 4)
+        let runs: [Outcome?] = [await unstaged, await staged]
+        var paths: [String] = []
+        for case let r? in runs where !r.timedOut && r.status == 1 {
+            paths += r.out.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
+        }
+        return paths
     }
 
     /// The remote's default branch as it was last fetched (`origin/HEAD`), or nil when that is not known.

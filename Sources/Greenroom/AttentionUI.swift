@@ -371,7 +371,7 @@ extension SessionsController {
         var tip = ["\(state.group.title): \(attentionLine(for: s, state))"]
         if let mark = Self.mark(for: s.displayAgent) { tip.append(mark.name + (s.displayAgent?.title.map { ": " + $0 } ?? "")) }
         if let pr = s.githubPR { tip.append("PR #\(pr.number): \(pr.title) (\(pr.statusBadge))") }
-        tip.append("Branch: \(s.branch ?? "detached") (\(s.shortHead)\(s.ahead > 0 ? ", \(s.ahead) ahead" : "")\(s.dirty ? ", edited" : ""))")
+        tip.append("Branch: \(s.branch ?? "detached") (\(s.shortHead)\(s.ahead > 0 ? ", \(s.ahead) ahead" : "")\(s.unknown != nil ? ", changes unknown" : s.dirty ? ", edited" : ""))")
         tip.append("Worktree: \((s.worktree.path as NSString).abbreviatingWithTildeInPath)")
         tip.append(steps.map { "\($0.name) \($0.state == .none ? "–" : $0.state.rawValue)" }.joined(separator: "  "))
 

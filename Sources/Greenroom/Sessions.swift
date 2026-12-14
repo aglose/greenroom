@@ -144,6 +144,8 @@ struct Session {
     var sourcesDate: Date?
     /// The branch's upstream ("origin/main"), or nil with none (`Git.State.upstream`).
     var upstream: String? = nil
+    /// Why whether it has changes is not known (`Git.State.unknown`), or nil when it is. `dirty` is true meanwhile.
+    var unknown: String? = nil
 
     struct Outputs: Equatable {
         var apk: URL

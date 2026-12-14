@@ -7,7 +7,8 @@ import AppKit
 /// It asserts where each session is filed and in what order, the counts in the top bar, the Dock badge, the
 /// notification for a session that became ready or came to need the person (handed to the check, never posted), the
 /// ⌘' order, the six marks of the loop, the grouping by repository given back, and first run's last screen. A
-/// picture of each is written to DIR (set.png, attention.png, repositories.png). No engine is started, nothing is
+/// picture of each is written to DIR (set.png, attention.png, repositories.png, status-unknown.png: a worktree whose
+/// `git status` fails, issue 244). No engine is started, nothing is
 /// built, and the person's settings are neither read nor changed. One `[greenroom] attention: ok|FAIL ...` line per
 /// step, then `attention check: PASS|FAIL`; exits 0 or 1.
 enum AttentionCheck {
@@ -392,6 +393,39 @@ enum AttentionCheck {
             // The sidebar's context menu, opened by a right-click as the person opens it: each kind of row offers only
             // what acts on it (Recent and Review rows, and the space under the rows, offered actions that did nothing).
             for kind in ["session", "repository", "recent", "header"] { await rightClick(kind, wb.sidebarRow(kind)) }
+
+            // A worktree whose `git status` fails (its index unreadable, as git itself fails on it): not clean but
+            // unknown, on its row and in the agent's `session` (issue 244); then read again once git answers. Last:
+            // an index written twice is read again 30 s later (`indexSpacing`), which would land in the right-clicks.
+            if let s = row("homesafe") {
+                let index = repo.appendingPathComponent(".git/index")
+                let saved = try? Data(contentsOf: index)
+                try? Data("not an index".utf8).write(to: index)
+                sessions.refresh(supersede: true)
+                let unknown = await wait("the unknown status", 15) { row("homesafe")?.unknown != nil }
+                let meta = row("homesafe").map { sessions.metadataText(for: $0) } ?? ""
+                expect(unknown && row("homesafe")?.dirty == true && meta.contains("changes unknown") && !meta.contains("edited"),
+                       "git status failing: the row is not clean, and says its changes are unknown (\(row("homesafe")?.unknown ?? "known"); \(meta))")
+                let code = row("homesafe").map { sessions.loop(for: $0)[1] }
+                expect(code?.state == LoopStep.State.none, "an unknown status alone is no edit in the loop's Code (\(code.map { "\($0.state.rawValue) \($0.detail)" } ?? "-"))")
+                let tools = wb.agentTools ?? AgentTools()
+                let connection = AgentTools.Connection(cwd: s.worktree, parent: ProcessInfo.processInfo.processIdentifier, session: s)
+                let said = await Task.detached { (try? tools.sessionTool(connection)) ?? "" }.value
+                print(said.split(separator: "\n").prefix(3).map { "[greenroom] attention:      | " + $0 }.joined(separator: "\n"))
+                expect(said.hasPrefix("main ") && said.contains("(status unknown)") && said.contains("status unknown: git status failed (exit 128)"),
+                       "the agent's session says the status is unknown, and why")
+                // Pictured grouped by repository, where a row with no agent line says "edited" (and now "changes unknown").
+                sessions.groupByRepository = true
+                wb.window.setContentSize(NSSize(width: 1280, height: 860))
+                await settle(1.2)
+                capture(dir.appendingPathComponent("status-unknown.png"))
+                sessions.groupByRepository = false
+                if let saved { try? saved.write(to: index) }
+                sessions.refresh(supersede: true)
+                let known = await wait("the status again", 15) { row("homesafe").map { $0.unknown == nil } ?? false }
+                let again = row("homesafe").map { sessions.metadataText(for: $0) } ?? ""
+                expect(known && !again.contains("changes unknown"), "once git status answers again, the row says what it has (\(again))")
+            }
 
             Notifier.deliver = nil
             if failures == 0 { try? fm.removeItem(at: base) }

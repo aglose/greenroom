@@ -121,7 +121,8 @@ enum Merger {
         if !approved { out.append("You have not approved this commit in Greenroom.") }
         if criteria.failed > 0 { out.append("\(criteria.failed) of the spec's criteria failed.") }
         else if criteria.unchecked > 0 { out.append("\(criteria.unchecked) of the spec's criteria \(criteria.unchecked == 1 ? "was" : "were") not checked.") }
-        if s.dirty { out.append("The worktree has uncommitted changes, which are not part of the pull request.") }
+        if let why = s.unknown { out.append("Whether the worktree has uncommitted changes is not known (\(why)).") }
+        else if s.dirty { out.append("The worktree has uncommitted changes, which are not part of the pull request.") }
         return out
     }
 

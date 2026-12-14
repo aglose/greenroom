@@ -266,8 +266,8 @@ extension SessionsController {
     /// pull request's own counts, which `gh pr list` already brings, so no scan of the base is added (#247).
     static func codeStep(for s: Session, working: Bool, building: Bool) -> LoopStep {
         let going = working && !building
-        if s.dirty || s.ahead > 0 {
-            let bits = [s.ahead > 0 ? "\(s.ahead) commit\(s.ahead == 1 ? "" : "s")" : nil, s.dirty ? "edited" : nil].compactMap { $0 }
+        if (s.dirty && s.unknown == nil) || s.ahead > 0 {   // a status that did not answer is no edit (issue 244)
+            let bits = [s.ahead > 0 ? "\(s.ahead) commit\(s.ahead == 1 ? "" : "s")" : nil, s.unknown != nil ? "changes unknown" : s.dirty ? "edited" : nil].compactMap { $0 }
             return LoopStep(name: "Code", state: going ? .going : .done, detail: bits.joined(separator: " · "))
         }
         if let pr = s.githubPR, pr.isOpen, let add = pr.additions, let del = pr.deletions, add > 0 || del > 0 {

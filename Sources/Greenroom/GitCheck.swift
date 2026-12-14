@@ -5,7 +5,7 @@ import Foundation
 /// a scan of every worktree is piled up and a caller's own call is timed beside it; then the shared thread pool is
 /// filled with blocked work and a call's timeout is timed (issue 112). Then the worktree watcher on a repository the
 /// check makes in a temporary folder, with worktrees: what it reports and which rows that reads again (issue 208).
-/// No state folder, no window.
+/// And `Git.state` when only its `git status` times out or fails: never clean (issue 244). No state folder, no window.
 enum GitCheck {
     static func run() -> Never {
         final class Outcome { var ok = true }   // (a captured `var` here makes the compiler call the last line's FAILED unreachable)
@@ -208,6 +208,33 @@ enum GitCheck {
         let removed = reported({ git(["worktree", "remove", w3.path], in: repo) }, until: \.all)
         expect(removed.all, "a worktree removed reads the list again")
         watcher.stop()
+
+        // A worktree whose `git status` does not answer is not clean (issue 244): only that call is made to outlast a
+        // 1 s timeout (an alias that sleeps), or to fail, and the rest of the read is git as the app runs it.
+        func state(_ dir: URL) -> Git.State? { wait { await Git.state(of: dir, lane: .scan) } }
+        git(["checkout", "-q", "b1"], in: w1)
+        try? "staged\n".write(to: w1.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
+        git(["add", "file.txt"], in: w1)
+        Git.statusArgsForCheck = ["-c", "alias.slowstatus=!sleep 2", "slowstatus"]
+        Git.statusTimeoutForCheck = 1
+        began = Date()
+        let timedOut = state(w1)
+        expect(timedOut?.dirty == true && timedOut?.unknown == nil && since(began) < 6,
+               "git status timing out with a staged file: git diff finds the change, so it has changes (\(timedOut.map { "\($0.dirty), \($0.unknown ?? "known")" } ?? "no state"), \(text(since(began))))")
+        git(["reset", "-q", "--hard"], in: w1)
+        try? "new\n".write(to: w1.appendingPathComponent("untracked.txt"), atomically: true, encoding: .utf8)
+        let unknown = state(w1)
+        expect(unknown?.dirty == true && unknown?.unknown?.hasPrefix("git status timed out after 1 s") == true,
+               "timing out with no tracked change (an untracked file git diff cannot see): not clean but unknown (\(unknown?.unknown ?? "known"))")
+        try? FileManager.default.removeItem(at: w1.appendingPathComponent("untracked.txt"))
+        Git.statusArgsForCheck = ["status", "--no-such-option"]
+        Git.statusTimeoutForCheck = nil
+        let failed = state(w1)
+        expect(failed?.dirty == true && failed?.unknown?.hasPrefix("git status failed (exit 129)") == true,
+               "git status exiting nonzero on a clean worktree: unknown (\(failed?.unknown ?? "known"))")
+        Git.statusArgsForCheck = nil
+        let clean = state(w1)
+        expect(clean != nil && clean?.dirty == false && clean?.unknown == nil, "and once git status answers, the same worktree is clean")
 
         // Which rows a change reads again, among 112: the worktree that has the branch, the one whose upstream moved
         // (named as it is, or, before its first `push -u`, as its branch), and all of them when the list changed.
