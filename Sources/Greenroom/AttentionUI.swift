@@ -103,7 +103,7 @@ extension SessionsController {
     /// Everything an attention card shows, as one string: the sidebar rebuilds a card only when this changed.
     func attentionKey(for s: Session, _ state: AttentionState) -> String {
         let job = buildQueue.job(for: s)
-        let jobKey = job.map { "\($0.id)|\($0.state == .queued)|\($0.isActive)|\($0.failure ?? "")" } ?? "-"
+        let jobKey = job.map { "\($0.id)|\($0.state == .queued)|\($0.isActive)|\($0.failure(at: s.head) ?? "")" } ?? "-"
         let liveSim = simulator(for: s) ?? s.simulator
         let sim = liveSim.map { $0.state == .running ? "run" : "on" } ?? "off"
         let simMuted = liveSim?.audio?.rawValue ?? ""

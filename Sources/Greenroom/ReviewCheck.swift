@@ -10,14 +10,15 @@ import SwiftUI
 /// stand-in `gh` on the PATH (what it is asked, what it is told to do, a refusal said in its own words). Then what
 /// A7 and A8 added that needs no simulator: the lane a call runs in and a device taken over, and CI watched for a
 /// pushed commit (asked of the stand-in `gh`, shown in the loop, fetched by a stand-in `ci` recipe told to start no
-/// workflow, told to the agent once). No engine is started and no real `gh` is run. The agent's side, a comment pinned to a node and the hooks' answers are
+/// workflow, told to the agent once; a build of an older commit that ends after a newer push, as when that push
+/// cancelled its run, turns nothing of the newer commit red: issue 248). No engine is started and no real `gh` is run. The agent's side, a comment pinned to a node and the hooks' answers are
 /// checked on real simulators by scripts/mcp-check.py --sessions. Also a spec read from a Markdown file of a third
 /// worktree through the `spec` tool itself, the file read again when it changes, a criterion taken out after it
 /// failed, one ticked by a second agent, and what was checked posted to the pull request through the stand-in `gh`:
 /// by the panel's button, and with the person's switch on by Approve and before Merge; and criteria ticked on an APK
 /// beside the session, with what they were seen on. And `evidence`, each criterion's before and after as PNG files
 /// and a table, cropped or whole, from made-up stills (issue 196). Pictures are written to DIR
-/// (review.png, review-spec-file.png).
+/// (review.png, review-spec-file.png, review-superseded-ci.png).
 /// One `[greenroom] review: ok|FAIL ...` line per step, then `review check: PASS|FAIL`; exits 0 or 1.
 enum ReviewCheck {
     static func run(workbench wb: Workbench, dir: URL, capture: @escaping (URL) -> Void) {
@@ -903,6 +904,50 @@ enum ReviewCheck {
                    "the recipe is told to start no workflow, and none was started")
             await tick()
             expect(wb.agentTools?.takeNotice(tripPath) == "CI built \(trip3.head.prefix(7)): Greenroom fetched its APK (build \(fetched?.key ?? "-")), and no simulator of the session runs it (launch starts the session's).", "the agent is told its build is there, and that nothing runs it")
+            // A run a newer push cancelled (issue 248): the ci recipe of commit A still waits for CI when B is pushed,
+            // and its failure arrives after the session has moved on to B, before another build is queued.
+            let release = base.appendingPathComponent("ci-release")
+            func ciRecipe(_ body: String) {
+                try? "#!/bin/sh\n\(body)\n".write(to: recipe, atomically: true, encoding: .utf8)
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: recipe.path)
+            }
+            ciRecipe("while [ ! -f \"\(release.path)\" ]; do sleep 0.2; done\nshort=$(printf %.7s \"$GREENROOM_SHA\")\necho \"error: CI run 5000 of $short was cancelled, by a newer push or by hand: https://github.com/example/homesafe/actions/runs/5000\" >&2\nexit 1")
+            guard git(["commit", "-q", "--allow-empty", "-m", "dates"], in: trip.worktree), upstream(trip) else { expect(false, "could not commit A"); finish() }
+            sessions.refresh(supersede: true)
+            _ = await wait("commit A") { row("trip-rename")?.head != trip3.head }
+            guard let tripA = row("trip-rename"), let tripWS = sessions.workspace(of: tripA),
+                  let jobA = sessions.buildQueue.start(tripA, workspace: tripWS, recipeName: "ci", store: sessions.store, environment: ["GREENROOM_CI_DISPATCH": "0"]) else { expect(false, "could not build commit A"); finish() }
+            _ = await wait("A's recipe") { jobA.state == .running && jobA.run != nil }
+            guard git(["commit", "-q", "--allow-empty", "-m", "dates again"], in: trip.worktree), upstream(trip) else { expect(false, "could not commit B"); finish() }
+            sessions.refresh(supersede: true)
+            _ = await wait("commit B") { row("trip-rename")?.head != tripA.head }
+            guard let tripB = row("trip-rename") else { finish() }
+            runs(tripB.head, "in_progress", "", id: 5001)
+            clock = clock.addingTimeInterval(31)
+            await tick()
+            try? Data().write(to: release)
+            _ = await wait("A's cancellation") { jobA.failure != nil }
+            let bStep = sessions.loop(for: tripB)[2], bRow = sessions.buildAccessories(for: tripB)
+            expect(jobA.sha == tripA.head && sessions.buildQueue.job(for: tripB) === jobA && jobA.failure?.contains("was cancelled") == true,
+                   "the cancelled run of A ends A's job, the session's newest, with why: \(jobA.failure ?? "-")")
+            expect(bStep.state == .going && bStep.detail.hasPrefix("CI run 5001") && bRow.color == nil && !(bRow.detail ?? "").hasPrefix("build failed") && sessions.attention(of: tripB).group == .working,
+                   "the session on B shows B's CI going, not A's failure: \(bStep.state) \(bStep.detail), row \(bRow.detail ?? "-")")
+            expect(jobA.ticket?.failure?.contains("of \(tripA.head.prefix(7)) was cancelled") == true && jobA.failure(at: tripA.head) != nil,
+                   "Jobs keeps A's build with its commit and the cancellation: \(jobA.ticket?.failure ?? "-")")
+            choose(tripB)
+            await settle(0.8)
+            capture(dir.appendingPathComponent("review-superseded-ci.png"))
+            // A genuine failure of B still turns it red: its CI run, and a build of B that fails.
+            runs(tripB.head, "completed", "failure", id: 5001)
+            clock = clock.addingTimeInterval(31)
+            await tick()
+            _ = wb.agentTools?.takeNotice(tripPath)
+            expect(sessions.loop(for: tripB)[2].state == .failed && sessions.loop(for: tripB)[2].detail == "CI run 5001 failed", "B's own failed run marks Build as failed: \(sessions.loop(for: tripB)[2].detail)")
+            ciRecipe("echo 'error: boom' >&2\nexit 1")
+            guard let jobB = sessions.buildQueue.start(tripB, workspace: tripWS, recipeName: "ci", store: sessions.store, environment: ["GREENROOM_CI_DISPATCH": "0"]) else { expect(false, "could not build commit B"); finish() }
+            _ = await wait("B's build") { jobB.failure != nil }
+            expect(sessions.loop(for: tripB)[2].state == .failed && sessions.buildAccessories(for: tripB).detail == "build failed: error: boom" && jobB.ticket?.failure == "error: boom (\(tripB.head.prefix(7)))",
+                   "a build of B that fails is red in the loop and the row, and Jobs says its commit: \(sessions.buildAccessories(for: tripB).detail ?? "-"), \(jobB.ticket?.failure ?? "-")")
             // A run that fails: said once, with where to read it.
             guard upstream(total) else { expect(false, "could not push the other worktree"); finish() }
             guard git(["commit", "-q", "--allow-empty", "-m", "round"], in: total.worktree), upstream(total) else { expect(false, "could not commit in the other worktree"); finish() }

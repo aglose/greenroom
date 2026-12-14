@@ -281,7 +281,9 @@ extension SessionsController {
         // Build.
         if let job, job.isActive {
             steps[2] = LoopStep(name: "Build", state: .going, detail: job.recipeName)
-        } else if let job, job.failure != nil {
+        } else if let job, job.failure(at: s.head) != nil {
+            // Only a failure of the commit the session is on: one of an older commit (a CI run a newer push
+            // cancelled, issue 248) does not hide the newer commit's CI below.
             steps[2] = LoopStep(name: "Build", state: .failed, detail: "\(job.recipeName) failed")
         } else if f.asked == "remote" {
             steps[2] = LoopStep(name: "Build", state: .waiting, detail: "needs your yes")
