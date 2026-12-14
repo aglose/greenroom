@@ -261,6 +261,21 @@ extension SessionsController {
         row.isBusy ? AttentionState(group: .working, line: "", tone: .go) : AttentionState(group: .quiet, line: "", tone: .plain)
     }
 
+    /// The Code step: edits or commits not yet pushed, or, once they are pushed (`ahead`, counted against the
+    /// upstream, is then 0), an open pull request that changes something against its base. That is read from the
+    /// pull request's own counts, which `gh pr list` already brings, so no scan of the base is added (#247).
+    static func codeStep(for s: Session, working: Bool, building: Bool) -> LoopStep {
+        let going = working && !building
+        if s.dirty || s.ahead > 0 {
+            let bits = [s.ahead > 0 ? "\(s.ahead) commit\(s.ahead == 1 ? "" : "s")" : nil, s.dirty ? "edited" : nil].compactMap { $0 }
+            return LoopStep(name: "Code", state: going ? .going : .done, detail: bits.joined(separator: " · "))
+        }
+        if let pr = s.githubPR, pr.isOpen, let add = pr.additions, let del = pr.deletions, add > 0 || del > 0 {
+            return LoopStep(name: "Code", state: going ? .going : .done, detail: "+\(add) −\(del)")
+        }
+        return LoopStep(name: "Code", state: going ? .going : .none, detail: "")
+    }
+
     /// The six steps of the loop for a session, from what is known of it.
     func loop(for s: Session) -> [LoopStep] {
         let f = facts(for: s)
@@ -272,12 +287,7 @@ extension SessionsController {
         // Spec: what the agent said it is for (A6 declares it; until then a session has none).
         if let spec = specSummary(s.worktree.path) { steps[0] = LoopStep(name: "Spec", state: .done, detail: spec) }
         // Code: commits or edits on top of the base.
-        if s.dirty || s.ahead > 0 {
-            let bits = [s.ahead > 0 ? "\(s.ahead) commit\(s.ahead == 1 ? "" : "s")" : nil, s.dirty ? "edited" : nil].compactMap { $0 }
-            steps[1] = LoopStep(name: "Code", state: f.working != nil && build == nil ? .going : .done, detail: bits.joined(separator: " · "))
-        } else if f.working != nil, build == nil {
-            steps[1] = LoopStep(name: "Code", state: .going, detail: "")
-        }
+        steps[1] = Self.codeStep(for: s, working: f.working != nil, building: build != nil)
         // Build.
         if let job, job.isActive {
             steps[2] = LoopStep(name: "Build", state: .going, detail: job.recipeName)

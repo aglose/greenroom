@@ -212,6 +212,27 @@ enum AttentionCheck {
                 expect(sessions.attentionLine(for: s, sessions.attention(of: s)) == "5 of 5 checks passed", "its card's line: \(sessions.attentionLine(for: s, sessions.attention(of: s)))")
                 expect(SessionsController.mark(for: s.displayAgent)?.letters == "CC", "... and its harness's mark: \(SessionsController.mark(for: s.displayAgent)?.letters ?? "-")")
             }
+            // Code (#247): a pushed branch is clean and level with its upstream, but its open pull request still changes the base.
+            do {
+                let url = URL(fileURLWithPath: "/x/wt")
+                func code(dirty: Bool = false, ahead: Int = 0, pr: GH.BranchPull? = nil, working: Bool = false) -> LoopStep {
+                    var s = Session(worktree: url, workspace: URL(fileURLWithPath: "/x"), head: "abc1234def", dirty: dirty, ahead: ahead)
+                    s.githubPR = pr
+                    return SessionsController.codeStep(for: s, working: working, building: false)
+                }
+                func pull(_ state: String, _ add: Int?, _ del: Int?) -> GH.BranchPull {
+                    GH.BranchPull(number: 7, title: "t", branch: "feat/x", state: state, isDraft: false, url: nil, additions: add, deletions: del, changedFiles: 1)
+                }
+                let pushed = code(pr: pull("OPEN", 12, 3))
+                expect(pushed.state == .done && pushed.detail == "+12 −3", "a clean pushed branch with an open pull request that has changes: Code is done, \(pushed.detail)")
+                let unpushed = code(ahead: 2, pr: pull("OPEN", 12, 3))
+                expect(unpushed.state == .done && unpushed.detail == "2 commits", "commits not pushed: Code counts them, as before: \(unpushed.detail)")
+                expect(code(dirty: true).detail == "edited", "an edit is still 'edited'")
+                expect(code().state == .none, "a clean branch level with its base and no pull request: no Code step")
+                expect(code(pr: pull("OPEN", 0, 0)).state == .none && code(pr: pull("OPEN", nil, nil)).state == .none, "an open pull request with no changes, or none counted yet: no Code step")
+                expect(code(pr: pull("MERGED", 12, 3)).state == .none, "a merged pull request is not work in progress")
+                expect(code(pr: pull("OPEN", 12, 3), working: true).state == .going, "the agent working with no build: still going")
+            }
             if let s = row("total-rounding") { expect(sessions.loop(for: s)[4].state == .failed, "a failed check marks Verify as failed") }
             if let s = row("offline-banner") {
                 clock = clock.addingTimeInterval(240)
