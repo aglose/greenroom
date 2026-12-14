@@ -20,7 +20,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let early = openedEarly; openedEarly = []
         if !early.isEmpty { application(NSApp, open: early) }
         else if LastOpened.shouldReopen(openedFiles: false) { workbench.reopenLast() }
-        if !CommandLine.arguments.contains("--background") { NSApp.activate() }
+        // Only a copy started from a terminal brings itself forward. One macOS started (launchd its parent: Finder, the
+        // Dock, `open`) is brought forward by macOS already, or, started with `open -g` as an agent's tool call and a
+        // tester start it, is meant to stay behind the app the person is typing in: activating it took their keyboard.
+        if !CommandLine.arguments.contains("--background") && getppid() != 1 { NSApp.activate() }
         startAgentServer()
         // `kill` (and a script that started the app) quits it as the menu would: simulators stopped, nothing left behind.
         signal(SIGTERM, SIG_IGN)
