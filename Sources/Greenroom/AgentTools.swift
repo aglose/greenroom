@@ -288,7 +288,7 @@ final class AgentTools {
     /// Whether a call waits long: a slow tool, or `highlight` waiting for the person to go on a step, which must not
     /// hold up the taps of the simulator's lane meanwhile (#191).
     static func waits(_ name: String, _ args: [String: Any]) -> Bool {
-        slow.contains(name) || (name == "highlight" && args["wait"] as? Bool == true && highlightReads(args))
+        slow.contains(name) || (name == "jobs" && args["action"] as? String == "wait") || (name == "highlight" && args["wait"] as? Bool == true && highlightReads(args))
     }
 
     static let readOnly: Set<String> = ["help", "simulators", "screen", "screenshot", "logs", "check", "wait_for", "compare", "session", "scripts", "history",
@@ -423,7 +423,7 @@ final class AgentTools {
             + "(an agent cannot give it); ci never starts a workflow from here.",
          schema(["recipe": ["type": "string", "description": "local, pr-script, ci, remote or a custom recipe's name (default: the workspace's)"],
                  "launch": ["type": "boolean", "description": "once built, launch the session's simulator on it (or reload it) and answer its first screen, as launch does"],
-                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200; up to 600 when your client shows progress); the build goes on, and calling build again joins it"], "worktree": worktree], sim: false)),
+                 "timeout_s": ["type": "integer", "description": "how long this call waits, 10-200 s (default 200; up to 600 when your client shows progress); the build goes on, and the answer gives its job id for jobs with action wait"], "worktree": worktree], sim: false)),
         ("link_apk", "Link a local .apk file on disk to this worktree's session and/or a pull request number (e.g. an APK fetched by a local Artifactory script). "
             + "Files it in Greenroom's store, updates the session/PR row, and reloads any running simulator (or launches it when open is true).",
          schema(["apk": ["type": "string", "description": "path to the local .apk file"],

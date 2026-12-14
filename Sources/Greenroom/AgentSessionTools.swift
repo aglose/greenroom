@@ -302,7 +302,7 @@ extension AgentTools {
             throw Failure(message: refusal)
         }
         // One call waits at most 200 s (the shim gives up at 300), or 600 s with progress shown (AgentCall.longestWait);
-        // the build goes on and a second call joins it.
+        // the build goes on, and jobs with action wait waits for it by its id.
         let timeout = clamp(args["timeout_s"], 10, AgentCall.longestWait, AgentCall.longestWait)
         var why = ""
         // Never start a CI workflow from an agent's call: only the person's own Build button may.
@@ -316,32 +316,93 @@ extension AgentTools {
         mainSync { WorkStore.shared.noteAuthor(s.worktree.path, connection.agent) }
         let started = Date()
         let end = started.addingTimeInterval(timeout)
+        let id = mainSync { j.ticket.map(AgentTools.jobID) } ?? "?"
         while true {
-            let state = mainSync { j.state }
-            switch state {
-            case .queued, .running: break
-            case .built(let b):
-                var out = ["built \(b.key) with the \(j.recipeName) recipe, \(age(b.date)), in \(Int(Date().timeIntervalSince(started))) s"
-                           + (b.sha.map { " from \(String($0.prefix(7)))" } ?? "") + (b.dirty ? " with uncommitted changes" : "")]
-                if mainSync({ wb.sessions.simulator(for: s) }) != nil { out.append("the session's simulator reloads on it, with its data kept") }
-                return out.joined(separator: "\n")
-            case .failed(let reason):
-                var text = "build failed (\(j.recipeName) recipe): \(reason)"
-                let tail = errorLines(mainSync { j.lines })
-                if !tail.isEmpty { text += "\n" + tail }
-                if j.recipeName == "ci", (reason + tail).contains("no CI run") {
-                    text += "\nNo CI run exists for this commit. A ci build started by an agent never starts a workflow: only the person's Build button in Greenroom may. Use the local recipe, or ask them."
-                }
-                throw Failure(message: text)
-            case .cancelled:
-                throw Failure(message: "the build was cancelled in Greenroom")
-            }
+            if let verdict = try buildVerdict(j, seconds: Int(Date().timeIntervalSince(started))) { return verdict }
+            // The job's id, so the agent can wait for this build and no other: a second build call after it ended
+            // started the recipe again (#245).
             if Date() > end {
-                throw Failure(message: "still building after \(Int(timeout)) s: the \(j.recipeName) build goes on in Greenroom. Call build again to join it.")
+                throw Failure(message: "still building after \(Int(timeout)) s: the \(j.recipeName) build goes on in Greenroom as job \(id). "
+                              + "To wait for it, call jobs with action wait and job \(id): that answers its verdict even if it ended meanwhile, and starts no build."
+                              + (args["launch"] as? Bool == true ? " It does not launch: call launch once it is built." : ""))
             }
             if let call = AgentCall.current {
-                try call.check("the \(j.recipeName) build goes on in Greenroom; call build again to join it")
+                try call.check("the \(j.recipeName) build goes on in Greenroom as job \(id); jobs with action wait and job \(id) waits for it")
                 call.report("building with \(j.recipeName)" + (mainSync { j.lastLine }.map { ": " + $0 } ?? ""))
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+    }
+
+    /// What a build job came to, as build answers it: nil while it is queued or running, the build's line when it
+    /// built, a failure with the log's last error lines when it failed or was cancelled.
+    private func buildVerdict(_ j: BuildJob, seconds: Int) throws -> String? {
+        guard let wb = workbench else { throw Failure(message: Self.noSession) }
+        switch mainSync({ j.state }) {
+        case .queued, .running:
+            return nil
+        case .built(let b):
+            var out = ["built \(b.key) with the \(j.recipeName) recipe, \(age(b.date)), in \(seconds) s"
+                       + (b.sha.map { " from \(String($0.prefix(7)))" } ?? "") + (b.dirty ? " with uncommitted changes" : "")]
+            let runs = mainSync { wb.sessions.session(atWorktree: URL(fileURLWithPath: j.session, isDirectory: true)).flatMap { wb.sessions.simulator(for: $0) } != nil }
+            if runs { out.append("the session's simulator reloads on it, with its data kept") }
+            return out.joined(separator: "\n")
+        case .failed(let reason):
+            var text = "build failed (\(j.recipeName) recipe): \(reason)"
+            let tail = errorLines(mainSync { j.lines })
+            if !tail.isEmpty { text += "\n" + tail }
+            if j.recipeName == "ci", (reason + tail).contains("no CI run") {
+                text += "\nNo CI run exists for this commit. A ci build started by an agent never starts a workflow: only the person's Build button in Greenroom may. Use the local recipe, or ask them."
+            }
+            throw Failure(message: text)
+        case .cancelled:
+            throw Failure(message: "the build was cancelled in Greenroom")
+        }
+    }
+
+    /// jobs with action wait: waits for the job `id` names, without starting anything, and answers how it ended. A
+    /// build answers as build does, from the job's stored state and log when it ended before this call (#245).
+    func waitForJob(_ args: [String: Any]) throws -> String {
+        guard let wb = workbench else { throw Failure(message: "Greenroom is not ready") }
+        guard let want = (args["job"] as? String)?.trimmingCharacters(in: .whitespaces).lowercased(), !want.isEmpty else {
+            throw Failure(message: "wait needs job: the id a build that ran out of time gave, or one from the list")
+        }
+        let timeout = clamp(args["timeout_s"], 1, AgentCall.longestWait, AgentCall.longestWait)
+        let q = JobQueue.shared
+        guard want.count >= 4 else { throw Failure(message: "job \(want) is too short to name one job: give the id as the answer or the list says it") }
+        let found: [(QueueJob, BuildJob?)] = mainSync {
+            // A session keeps its newest build job until it builds again, also after the queue has let go of its
+            // ticket (it keeps 25 finished jobs of every kind); an older build job's ticket is all there is of it.
+            let builds = wb.sessions.buildQueue.jobs.values.filter { $0.ticket.map { AgentTools.jobID($0).hasPrefix(want) } ?? false }
+            let tickets = q.jobs.filter { t in AgentTools.jobID(t).hasPrefix(want) && !builds.contains { $0.ticket === t } }
+            return builds.compactMap { b in b.ticket.map { ($0, b) } } + tickets.map { ($0, nil) }
+        }
+        guard found.count < 2 else { throw Failure(message: "job \(want) names \(found.count) jobs: give the whole id") }
+        guard let (ticket, build) = found.first else {
+            throw Failure(message: "no job \(want) in Greenroom: it was never queued, or it ended long enough ago to be dropped (the queue keeps its "
+                          + "\(JobQueue.keep) newest finished jobs, none from before Greenroom last started). Nothing was started: call jobs to list them, or build to start a new build.")
+        }
+        let id = AgentTools.jobID(ticket)
+        let started = Date()
+        let end = started.addingTimeInterval(timeout)
+        while true {
+            if let build {
+                if let verdict = try buildVerdict(build, seconds: Int(mainSync { ticket.elapsed } ?? Date().timeIntervalSince(started))) { return verdict }
+            } else {
+                var (state, line) = mainSync { (ticket.state, AgentTools.jobLine(ticket)) }
+                if ticket.kind == .build { line += " (the session has built again since: this build's log is not kept)" }
+                switch state {
+                case .done: return line
+                case .failed, .cancelled: throw Failure(message: line)
+                case .queued, .running, .paused: break
+                }
+            }
+            if Date() > end {
+                throw Failure(message: "job \(id) is not over after \(Int(timeout)) s: \(mainSync { AgentTools.jobLine(ticket) }). It goes on in Greenroom; call jobs with action wait and job \(id) again to wait longer.")
+            }
+            if let call = AgentCall.current {
+                try call.check("job \(id) goes on in Greenroom")
+                call.report("waiting for job \(id): " + mainSync { ticket.statusLine })
             }
             Thread.sleep(forTimeInterval: 0.5)
         }

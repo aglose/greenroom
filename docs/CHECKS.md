@@ -98,7 +98,7 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `map-detail` | view | the map's detail column and time strip | hand | 6 s |
 | `waiting` | agent | the stage with no device, first run's Connect screen | CI | 10 s |
 | `attention` | agent | the sidebar by what sessions need; its context menu right-clicked on each kind of row, photographed over the window | CI | 25 s |
-| `review` | agent | the review side of the window, a stand-in `gh` | CI | 16 s |
+| `review` | agent | the review side of the window, a stand-in `gh`; a build that ran out of time waited for by its job id (#245) | CI | 40 s |
 | `summary` | agent | what the Summary window records of a session, a stand-in `gh` | CI | 1 s |
 | `rail` | agent, `APK` optional | every button of the right rail leaves the window's shape alone | hand | 3 min |
 | `claude` | win | Claude Code's sessions from fixture files, FSEvents | hand | 37 s |

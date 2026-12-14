@@ -25,9 +25,11 @@ extension AgentTools {
                  "session": ["type": "string", "description": "a branch, a title or a worktree path"],
                  "recipe": str, "path": ["type": "string", "description": "add_repository: the repository's folder"]], required: ["action"], sim: false)),
         ("jobs", "Greenroom's job queue: builds, walks, comparisons and fetches, running then waiting then the recent ones. action "
-            + "cancel, pause, resume or prioritize acts on one (job: the id at the start of its line); pause_all and resume_all on all.",
-         schema(["action": ["type": "string", "enum": ["list", "cancel", "pause", "resume", "prioritize", "pause_all", "resume_all"]],
-                 "job": ["type": "string", "description": "a job's id, from the list"]], sim: false)),
+            + "cancel, pause, resume or prioritize acts on one (job: the id at the start of its line); pause_all and resume_all on all. "
+            + "wait waits for one, starting nothing: a build answers as build does, at once if it already ended.",
+         schema(["action": ["type": "string", "enum": ["list", "wait", "cancel", "pause", "resume", "prioritize", "pause_all", "resume_all"]],
+                 "job": ["type": "string", "description": "a job's id, from the list or from a build that ran out of time"],
+                 "timeout_s": ["type": "integer", "description": "wait: how long this call waits, 1-200 s (default 200; up to 600 when your client shows progress)"]], sim: false)),
         ("pull_requests", "The pull requests Greenroom holds (their CI builds run on data of their own). action list (default), add "
             + "(number or address, to repo or this worktree's repository: fetches its build), fetch (again), open (its simulator), "
             + "close (its simulator), remove (from Greenroom).",
@@ -53,7 +55,8 @@ extension AgentTools {
         switch name {
         case "app", "workspace": return args["setting"] == nil && args["value"] == nil && args["skin"] == nil && args["options"] == nil
         case "launch_settings": return args["skin"] == nil && args["options"] == nil && args["save_skin"] == nil && args["skin_from"] == nil && args["remove_skin"] == nil && args["default_profile"].map { $0 is NSNull } ?? true && args["remove"] as? Bool != true
-        case "jobs", "pull_requests", "network_rule", "checkpoint": return action == nil || action == "list"
+        case "jobs": return action == nil || action == "list" || action == "wait"
+        case "pull_requests", "network_rule", "checkpoint": return action == nil || action == "list"
         case "recorder", "devtools": return action == nil || action == "status" || action == "list" || action == "har_list"
         case "snapshots": return action == nil || action == "status"
         case "tests": return args["test_apk"] == nil && args["stop"] == nil
@@ -424,9 +427,9 @@ extension AgentTools {
             if let why = ws.refusal(forRecipe: recipe) { throw Failure(message: why) }
             if recipe == "remote", ws.remote.consent != true { throw Failure(message: "the remote recipe uploads source code: only the person at the Mac can allow it, in Greenroom") }
             var problem: String?
-            mainSync { _ = wb.sessions.buildQueue.start(s, workspace: ws, recipeName: recipe, store: wb.sessions.store) { problem = $0 } }
+            let id = mainSync { wb.sessions.buildQueue.start(s, workspace: ws, recipeName: recipe, store: wb.sessions.store) { problem = $0 }?.ticket.map(Self.jobID) }
             if let problem { throw Failure(message: problem) }
-            return "\(name): \(recipe) build queued (jobs shows it; sessions shows the build when it lands)"
+            return "\(name): \(recipe) build queued" + (id.map { " as job \($0) (jobs with action wait and job \($0) waits for it;" } ?? " (jobs shows it;") + " sessions shows the build when it lands)"
         case "cancel_build":
             guard mainSync({ wb.sessions.buildQueue.isBuilding(s.worktree.path) }) else { return "\(name) is not building" }
             mainSync { wb.sessions.cancelBuild(s) }
@@ -451,11 +454,30 @@ extension AgentTools {
 
     // MARK: jobs
 
-    private static func jobID(_ j: QueueJob) -> String { String(j.id.uuidString.prefix(8)).lowercased() }
+    static func jobID(_ j: QueueJob) -> String { String(j.id.uuidString.prefix(8)).lowercased() }
+
+    /// A job's line in the list: its id, kind, state, how far and how long, then its title and last line. Main thread.
+    static func jobLine(_ j: QueueJob) -> String {
+        let state: String = {
+            switch j.state {
+            case .queued: return j.held ? "held" : "queued"
+            case .running: return "running"
+            case .paused: return "paused"
+            case .done: return "done"
+            case .failed: return "failed"
+            case .cancelled: return "cancelled"
+            }
+        }()
+        let pct = j.fraction.map { " \(Int($0 * 100))%" } ?? ""
+        let took = j.elapsed.map { " \(Int($0)) s" } ?? ""
+        let measure = j.measure.map { " | " + $0 } ?? ""
+        return "\(jobID(j)) \(j.kind) \(state)\(pct)\(took) | \(j.title)\(measure) | \(j.statusLine)"
+    }
 
     private func jobsTool(_ args: [String: Any]) throws -> String {
         let q = JobQueue.shared
         let action = args["action"] as? String ?? "list"
+        if action == "wait" { return try waitForJob(args) }
         if action == "pause_all" { mainSync { q.pauseAll() } }
         else if action == "resume_all" { mainSync { q.resumeAll() } }
         else if action != "list" {
@@ -467,7 +489,7 @@ extension AgentTools {
                 case "pause": return q.pause(j)
                 case "resume": q.resume(j); return nil
                 case "prioritize": q.prioritize(j); return nil
-                default: throw Failure(message: "action is list, cancel, pause, resume, prioritize, pause_all or resume_all")
+                default: throw Failure(message: "action is list, wait, cancel, pause, resume, prioritize, pause_all or resume_all")
                 }
             }
             if let message { throw Failure(message: message) }
@@ -475,22 +497,7 @@ extension AgentTools {
         return mainSync {
             let active = q.active, recent = q.recent.prefix(10)
             var lines: [String] = [active.isEmpty ? "no jobs running or waiting" + (q.limit > 0 ? " (at most \(q.limit) at once)" : "") : "\(q.running.count) running, \(q.waiting.count) waiting" + (q.limit > 0 ? " (at most \(q.limit) at once)" : "")]
-            func line(_ j: QueueJob) -> String {
-                let state: String = {
-                    switch j.state {
-                    case .queued: return j.held ? "held" : "queued"
-                    case .running: return "running"
-                    case .paused: return "paused"
-                    case .done: return "done"
-                    case .failed: return "failed"
-                    case .cancelled: return "cancelled"
-                    }
-                }()
-                let pct = j.fraction.map { " \(Int($0 * 100))%" } ?? ""
-                let took = j.elapsed.map { " \(Int($0)) s" } ?? ""
-                let measure = j.measure.map { " | " + $0 } ?? ""
-                return "\(Self.jobID(j)) \(j.kind) \(state)\(pct)\(took) | \(j.title)\(measure) | \(j.statusLine)"
-            }
+            let line = Self.jobLine
             lines += active.map(line)
             if !recent.isEmpty { lines.append("recent:"); lines += recent.map { "  " + line($0) } }
             return lines.joined(separator: "\n")
