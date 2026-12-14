@@ -43,7 +43,7 @@ extension AgentTools {
         ws = withBase(ws)
         let wt = s.worktree
         if let state = blocking({ await Git.state(of: wt) }) {
-            s.head = state.head; s.branch = state.branch; s.dirty = state.dirty; s.ahead = state.ahead
+            s.head = state.head; s.branch = state.branch; s.dirty = state.dirty; s.ahead = state.ahead; s.unknown = state.unknown
             if let d = state.sourcesDate { s.sourcesDate = d }
         }
         if Engine.agentCheck { AgentCheckHooks.adjust(&ws) }
@@ -106,9 +106,13 @@ extension AgentTools {
     func sessionTool(_ connection: Connection) throws -> String {
         let (s, ws) = try tied(connection)
         guard let wb = workbench else { throw Failure(message: Self.noSession) }
-        var lines = ["\(label(s)) \(s.shortHead) (\(s.dirty ? "uncommitted changes" : "clean")\(s.ahead > 0 ? ", \(s.ahead) ahead of its upstream" : ""))"]
+        let changes = s.unknown != nil ? "status unknown" : s.dirty ? "uncommitted changes" : "clean"
+        var lines = ["\(label(s)) \(s.shortHead) (\(changes)\(s.ahead > 0 ? ", \(s.ahead) ahead of its upstream" : ""))"]
+        // Not known to be its commit: a build is not said to be current, and nothing takes it for the commit's (issue 244).
+        if let why = s.unknown { lines.append("status unknown: \(why), so whether it has changes is not known; it is treated as having uncommitted changes until git status answers") }
         if let n = newestBuild(s) {
-            let stale = (s.sourcesDate.map { $0 > n.date } ?? false) ? "stale: the sources are newer, call build" : "current"
+            let stale = (s.sourcesDate.map { $0 > n.date } ?? false) ? "stale: the sources are newer, call build"
+                : s.unknown != nil ? "not known to be current (status unknown)" : "current"
             lines.append("build: \(age(n.date)), \(n.source), \(stale)\(n.key.map { " [\($0)]" } ?? "")")
         } else {
             lines.append("build: none yet, call build")
@@ -622,7 +626,7 @@ extension AgentTools {
             head = ctx.store.snapshot(profile: ctx.profile.id, commit: c) ?? ctx.store.snapshot(profile: ctx.profile.id, tree: t)
         }
         guard let head else {
-            throw Failure(message: "no stored map of \(label(s))'s commit \(s.shortHead)\(s.dirty ? " (it has uncommitted changes, which no map stands for)" : ""): history lists what is stored")
+            throw Failure(message: "no stored map of \(label(s))'s commit \(s.shortHead)\(s.unknown != nil ? " (whether it has uncommitted changes is not known: \(s.unknown!))" : s.dirty ? " (it has uncommitted changes, which no map stands for)" : ""): history lists what is stored")
         }
         let folder = mainSync { wb.sessions.evidence }.changesFolder(head: "snap-" + head.commit.prefix(12), base: "snap-" + base.commit.prefix(12))
         let set = ChangeSet.fromHistory(head: head, base: base, store: ctx.store, folder: folder,

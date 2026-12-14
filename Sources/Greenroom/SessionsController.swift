@@ -798,7 +798,7 @@ final class SessionsController {
         if let state {
             return Session(worktree: path, workspace: ws.root, branch: state.branch, head: state.head, dirty: state.dirty,
                            ahead: state.ahead, agent: nil, build: build, simulator: nil, outputs: outputs, sourcesDate: state.sourcesDate,
-                           upstream: state.upstream)
+                           upstream: state.upstream, unknown: state.unknown)
         } else if var old {
             // One failed call (a lock, a busy disk) must not drop the row, and with it the simulator's.
             old.outputs = outputs
@@ -807,8 +807,9 @@ final class SessionsController {
         } else if let wt = listed {
             // Unborn HEAD or transient git failure: still list the worktree from `git worktree list`.
             let head = wt.head.allSatisfy({ $0 == "0" }) ? "" : wt.head
-            return Session(worktree: path, workspace: ws.root, branch: wt.branch, head: head, dirty: false, ahead: 0,
-                           agent: nil, build: build, simulator: nil, outputs: outputs, sourcesDate: nil)
+            // Not read is not clean: nothing takes it for its commit until git answers (issue 244).
+            return Session(worktree: path, workspace: ws.root, branch: wt.branch, head: head, dirty: true, ahead: 0,
+                           agent: nil, build: build, simulator: nil, outputs: outputs, sourcesDate: nil, unknown: "git could not read it")
         }
         return nil
     }
@@ -1167,7 +1168,7 @@ final class SessionsController {
             // most every `indexSpacing` seconds, issue 208), and a build of uncommitted code filed as clean would
             // stand for its commit.
             let now = await Git.state(of: worktree)
-            let sha = now?.head ?? session.head, ref = now.map(\.branch) ?? session.branch, dirty = now?.dirty ?? session.dirty
+            let sha = now?.head ?? session.head, ref = now.map(\.branch) ?? session.branch, dirty = now?.dirty ?? true
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 guard let build = store.record(apk: apk, source: .local, sha: sha, ref: ref, dirty: dirty) else { return }
                 store.note(build: build.key, of: path)
@@ -1645,6 +1646,9 @@ final class SessionsController {
         let showOpenPRButton: Bool
     }
 
+    /// The words of a row's branch and build line, as it shows them (the checks read it).
+    func metadataText(for s: Session) -> String { presentation(for: s).metadataParts.map(\.text).joined(separator: " · ") }
+
     private func presentation(for s: Session) -> RowPresentation {
         let isSelected = (s.simulator != nil && s.simulator === workbench?.selected)
         let build = buildAccessories(for: s)
@@ -1693,7 +1697,7 @@ final class SessionsController {
         } else {
             parts.append(("not built", .secondaryLabelColor))
         }
-        if s.dirty { parts.append(("edited", .secondaryLabelColor)) }
+        if s.unknown != nil { parts.append(("changes unknown", Design.warning)) } else if s.dirty { parts.append(("edited", .secondaryLabelColor)) }
         if workspace(of: s)?.defaultRecipeName == "ci",
            let behind = CIBehind.note(for: s, store: store, then: { [weak self] in self?.onChange?() }) {
             parts.append((behind, .secondaryLabelColor))
@@ -2353,7 +2357,7 @@ final class SessionsController {
             tip.append(line)
             if let url = pr.url { tip.append(url.absoluteString) }
         }
-        tip.append("Branch: \(p.branchLabel) (\(s.shortHead)\(s.ahead > 0 ? ", \(s.ahead) ahead" : "")\(s.dirty ? ", edited" : ""))")
+        tip.append("Branch: \(p.branchLabel) (\(s.shortHead)\(s.ahead > 0 ? ", \(s.ahead) ahead" : "")\(s.unknown != nil ? ", changes unknown" : s.dirty ? ", edited" : ""))")
         tip.append("Worktree: \((s.worktree.path as NSString).abbreviatingWithTildeInPath)")
         let allAgents = s.agentSessions.isEmpty ? [s.agent].compactMap { $0 } : s.agentSessions
         for a in allAgents.prefix(4) {

@@ -329,7 +329,7 @@ extension AgentTools {
                     let b = c.builds[s.worktree.path] ?? s.build
                     var parts = ["  \(s.branch ?? "detached \(s.shortHead)")"]
                     if s.title != (s.branch ?? "") { parts.append(ScreenNode.quote(s.title)) }
-                    parts.append("\(s.shortHead)\(s.dirty ? " +changes" : "")")
+                    parts.append("\(s.shortHead)\(s.unknown != nil ? " changes unknown" : s.dirty ? " +changes" : "")")
                     parts.append(buildText(b, stale: s.isStale))
                     if let sim = c.simulator(for: s) { parts.append("simulator \(id(sim))") }
                     if let n = s.prNumber { parts.append("PR #\(n)\(s.prState.map { " \($0)" } ?? "")") }

@@ -321,10 +321,11 @@ enum CIBehind {
     /// The row's words, or nil when CI would build what the worktree is. `ciSha` is the commit the worktree's
     /// upstream is at (the newest one GitHub can have). "CI has" only when a CI run of it is known (`known`: the
     /// store holds a CI build of it); otherwise it is only what is pushed.
-    static func describe(ciSha: String, ahead: Int, dirty: Bool, known: Bool = true) -> String? {
+    static func describe(ciSha: String, ahead: Int, dirty: Bool, known: Bool = true, unknown: Bool = false) -> String? {
         let short = String(ciSha.prefix(7))
         let head = known ? "CI has \(short)" : "pushed: \(short)"
         if ahead > 0 { return head + ", \(ahead) commit\(ahead == 1 ? "" : "s") behind" }
+        if unknown { return head + ", your edits not known" }
         if dirty { return head + ", without your edits" }
         return nil
     }
@@ -365,6 +366,6 @@ enum CIBehind {
         }
         guard let k = known, !k.sha.isEmpty else { return nil }
         let isKnown = (store ?? SessionStore.shared).build(forSha: k.sha)?.source == .ci
-        return describe(ciSha: k.sha, ahead: s.ahead, dirty: s.dirty, known: isKnown)
+        return describe(ciSha: k.sha, ahead: s.ahead, dirty: s.dirty, known: isKnown, unknown: s.unknown != nil)
     }
 }

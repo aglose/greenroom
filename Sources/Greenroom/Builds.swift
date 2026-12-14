@@ -182,7 +182,7 @@ final class Builds {
             let state = await Git.state(of: wt)
             let sha = state?.head ?? hint?.head ?? ""
             let ref = state?.branch ?? hint?.branch ?? ""
-            let dirty = state?.dirty ?? hint?.dirty ?? false
+            let dirty = state?.dirty ?? true   // not read is not clean: a build filed as its commit's would stand for it (issue 244)
             var extra = job.extra
             if let slug = await GitHubRemote.repoSlug(for: wt) { extra["GREENROOM_REPO_SLUG"] = slug }
             let rj = RecipeJob(worktree: wt, repo: job.workspace, ref: ref, sha: sha, dirty: dirty, module: job.module, variant: job.variant, out: job.out,
