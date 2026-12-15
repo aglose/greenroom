@@ -125,6 +125,9 @@ final class SnapshotRun {
             }
         }
         do {
+            // A screenshot run can be the first thing to use the engine. Its working directory
+            // must exist before Python starts, even when no simulator has opened yet.
+            try Engine.shared.prepare()
             try process.run()
             isRunning = true
         } catch {
