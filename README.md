@@ -20,7 +20,8 @@ version of it and adds the workbench.
   found on this Mac (Claude Code, Codex and Cursor have a connector; any other MCP client gets the command to
   paste), shows what connecting each would run, and connects the ticked ones on one button. Then it gives you the
   words to paste into your agent, for your own project or for the sample app that comes with Greenroom, and
-  listens for the agent's first call. Connecting a harness also gives it a skill that teaches the loop and
+  listens for the agent’s first call. If the Greenroom server is disabled in Codex, enable it in Codex’s MCP settings
+  and choose **Refresh** in Greenroom. Connecting a harness also gives it a skill that teaches the loop and
   hooks that tell Greenroom whether its session is working, waiting for you or finished (the same status for
   every harness), and the same screen can put the `greenroom` command on your PATH.
 - **An agent brings the work.** With nothing running, the window waits for an agent and shows the words to give

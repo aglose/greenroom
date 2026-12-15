@@ -10,7 +10,7 @@ import ImageIO
 /// README walks nothing. The seed folder written from a snapshot reads back to the same snapshot; a planted miss (a full
 /// walk finds a carried screen changed) is reported and its directory becomes a full-walk pattern; the plan of a walk on
 /// main seeds it. Then a live run: a full walk with deps, then one seeded with one screen named, with both times, and the
-/// second equal to the first apart from origin. The crawler is the engine's when `GREENROOM_ENGINE` names one with
+/// second preserving the first's screens, routes, captures and dependency coverage. The crawler is the engine's when `GREENROOM_ENGINE` names one with
 /// `--seed` and `--record-deps` and APK is given; otherwise a stand-in that imitates its arguments and output.
 enum MapImpactCheck {
     // MARK: The fixture app
@@ -437,9 +437,24 @@ enum MapImpactCheck {
             expect(store.ledger.misses.count == 1 && store.ledger.patterns.isEmpty, "verify: the miss is kept; it adds no pattern (a replay with no control tried is a lead, not proof)")
         }
 
+        var extra = startDeps
+        extra.sources.append("Screen.kt")
+        extra.resources.append("string/example")
+        var missingSource = extra, missingResource = extra
+        missingSource.sources.removeFirst()
+        missingResource.resources.removeFirst()
+        expect(covers(startDeps, with: extra) && !covers(startDeps, with: missingSource) && !covers(startDeps, with: missingResource),
+               "a direct visit can add dependencies but cannot trade a source or resource for a different one")
+
         // 7. Live: a full walk with deps, then one seeded with one screen named.
         live(base: base, apk: apk, models: models, expect: expect)
         finish()
+    }
+
+    /// A direct visit from launch can resolve more files than a visit from another screen.
+    /// Losing an earlier dependency could skip a screen on the next edit.
+    static func covers(_ earlier: MapSnapshot.Deps, with observed: MapSnapshot.Deps) -> Bool {
+        Set(earlier.sources).isSubset(of: observed.sources) && Set(earlier.resources).isSubset(of: observed.resources)
     }
 
     static func live(base: URL, apk: URL?, models: [Model], expect: (Bool, String) -> Void) {
@@ -509,6 +524,17 @@ enum MapImpactCheck {
         for i in plain.screens.indices { plain.screens[i].carriedFrom = nil; plain.screens[i].deps?.classes = [] }
         for i in ref.screens.indices { ref.screens[i].deps?.classes = [] }
         plain.seconds = a.seconds
+        // Only the freshly walked screen may gain dependencies, and only on the real crawler.
+        // Both diff modes must reproduce the exact same set on independent visits.
+        if script == nil, support.diffSeed, walked == [named.id],
+           let i = ref.screens.firstIndex(where: { $0.id == named.id }),
+           let earlier = ref.screens[i].deps, let observed = plain.screen(named.id)?.deps,
+           covers(earlier, with: observed) {
+            let sources = Set(observed.sources).subtracting(earlier.sources)
+            let resources = Set(observed.resources).subtracting(earlier.resources)
+            print("[greenroom] map-impact: live: direct visit kept every dependency and added \(sources.count) source(s) and \(resources.count) resource(s)")
+            ref.screens[i].deps = observed
+        }
         /// Which parts of a screen differ, so a failure says what moved and not only where.
         func parts(_ x: MapSnapshot.Screen, _ y: MapSnapshot.Screen?) -> String {
             guard let y else { return "not in the full walk" }
@@ -526,7 +552,7 @@ enum MapImpactCheck {
         }
         var differ: [String] = []
         for s in plain.screens { if s != ref.screen(s.id) { differ.append("\(s.id) (\(parts(s, ref.screen(s.id))))") } }
-        expect(plain == ref, "live: the seeded walk's result equals the full walk's apart from origin (screens, routes, captures, texts, sources, resources, unfinished)\(differ.isEmpty ? "" : "; differ: " + differ.joined(separator: ", "))")
+        expect(plain == ref, "live: the seeded walk preserves screens, routes, captures, texts, dependency coverage and unfinished work\(differ.isEmpty ? "" : "; differ: " + differ.joined(separator: ", "))")
         let classDiff = b.screens.filter { s in s.carriedFrom == nil && s.deps?.classes != a.screen(s.id)?.deps?.classes }
         if !classDiff.isEmpty {
             print("[greenroom] map-impact: note live: the classes recorded for \(classDiff.map { $0.id }.joined(separator: ", ")) differ between the two walks: " + classDiff.map { s in
@@ -544,11 +570,12 @@ enum MapImpactCheck {
                 let w = walk("diff-" + how, seed: seed, only: only, diffControls: how)
                 expect(w.ok, "live: --diff-seed --diff-controls \(how) of the same screen finished in \(String(format: "%.1f", w.seconds)) s (plain seeded: \(String(format: "%.1f", second.seconds)) s) \(w.why)")
                 guard w.ok, var d = store.importWalk(w.folder, commit: "live1", tree: "t", profile: profile, engine: "live", walked: ISO8601DateFormatter().date(from: a.walked) ?? Date(), seed: a) else { continue }
+                expect(d.screens.filter { $0.carriedFrom == nil }.map(\.id) == [named.id], "live: diff-controls \(how) revisited only the named screen")
                 for i in d.screens.indices { d.screens[i].carriedFrom = nil; d.screens[i].deps?.classes = [] }
                 d.seconds = a.seconds
                 var off: [String] = d.screens.filter { $0 != ref.screen($0.id) }.map(\.id)
                 if d.edges != ref.edges { off.append("edges") }
-                expect(d == ref, "live: its map equals the full walk's\(off.isEmpty ? "" : "; differ: " + off.joined(separator: ", "))")
+                expect(d == ref, "live: the map and dependencies match the independent seeded walk exactly\(off.isEmpty ? "" : "; differ: " + off.joined(separator: ", "))")
                 let json = (try? Data(contentsOf: w.folder.appendingPathComponent("crawl.json"))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
                 let pairs = (json?["compare"] as? [[String: Any]]) ?? []
                 let changed = pairs.filter { ($0["status"] as? String) != "same" }

@@ -59,7 +59,10 @@ enum ConnectCheck {
             if [ ! -f "$D/codex-exe" ]; then echo "Error: No MCP server named '$3' found." >&2; exit 1; fi
             if [ "$4" = "--json" ]; then
               if [ -f "$D/codex-no-json" ]; then echo "error: unexpected argument '--json' found" >&2; exit 2; fi
-              printf '{"name":"%s","enabled":true,"transport":{"type":"stdio","command":"%s","args":["--mcp"],"env":null}}\\n' "$3" "$(cat "$D/codex-exe")"
+              enabled=true
+              if [ -f "$D/codex-disabled" ]; then enabled=false; fi
+              printf '{"name":"%s","enabled":%s,"transport":{"type":"stdio","command":"%s","args":["--mcp"],"env":null}}\\n' "$3" "$enabled" "$(cat "$D/codex-exe")"
+            elif [ -f "$D/codex-disabled" ]; then echo "$3 (disabled)"
             else echo "$3"; echo "  transport: stdio"; echo "  command: $(cat "$D/codex-exe")"; echo "  args: --mcp"; fi
             exit 0 ;;
           "mcp add")
@@ -440,7 +443,19 @@ enum ConnectCheck {
         expect(CodexConnect.connect().message.hasPrefix("Already connected") && !codexCalls().contains { $0.hasPrefix("mcp add") }, "connecting again adds nothing")
         flag("codex-no-json", true)
         expect(CodexConnect.status() == .connected("as MCP server \(N)"), "a Codex whose get has no --json is read from its plain answer", "\(CodexConnect.status())")
+        flag("codex-disabled", true)
+        let disabled = CodexConnect.status()
+        if case .inactive(let why) = disabled { expect(why.contains("Enable"), "plain Codex output reports a disabled server") }
+        else { expect(false, "plain Codex output reports a disabled server") }
         flag("codex-no-json", false)
+        try? fm.removeItem(at: codexLog)
+        expect(CodexConnect.status() == disabled && !CodexConnect.connect().ok
+               && !codexCalls().contains { $0.hasPrefix("mcp add") || $0.hasPrefix("mcp remove") },
+               "disabled Codex JSON leaves the server untouched even when its command matches")
+        flag("codex-disabled", false)
+        expect(!CodexConnect.entry(in: "command: \(exe)\nargs: --background").isConnected
+               && !CodexConnect.entry(in: #"{"enabled":true,"transport":{"command":"\#(exe)","args":[]}}"#).isConnected,
+               "Codex must launch the MCP shim to count as connected")
         codexRegistered("/Applications/Other.app/Contents/MacOS/Greenroom")
         expect(CodexConnect.status() == .otherCopy("/Applications/Other.app/Contents/MacOS/Greenroom"), "an entry running another program is another copy", "\(CodexConnect.status())")
         try? fm.removeItem(at: codexLog)

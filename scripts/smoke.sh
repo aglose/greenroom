@@ -16,7 +16,15 @@ unsigned=$(find "$APP" -type f \( -perm +111 -o -name '*.dylib' \) -exec sh -c '
 # folder, even when the caller has GREENROOM_STATE set. Only --agent-check makes Greenroom use that folder.
 SMOKE_STATE=$(mktemp -d /tmp/grsmoke.XXXXXX)
 trap 'rm -rf "$SMOKE_STATE"' EXIT
-export GREENROOM_STATE="$SMOKE_STATE"
+# Probe the refusal with a throwaway home and no engine, before trying the real APK.
+for mode in --smoke --smoke-stream; do
+  status=0
+  result=$(CFFIXED_USER_HOME="$SMOKE_STATE" GREENROOM_ENGINE="$SMOKE_STATE/missing" GREENROOM_STATE="" \
+    "$C/MacOS/Greenroom" "$mode" "$SMOKE_STATE/missing.apk" 2>&1) || status=$?
+  [[ "$status" == 2 && "$result" == *"smoke runs require"* ]] || { echo "error: $mode did not refuse missing state"; exit 1; }
+  echo "$mode refused missing state"
+done
+export GREENROOM_STATE="$SMOKE_STATE/state"
 "$C/MacOS/Greenroom" --agent-check --smoke "$C/Resources/engine-testapp.apk" | tail -3
 # The workbench's path: the screen streamed to the app as H.264 and decoded, input over the control channel.
 "$C/MacOS/Greenroom" --agent-check --smoke-stream "$C/Resources/engine-testapp.apk" | tail -3
