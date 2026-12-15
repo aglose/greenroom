@@ -66,6 +66,18 @@ struct AgentSession: Equatable {
         case .hook: return harness ?? "Agent"
         }
     }
+    /// T3 Code hosts threads for several harnesses. Its provider identifies the one doing the work.
+    var harnessName: String {
+        guard source == .t3, let name = provider?.lowercased() else { return sourceName }
+        if name.contains("claude") { return "Claude Code" }
+        if name.contains("codex") { return "Codex" }
+        if name.contains("cursor") { return "Cursor" }
+        if name.contains("antigravity") { return "Antigravity" }
+        if name.contains("gemini") { return "Gemini CLI" }
+        if name.contains("copilot") { return "Copilot" }
+        return sourceName
+    }
+
     /// The app "Open in ..." names: Claude's desktop app for Claude Code's sessions, else the harness itself.
     var appName: String { source == .claude || harness == "Claude Code" ? "Claude" : sourceName }
     /// Short readable model badge (trims verbose prefixes if present).
@@ -1069,7 +1081,7 @@ final class ClaudeSessions {
             let name = agent?.harness ?? "The agent"
             if name == "Cursor", let app = Harnesses.app("Cursor.app") {
                 NSWorkspace.shared.open([worktree], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-            } else if name == "Codex", let app = Harnesses.app("Codex.app") {
+            } else if name == "Codex", let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: BriefHandoff.codex.bundleID) {
                 NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
             } else {
                 failed("\(name) has no app here that Greenroom can open: look in the terminal it runs in")

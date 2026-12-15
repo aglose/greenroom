@@ -287,7 +287,11 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         sessionStage.isHidden = true
         sessionStage.onAction = { [weak self] in
             guard let self, let staged = self.sessions.stagedSession else { return }
-            self.sessions.openError(of: staged)
+            // CI can replace the build between drawing the button and the click.
+            let shown = self.sessionStage.words
+            guard shown == self.sessions.stageWords(for: staged) else { self.reload(); return }
+            if shown.launchAPK != nil { self.sessions.activate(staged) }
+            else if shown.failure != nil { self.sessions.openError(of: staged) }
         }
         connectStage.isHidden = true
         connectStage.flow.onDone = { [weak self] in self?.leaveConnectScreen() }
@@ -929,7 +933,12 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             }
         } else {
             // By what they need (Attention.swift): the groups, then the repositories, each with its + menu.
-            for (group, list) in sessions.attentionGroups() {
+            let sections = sessions.attentionGroups()
+            // Keep review and permission shortcuts in their old order under one heading.
+            let yourTurn = sections.filter { $0.group == .ready || $0.group == .needs }.flatMap(\.rows)
+            for (group, list) in sections {
+                if group == .needs && sections.contains(where: { $0.group == .ready }) { continue }
+                let list = group == .ready ? yourTurn : list
                 if group == .completed {
                     completed = list.compactMap { row -> Session? in if case .session(let s, _) = row { return s }; return nil }
                     continue
@@ -1223,6 +1232,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
     /// The session panel, on the session the person chose.
     @objc func showSession(_ sender: Any? = nil) {
         guard agentPanel != nil else { return }
+        review.model.show(.review)
         agentPaneAll = false
         review.reload()
         layoutAgentPane()
@@ -1507,6 +1517,10 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
             self?.fitRightSlot()
         }
         mount(agentHost, as: .agent, width: Self.agentWidth)
+        // The grid may run under the inspector on a narrow window. The empty phone and its button must stay clear.
+        let visibleStage = sessionStage.visibleStage.trailingAnchor.constraint(lessThanOrEqualTo: agentHost.leadingAnchor, constant: -Design.margin)
+        visibleStage.priority = .init(950)
+        visibleStage.isActive = true
         NSLayoutConstraint.activate([
             host.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.paneFloor),
             header.topAnchor.constraint(equalTo: host.topAnchor, constant: 4),
@@ -3299,7 +3313,7 @@ final class Workbench: NSObject, NSWindowDelegate, NSToolbarDelegate, NSTableVie
         let done = rows.firstIndex { if case .attentionHeader(.completed, _) = $0 { return true }; return false }.map { rows[$0...] } ?? []
         return (own + done).compactMap { row in
             switch row {
-            case .attentionHeader(let g, let n): return "# \(g.title) \(n)"
+            case .attentionHeader(let g, let n): return "# \(g.sectionName) \(n)"
             case .sessionsHeader(let t, _, _): return "## \(t)"
             case .repository(let t, _, _): return "repo \(t)"
             case .header(let t): return "# \(t)"

@@ -153,9 +153,17 @@ struct Session {
     }
 
     var isMain: Bool { worktree.standardizedFileURL.path == workspace.standardizedFileURL.path }
+    /// Feature worktrees retain their last named thread and the harness of a finished turn.
+    var thread: AgentSession? {
+        if let shown = displayAgent { return shown }
+        // A hook carries a harness but no title. It still supplies the default for a finished turn.
+        return !isMain || agent?.source == .hook ? agent : nil
+    }
+
     var title: String {
+        // The same thread supplies both the name and the icon, including on the main checkout.
+        if let t = thread?.title, !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return t }
         if let b = branch, b == "main" || b == "master" { return b }
-        if let t = agent?.title { return t }
         if let pr = githubPR { return "#\(pr.number) \(pr.title.isEmpty ? (branch ?? (shortHead.isEmpty ? worktree.lastPathComponent : shortHead)) : pr.title)" }
         if let b = branch { return b }
         return shortHead.isEmpty ? worktree.lastPathComponent : "(detached \(shortHead))"
@@ -210,8 +218,8 @@ struct Session {
     /// Main checkouts only show active or recent unsettled sessions (avoiding stale archived threads);
     /// feature worktrees also show their most recent finished session so the owner thread stays visible.
     var displayAgent: AgentSession? {
-        if let active = activeAgentSessions.first { return active }
         let list = agentSessions.isEmpty ? [agent].compactMap { $0 } : agentSessions
+        if let active = list.first(where: { !$0.archived && !$0.settled && ($0.running || $0.status == .waiting) }) { return active }
         if isMain {
             let cutoff = Date().addingTimeInterval(-3 * 86_400)
             return list.first { !$0.archived && !$0.settled && ($0.title != nil || $0.summary != nil) && ($0.lastActivity ?? .distantPast) > cutoff }

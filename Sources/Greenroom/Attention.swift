@@ -32,7 +32,7 @@ enum Attention: Int, CaseIterable {
         switch self {
         case .ready: return Design.accent
         case .needs: return Design.warning
-        case .working: return NSColor(srgbRed: 0.616, green: 0.569, blue: 1.0, alpha: 1)
+        case .working: return Design.building
         case .quiet: return Design.mute
         case .completed: return NSColor(srgbRed: 0.72, green: 0.56, blue: 1.0, alpha: 0.75)   // a merged pull request's purple, dimmed
         }
@@ -140,8 +140,8 @@ struct LoopStep: Equatable {
     var color: NSColor {
         switch state {
         case .done: return Design.accent
-        case .going: return NSColor(srgbRed: 0.616, green: 0.569, blue: 1.0, alpha: 1)
-        case .failed: return Design.record
+        case .going: return Design.building
+        case .failed: return Design.failure
         case .waiting: return Design.warning
         case .none: return NSColor(white: 1, alpha: 0.16)
         }
@@ -184,7 +184,8 @@ extension SessionsController {
         let head = head ?? headStatus(for: s, work: work)
         var f = AttentionFacts()
         let agents = s.activeAgentSessions
-        f.review = reviewAsked(path)
+        // A request can outlive the APK it was made for. Keep it for the agent, but show the new build first.
+        if !head.withoutAPK { f.review = reviewAsked(path) }
         f.waiting = agents.first { $0.status == .waiting }?.sourceName
         f.working = agents.first { $0.running && $0.status == .working }?.sourceName
         if let sim = simulator(for: s) { f.signIn = workbench?.stage.view(for: sim)?.quickSignIn != nil }
@@ -205,10 +206,12 @@ extension SessionsController {
         f.taken = workbench?.agentTools?.takenSince(path) != nil
         let settled = work.settled ?? .distantPast
         f.turnEnded = work.turnEnded.map { $0 > settled } ?? false
-        f.buildCurrent = head.buildCurrent
-        let counted = work.checks(on: currentBuild(of: s)?.key).filter { $0.at > settled }
-        f.passed = counted.filter(\.passed).count
-        f.failed = counted.count - f.passed
+        f.buildCurrent = head.buildCurrent && !head.withoutAPK
+        if f.buildCurrent {
+            let counted = work.checks(on: currentBuild(of: s)?.key).filter { $0.at > settled }
+            f.passed = counted.filter(\.passed).count
+            f.failed = counted.count - f.passed
+        }
         f.completed = isCompleted(s)
         return f
     }
@@ -294,7 +297,7 @@ extension SessionsController {
         // Spec: what the agent said it is for (A6 declares it; until then a session has none).
         if let spec = specSummary(s.worktree.path) { steps[0] = LoopStep(name: "Spec", state: .done, detail: spec) }
         // Code: commits or edits on top of the base.
-        steps[1] = Self.codeStep(for: s, working: f.working != nil, building: build != nil)
+        steps[1] = Self.codeStep(for: s, working: f.working != nil, building: build != nil || head.pending)
         // Build: the commit's one status (HeadStatus.swift), so this mark cannot say other than the card's line.
         steps[2] = head.step
         // Run: its simulator.
@@ -306,15 +309,15 @@ extension SessionsController {
         if checks > 0 {
             let going = state.group == .working
             steps[4] = LoopStep(name: "Verify", state: f.failed > 0 ? .failed : (going ? .going : .done), detail: "\(f.passed) of \(checks)")
-        } else if f.calls, simulator(for: s) != nil {
+        } else if f.calls, !head.withoutAPK, simulator(for: s) != nil {
             steps[4] = LoopStep(name: "Verify", state: .going, detail: "")
         }
         // Review: waiting for the person, or done with.
         if state.group == .ready {
             steps[5] = LoopStep(name: "Review", state: .going, detail: "waiting for you")
-        } else if let verdict = reviewVerdict(s.worktree.path) {
+        } else if let verdict = reviewVerdict(s.worktree.path), !verdict.approved || approvalStands(s) {
             steps[5] = LoopStep(name: "Review", state: verdict.approved ? .done : .waiting, detail: verdict.approved ? "approved" : "changes requested")
-        } else if work.settled != nil, checks == 0, work.turnEnded.map({ $0 <= work.settled! }) ?? false {
+        } else if work.review == nil, !head.withoutAPK, work.settled != nil, checks == 0, work.turnEnded.map({ $0 <= work.settled! }) ?? false {
             steps[5] = LoopStep(name: "Review", state: .done, detail: "reviewed")
         }
         return steps
