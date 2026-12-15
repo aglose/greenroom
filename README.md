@@ -28,26 +28,37 @@ version of it and adds the workbench.
   Sessions (the window says so, with Undo), so nothing is prepared by hand. A repository you removed is never added
   again by an agent, nothing is added while agents are paused, and a repository an agent added does not fetch or
   build its base branch until you turn "Keep main built" on.
-- **Sessions, by what they need from you.** The sidebar files every agent's session under Ready for review, Needs
-  you, Working or Quiet, each card with the harness's mark, six small steps for the loop (Spec, Code, Build, Run,
-  Verify, Review) and one line saying why it is there. While the APK of the commit a session is at is being built,
-  or its build failed, that line says so with the commit (`Building APK · c52db7e · 3 min`, `Build failed · c52db7e`),
-  and the stage of a session with no simulator and the session panel say the same in place of a blank stage: what
-  is happening, why, and the build log or CI run to open. A build that ended for a commit the session has moved on
-  from is never the session's state; the panel lists it under Previous builds, as superseded. A session whose pull request merged moves to Completed, a
-  section at the bottom of the sidebar that folds; Reopen on its card, or a new pull request of it, brings it back. A session is ready when its agent asked for a review, or
-  when its turn ended on a current build with at least one check on it. The top bar counts them, the Dock icon
-  carries a badge, a notification tells you when one becomes ready or comes to need you (if you turn that on), and
-  ⌘' goes to the next one. Window > Group Sessions by Repository gives the list by repository back.
-- **What it set out to do, and your answer.** An agent declares a spec (`spec`: a title, the task, its acceptance
-  criteria) and ticks each criterion with a `check`; the session panel (⇧⌘', or Review in the strip over the
-  device) shows them with when each passed or failed, and plays that moment of the recording; above them it lists
-  the loop's steps with a reason each, the APK apart from the commit's other CI checks. `review` says it is
-  done and waits for you. **Approve** or **Request Changes** answers it; a comment can be **pinned to the screen**
-  (click a node on the device: the agent gets its name, where it is and a picture). What you write reaches the
-  agent with the answer to its review, when its turn ends, or on its next call, whichever comes first. **Merge**
-  is beside it: the session's pull request, its checks, and one button that runs `gh pr merge` as you, for the
-  commit you looked at. Only you approve and merge; no agent tool does either.
+- **Sessions.** **Your turn** groups review requests and sessions that need you. **In progress** and **Quiet**
+  follow, with merged work under **Completed**. Each row shows the thread title when the harness supplies one,
+  with the harness icon beside the project folder. A Claude Code thread in T3 Code shows the Claude Code icon.
+  Hook-only sessions have no title, so the row uses its pull request or branch. Click the session name in the
+  review panel to open its agent’s app. Window > Group Sessions by Repository restores the repository view.
+- **Build status.** The sidebar and stage show the current commit and build time. A failure links to the build
+  log or CI run. When CI delivers an APK without a simulator set to open, choose **Launch Simulator**.
+  A new build or a failed APK takes precedence over an outstanding review request. Open **Details** for the six
+  steps (Spec, Code, Build, Run, Verify, Review), previous builds, the spec, pull request and recent agent calls.
+  A build for a previous commit is marked superseded. **Merge** in Details runs \`gh pr merge\` as you for the
+  commit you looked at. Only you can approve and merge.
+- **Review and feedback.** A session is ready when its agent asks for a review or finishes a turn with checks
+  on the current build. The top bar counts ready sessions, the Dock icon carries a badge and ⌘' goes to the next
+  one. Notifications are optional. Open Review (⇧⌘') to see the agent’s summary, failed checks and evidence
+  for each acceptance criterion. A clock marks results from another build or device. They stay out of the
+  pass count. **Start walkthrough** appears for a saved path when the current checks passed.
+  Pin a comment to a node on the simulator to include a picture. **Send comment** sends feedback separately.
+  **Request Changes** includes your draft. **Approve** answers for the current commit. The agent gets feedback
+  with its review answer, at turn end or on its next call. Drafts stay with their worktree while Greenroom is open.
+- **Task brief and Second opinion.** Both start with the session’s harness marked **Default**. Choose another
+  harness without losing edits. Each worktree keeps its edited briefs in memory for the same commit and requirements.
+  With no known harness, choose one to begin. **Open in Codex** starts a
+  [new desktop chat](https://developers.openai.com/codex/app/commands#deep-links). **Open in Claude Code**
+  starts a [new terminal session](https://code.claude.com/docs/en/deep-links). Review and send the draft there.
+  **Task brief** opens the current worktree. **Second opinion** leaves earlier results, discussion and screenshots
+  out of the brief and asks where to create a separate Git worktree at the displayed commit. This keeps the
+  original agent’s pending feedback separate. Uncommitted files stay in the original checkout. The review
+  worktree remains until you remove it with `git worktree remove`.
+  **Copy** works for an existing conversation, T3 Code, other harnesses and briefs beyond Claude Code’s
+  5,000-character link limit. When pasting a review brief, choose a separate checkout yourself. Agents working
+  in the same checkout share its feedback.
 - **A spec from the repository, and the verdict on the pull request.** `spec` with `file` reads the spec from a
   Markdown file of the worktree (the first heading, and the list under "Acceptance criteria"), so the criteria an
   agent is held to are the ones the task's owners wrote or accepted beside the code, and are changed in that

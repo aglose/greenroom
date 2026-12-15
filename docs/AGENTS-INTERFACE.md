@@ -755,8 +755,9 @@ The headers are hints from a local program that already holds the token. They se
 tool can reach a file or an app it could not before, and the folder is never read, only compared with the added
 worktrees.
 
-**Where the person sees a session.** The sidebar files sessions by what they need from the person, not by
-repository: Ready for review, Needs you, Working, Quiet, and at the bottom Completed. What an agent does decides it:
+**Where the person sees a session.** The sidebar groups Ready for review and Needs you under **Your turn**.
+Working sessions appear under **In progress**, followed by Quiet and Completed. The `sessions` tool still
+distinguishes the five states.
 
 - A turn that runs (its harness's hook), a build, or a call in the last minute: Working.
 - A session whose agent called `review` is **Ready for review** from that call until the person answers.

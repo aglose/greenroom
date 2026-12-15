@@ -529,7 +529,7 @@ enum ScriptsCheck {
                             }
                         }
                         let panel = SessionPanelModel()
-                        var st = SessionPanelState(worktree: "/check/worktree", title: "feat/device-sign-in", repository: "example", mark: "", group: .needs,
+                        var st = SessionPanelState(worktree: "/check/worktree", title: "feat/device-sign-in", repository: "example", group: .needs,
                                                    line: "device-code.sh asks to read interval", verdict: .none, headline: "Needs you", summary: "", answerNote: "", canAnswer: false)
                         st.reads = [q]
                         panel.state = st

@@ -4,11 +4,7 @@ import SwiftUI
 
 // The session panel and the loop strip (docs/AGENT-FIRST-SPEC.md, A6), drawn from what ReviewController worked out.
 
-private extension LoopStep {
-    var tint: Color { Color(nsColor: color) }
-}
-
-private struct PanelButton: ButtonStyle {
+struct PanelButton: ButtonStyle {
     enum Kind { case primary, plain, danger }
     var kind: Kind = .plain
     @Environment(\.isEnabled) private var enabled
@@ -28,18 +24,30 @@ private struct PanelButton: ButtonStyle {
 
 private struct Card<Content: View>: View {
     let content: Content
-    init(@ViewBuilder content: () -> Content) { self.content = content() }
+    let tint: Color?
+    init(tint: Color? = nil, @ViewBuilder content: () -> Content) {
+        self.tint = tint
+        self.content = content()
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) { content }
-            .padding(12)
+            .padding(tint == nil ? 0 : 13)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(SettingsTheme.cardFill))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(SettingsTheme.stroke, lineWidth: 1))
+            .padding(.bottom, tint == nil ? 15 : 0)
+            .background {
+                if let tint {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(tint.opacity(0.085))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(tint.opacity(0.22)))
+                } else {
+                    Rectangle().fill(SettingsTheme.stroke).frame(height: 1).frame(maxHeight: .infinity, alignment: .bottom)
+                }
+            }
     }
 }
 
 private func heading(_ text: String) -> some View {
-    Text(text.uppercased()).font(.system(size: 10, weight: .semibold)).kerning(0.6).foregroundStyle(SettingsTheme.mute)
+    Text(text).font(.system(size: 12, weight: .semibold)).foregroundStyle(SettingsTheme.mute)
 }
 
 struct SessionPanelView: View {
@@ -51,38 +59,56 @@ struct SessionPanelView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             if let s = model.state {
-                ScrollViewReader { scroll in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            verdict(s).id("verdict")
-                            progress(s)
-                            if let w = s.walkthrough { walkthrough(w, offeredAbove: s.offersWalkthrough) }
-                            ForEach(s.scripts) { proposed($0) }
-                            ForEach(s.reads) { asked($0) }
-                            if model.merge.number != nil || !model.merge.blocked.isEmpty { pull } else if model.merge.none { noPull }
-                            spec(s).id("spec")
-                            if !s.previous.isEmpty { previous(s) }
-                            tell(s).id("tell")
-                            if !s.calls.isEmpty { activity(s) }
+                if model.page.isBrief {
+                    GeometryReader { space in
+                        ScrollView {
+                            SessionBrief(model: model, session: s)
+                                .frame(minHeight: max(0, space.size.height - 14), alignment: .top)
+                                .padding(.horizontal, 18).padding(.bottom, 14)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 14)
                     }
-                    // Request Changes with nothing written: the comment box comes to the person, cursor in it.
-                    .onChange(of: model.askingChanges) { asking in
-                        guard asking else { return }
-                        withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo("tell", anchor: .bottom) }
-                        writing = true
-                    }
-                    .onChange(of: model.scrollRequest?.nonce) { _ in
-                        guard let target = model.scrollRequest?.id else { return }
-                        withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo(target, anchor: .top) }
+                    BriefFooter(model: model, session: s)
+                } else {
+                    ScrollViewReader { scroll in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 14) {
+                                if model.page == .details {
+                                    if !s.progress.isEmpty { progress(s) }
+                                    if !s.previous.isEmpty { previous(s) }
+                                    spec(s).id("spec")
+                                    if model.merge.number != nil || !model.merge.blocked.isEmpty { pull } else if model.merge.none { noPull }
+                                    if !s.calls.isEmpty { activity(s) }
+                                } else {
+                                    verdict(s).id("verdict")
+                                    if let w = s.walkthrough, !s.offersWalkthrough { walkthrough(w) }
+                                    ForEach(s.scripts) { proposed($0) }
+                                    ForEach(s.reads) { asked($0) }
+                                    if !s.criteria.isEmpty { acceptance(s).id("checks") }
+                                    briefLinks
+                                    tell(s).id("tell")
+                                }
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.bottom, 14)
+                        }
+                        .id(s.worktree + model.page.rawValue)
+                        // Request Changes with nothing written: the comment box comes to the person, cursor in it.
+                        .onChange(of: model.askingChanges) {
+                            guard model.askingChanges else { return }
+                            withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo("tell", anchor: .bottom) }
+                            writing = true
+                        }
+                        .onChange(of: model.scrollRequest?.nonce) {
+                            guard let target = model.scrollRequest?.id else { return }
+                            withAnimation(.easeInOut(duration: 0.2)) { scroll.scrollTo(target, anchor: .top) }
+                        }
                     }
                 }
+                if s.canAnswer && model.page == .review { answer(s) }
             } else if let w = model.loose {
                 // A walkthrough on a simulator with no session: its card alone (#238).
                 ScrollView(.vertical, showsIndicators: false) {
-                    walkthrough(w, offeredAbove: false).padding(.horizontal, 12).padding(.bottom, 14)
+                    walkthrough(w).padding(.horizontal, 12).padding(.bottom, 14)
                 }
             } else {
                 Text("Choose a session to see what its agent set out to do, what it checked, and to answer it.")
@@ -92,86 +118,162 @@ struct SessionPanelView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(nsColor: Design.stage).opacity(0.92)))
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.03)))
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(SettingsTheme.stage).overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(SettingsTheme.cardFill)))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(SettingsTheme.stroke, lineWidth: 1))
         .environment(\.colorScheme, .dark)
     }
 
+    private var headerTitle: String {
+        if model.loose != nil { return "Walkthrough" }
+        if model.page == .review && model.state?.canAnswer != true { return "Session" }
+        return model.page.rawValue
+    }
+
     private var header: some View {
-        HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 9) {
+                if model.state != nil && model.page != .review {
+                    Button { model.show(.review) } label: { Image(systemName: "chevron.left") }
+                        .buttonStyle(.plain).accessibilityLabel("Back to session")
+                }
+                Text(headerTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer(minLength: 2)
+                if model.state != nil && model.page == .review {
+                    Button { model.show(.details) } label: {
+                        HStack(spacing: 4) { Text("Details"); Image(systemName: "chevron.right").font(.system(size: 10)) }
+                    }
+                    .buttonStyle(.plain).font(.system(size: 12, weight: .medium))
+                    .help("Session progress, previous builds, spec, pull request and activity")
+                }
+                Button { model.onAllAgents?() } label: { Image(systemName: "person.2") }
+                    .buttonStyle(.plain).help("All agents").accessibilityLabel("All agents")
+                Button { model.onClose?() } label: { Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)) }
+                    .buttonStyle(.plain).frame(width: 22, height: 22).background(Circle().fill(Color.white.opacity(0.07)))
+                    .accessibilityLabel("Close")
+            }
+            .foregroundStyle(SettingsTheme.ink)
             if let s = model.state {
-                Text(s.mark)
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(SettingsTheme.ink)
-                    .frame(width: 24, height: 24)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(SettingsTheme.agent.opacity(0.75)))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(s.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink).lineLimit(1).truncationMode(.middle)
-                    HStack(spacing: 5) {
-                        Text(s.repository).font(.system(size: 10.5)).foregroundStyle(SettingsTheme.mute).lineLimit(1)
-                        if !s.sha.isEmpty {
-                            // The commit everything below is said of.
-                            Text(s.sha).font(.system(size: 10, design: .monospaced)).foregroundStyle(SettingsTheme.mute).lineLimit(1).fixedSize()
-                                .help("The commit this session is at").accessibilityLabel("Commit \(s.sha)")
+                Rectangle().fill(SettingsTheme.stroke).frame(height: 1)
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        let name = s.sessionName.isEmpty ? s.title : s.sessionName
+                        if let host = s.host {
+                            Button { model.onOpenThread?() } label: {
+                                HStack(spacing: 6) {
+                                    Text(name).lineLimit(2)
+                                    Image(systemName: "arrow.up.right").font(.system(size: 10))
+                                }
+                            }
+                            .buttonStyle(.plain).help("Open in " + host)
+                        } else { Text(name).lineLimit(2) }
+                        HStack(spacing: 6) {
+                            Image(nsImage: HarnessIcon.image(s.harness))
+                                .foregroundStyle(Color(nsColor: HarnessIcon.color(s.harness)))
+                                .accessibilityLabel(s.harness ?? "Project").help(s.harness ?? "Project")
+                            Text(s.repository).lineLimit(1).truncationMode(.middle)
                         }
+                        .font(.system(size: 12)).foregroundStyle(SettingsTheme.mute)
+                    }
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(SettingsTheme.ink)
+                    Spacer(minLength: 2)
+                    if !s.sha.isEmpty {
+                        Text(s.sha).font(.system(size: 11, design: .monospaced)).foregroundStyle(SettingsTheme.mute)
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.white.opacity(0.075)))
+                            .accessibilityLabel("Latest commit \(s.sha)").help(s.title).fixedSize()
                     }
                 }
-            } else {
-                Text(model.loose != nil ? "Walkthrough" : "Session").font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink)
+                if model.page == .details && s.title != s.sessionName {
+                    Label(s.title, systemImage: "arrow.triangle.branch")
+                        .font(.system(size: 12)).foregroundStyle(SettingsTheme.mute).lineLimit(1).truncationMode(.middle)
+                }
             }
-            Spacer(minLength: 4)
-            Button("All agents") { model.onAllAgents?() }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(SettingsTheme.mute)
-                .help("Every agent's calls, pausing, and recording")
-            Button { model.onClose?() } label: { Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)) }
-                .buttonStyle(.plain)
-                .foregroundStyle(SettingsTheme.mute)
-                .frame(width: 22, height: 22)
-                .background(Circle().fill(Color.white.opacity(0.07)))
-                .accessibilityLabel("Close")
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.horizontal, 18).padding(.vertical, 15)
+    }
+
+    private var briefLinks: some View {
+        HStack(spacing: 16) {
+            Button { model.show(.task) } label: { Label("Task brief", systemImage: "doc.text") }
+                .help("Prepare a task prompt for a harness")
+            Button { model.show(.opinion) } label: { Label("Second opinion", systemImage: "doc.on.doc") }
+                .help("Prepare a clean review brief for a fresh conversation")
+        }
+        .buttonStyle(.plain)
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(Color(nsColor: Design.building))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func answer(_ s: SessionPanelState) -> some View {
+        let changes = s.failedChecks > 0 || model.askingChanges || !model.draft.isEmpty || model.pin != nil
+        let passed = s.passedChecks > 0 && !s.offersWalkthrough && s.walkthrough?.active != true
+        return VStack(alignment: .leading, spacing: 10) {
+            Rectangle().fill(SettingsTheme.stroke).frame(height: 1)
+            Text("The agent gets your feedback with its review answer or when it next checks in.")
+                .font(.system(size: 11)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Button("Approve") { model.onApprove?() }
+                    .buttonStyle(PanelButton(kind: passed && !changes ? .primary : .plain))
+                    .help("Approve this commit. An unsent draft stays here.")
+                Button { model.onRequestChanges?() } label: {
+                    Text("Request Changes").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PanelButton(kind: changes ? .primary : .plain))
+                .disabled(model.askingChanges && model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help("Include your draft and pinned view with the request")
+            }
+        }
+        .padding(.horizontal, 18).padding(.bottom, 16)
     }
 
     // MARK: Where it stands, and the person's answer
 
     private func tone(_ s: SessionPanelState) -> Color {
         switch s.verdict {
-        case .asked, .ready, .approved: return SettingsTheme.accent
+        case .asked, .ready:
+            if s.failedChecks > 0 { return Color(nsColor: Design.failure) }
+            return s.passedChecks > 0 ? SettingsTheme.accent : SettingsTheme.warning
+        case .approved: return SettingsTheme.accent
         case .changes: return SettingsTheme.warning
-        case .none: return s.kind == .failed ? SettingsTheme.record : Color(nsColor: s.group.color)
+        case .none: return s.kind == .failed ? Color(nsColor: Design.failure) : Color(nsColor: s.group.color)
         }
     }
 
-    /// The mark before the headline: a symbol while the commit's APK is on the way or failed, which reads apart
-    /// from the others without its colour; else the dot it always was.
-    @ViewBuilder private func mark(_ s: SessionPanelState) -> some View {
-        if s.verdict == .none, s.kind == .building || s.kind == .failed {
-            Image(systemName: s.kind == .failed ? "exclamationmark.circle.fill" : "shippingbox.fill")
-                .font(.system(size: 12, weight: .semibold)).foregroundStyle(tone(s))
-        } else {
-            Circle().fill(tone(s)).frame(width: 8, height: 8)
+    private func symbol(_ s: SessionPanelState) -> String {
+        switch s.verdict {
+        case .asked, .ready:
+            if s.failedChecks > 0 { return "exclamationmark.circle" }
+            return s.passedChecks > 0 ? "checkmark.circle" : "clock"
+        case .approved: return "checkmark.circle"
+        case .changes: return "exclamationmark.bubble"
+        case .none:
+            switch s.kind {
+            case .building: return "shippingbox"
+            case .failed, .needs: return "exclamationmark.circle"
+            default: return "circle"
+            }
         }
     }
 
     private func verdict(_ s: SessionPanelState) -> some View {
-        Card {
+        Card(tint: tone(s)) {
             HStack(spacing: 7) {
-                mark(s)
-                Text(s.headline).font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsTheme.ink)
+                Image(systemName: symbol(s)).font(.system(size: 15, weight: .medium))
+                Text(s.headline).font(.system(size: 14, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 4)
                 if !s.elapsed.isEmpty {
-                    Text(s.elapsed).font(.system(size: 11).monospacedDigit()).foregroundStyle(SettingsTheme.mute).lineLimit(1).fixedSize()
+                    Text(s.elapsed).font(.system(size: 12).monospacedDigit()).fixedSize()
                         .accessibilityLabel("Building for \(s.elapsed)")
+                } else if !s.checkCount.isEmpty {
+                    Text(s.checkCount).font(.system(size: 12).monospacedDigit()).fixedSize()
+                        .accessibilityLabel(s.line)
                 }
             }
+            .foregroundStyle(tone(s))
             if !s.summary.isEmpty {
-                Text(s.summary).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize(horizontal: false, vertical: true)
+                Text(s.summary).font(.system(size: 13)).lineSpacing(2).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize(horizontal: false, vertical: true)
             }
             if !s.errorDetails.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
@@ -191,7 +293,7 @@ struct SessionPanelView: View {
                     .help(s.errorAction == "Open CI Run" ? "Open the failed run on GitHub, in your browser" : "The whole log of the build that failed")
             }
             if s.offersWalkthrough {
-                Button { model.onWalkthroughReplay?() } label: { Label("Start Walkthrough", systemImage: "play.fill") }
+                Button { model.onWalkthroughReplay?() } label: { Label("Start walkthrough", systemImage: "play.fill") }
                     .buttonStyle(PanelButton(kind: .primary))
                     .help("Walk the path the agent verified, on the simulator, at your own pace")
             }
@@ -215,17 +317,6 @@ struct SessionPanelView: View {
             if !s.answerNote.isEmpty {
                 Text(s.answerNote).font(.system(size: 11)).foregroundStyle(SettingsTheme.mute)
             }
-            if s.canAnswer {
-                HStack(spacing: 8) {
-                    Button("Approve") { model.onApprove?() }
-                        .buttonStyle(PanelButton(kind: (s.verdict == .asked || s.verdict == .ready) && !s.offersWalkthrough ? .primary : .plain))
-                        .help("Tell the agent its work is approved, for the commit the session is at")
-                    Button("Request Changes") { model.onRequestChanges?() }
-                        .buttonStyle(PanelButton())
-                        .help("Tell the agent what to change: your comments below go with it")
-                }
-                .padding(.top, 2)
-            }
         }
     }
 
@@ -248,6 +339,7 @@ struct SessionPanelView: View {
         Card {
             Button { previousOpen.toggle() } label: {
                 HStack(spacing: 6) {
+                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(SettingsTheme.mute)
                     heading("Previous builds")
                     Spacer()
                     Image(systemName: previousOpen ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(SettingsTheme.mute)
@@ -260,10 +352,10 @@ struct SessionPanelView: View {
                 ForEach(s.previous) { p in
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
-                            Text(p.sha).font(.system(size: 11, design: .monospaced)).foregroundStyle(SettingsTheme.ink)
+                            Text(p.sha).font(.system(size: 12, design: .monospaced)).foregroundStyle(SettingsTheme.ink)
                             Spacer(minLength: 4)
                             // Neutral on purpose: a build the session moved on from is not a failure of the session.
-                            Text(p.label).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(SettingsTheme.mute)
+                            Text(p.label).font(.system(size: 11, weight: .semibold)).foregroundStyle(SettingsTheme.mute)
                                 .padding(.horizontal, 6).frame(height: 16)
                                 .background(Capsule().fill(Color.white.opacity(0.08)))
                         }
@@ -275,7 +367,7 @@ struct SessionPanelView: View {
         }
     }
 
-    private func walkthrough(_ w: SessionPanelState.Walkthrough, offeredAbove: Bool) -> some View {
+    private func walkthrough(_ w: SessionPanelState.Walkthrough) -> some View {
         Card {
             HStack(spacing: 6) {
                 heading("Walkthrough" + (w.place.isEmpty ? "" : " " + w.place))
@@ -307,7 +399,7 @@ struct SessionPanelView: View {
                     Button("Dismiss") { model.onWalkthroughDismiss?() }
                         .buttonStyle(PanelButton())
                         .help("Close the guided walkthrough overlay")
-                } else if w.canReplay, !offeredAbove {
+                } else if w.canReplay {
                     Button("Replay Walkthrough") { model.onWalkthroughReplay?() }
                         .buttonStyle(PanelButton())
                         .help("Start the agent's guided walkthrough again from step 1")
@@ -498,7 +590,6 @@ struct SessionPanelView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(SettingsTheme.warning.opacity(0.08)))
                 }
-                ForEach(s.criteria) { c in criterion(c) }
                 if s.criteria.isEmpty {
                     Text(s.specSource.hasPrefix("From ") ? "The spec names no criteria: they are the list under a heading \u{201C}Acceptance criteria\u{201D}." : "The agent named no criteria.")
                         .font(.system(size: 11)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
@@ -527,16 +618,32 @@ struct SessionPanelView: View {
         }
     }
 
-    private func criterion(_ c: SessionPanelState.Criterion) -> some View {
+    private func acceptance(_ s: SessionPanelState) -> some View {
+        Card {
+            HStack {
+                heading("Acceptance checks")
+                Spacer()
+                Text(s.criteria.allSatisfy { $0.historical || $0.state == .none } ? "Pending" : "\(s.passedCriteria) of \(s.criteria.count) passed")
+                    .font(.system(size: 12))
+                    .foregroundStyle(s.passedCriteria == s.criteria.count ? SettingsTheme.accent : SettingsTheme.mute)
+            }
+            ForEach(s.criteria) { c in criterion(c, canAnswer: s.canAnswer) }
+        }
+    }
+
+    private func criterion(_ c: SessionPanelState.Criterion, canAnswer: Bool) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: c.state == .passed ? "checkmark.circle.fill" : (c.state == .failed ? "xmark.circle.fill" : "circle"))
+            Image(systemName: c.historical ? "clock" : c.state == .passed ? "checkmark.circle.fill" : (c.state == .failed ? "xmark.circle.fill" : "circle"))
                 .font(.system(size: 13))
-                .foregroundStyle(c.state == .passed ? SettingsTheme.accent : (c.state == .failed ? SettingsTheme.record : SettingsTheme.mute.opacity(0.6)))
+                .foregroundStyle(c.historical ? SettingsTheme.mute : c.state == .passed ? SettingsTheme.accent : (c.state == .failed ? SettingsTheme.record : SettingsTheme.mute.opacity(0.6)))
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 2) {
                 Text(c.text).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink).fixedSize(horizontal: false, vertical: true)
-                Text(c.detail).font(.system(size: 10.5)).foregroundStyle(c.state == .failed ? SettingsTheme.record.opacity(0.9) : SettingsTheme.mute)
-                    .fixedSize(horizontal: false, vertical: true)
+                if c.state != .none || c.reproduced {
+                    Text(c.detail).font(.system(size: 11))
+                        .foregroundStyle(!c.historical && c.state == .failed ? Color(nsColor: Design.failure) : SettingsTheme.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 4)
             HStack(spacing: 6) {
@@ -565,16 +672,19 @@ struct SessionPanelView: View {
                     .background(Capsule().fill(Color.white.opacity(0.1)))
                     .help("Play the recording from just before this check")
                 }
-                Button { model.onChallengeCriterion?(c) } label: {
-                    Image(systemName: "exclamationmark.bubble")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(SettingsTheme.mute.opacity(0.75))
+                if canAnswer {
+                    Button { model.onChallengeCriterion?(c) } label: {
+                        Image(systemName: "exclamationmark.bubble")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(SettingsTheme.mute.opacity(0.75))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Challenge criterion \(c.id + 1)")
+                    .help("Challenge this criterion: pre-fills a comment to the agent for criterion #\(c.id + 1)")
                 }
-                .buttonStyle(.plain)
-                .help("Challenge this criterion: pre-fills a comment to the agent for criterion #\(c.id + 1)")
             }
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     static func clock(_ seconds: Double) -> String {
@@ -586,7 +696,7 @@ struct SessionPanelView: View {
 
     private func tell(_ s: SessionPanelState) -> some View {
         Card {
-            heading("Tell the agent")
+            heading("Your feedback")
             ForEach(s.comments) { c in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .top, spacing: 6) {
@@ -608,7 +718,7 @@ struct SessionPanelView: View {
             TextEditor(text: $model.draft)
                 .font(.system(size: 12))
                 .scrollContentBackground(.hidden)
-                .frame(height: 54)
+                .frame(height: 76)
                 .padding(5)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(SettingsTheme.wellFill))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(SettingsTheme.warning, lineWidth: model.askingChanges ? 1.5 : 0))
@@ -630,15 +740,9 @@ struct SessionPanelView: View {
                     .help(s.hasSimulator ? "Click a node on the session's device: the agent gets its name, where it is and a picture"
                                          : "The session's simulator is not running")
                 Spacer()
-                if model.askingChanges {
-                    Button("Request Changes") { model.onRequestChanges?() }
-                        .buttonStyle(PanelButton(kind: .primary))
-                        .fixedSize()
-                        .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .help("Sends what you wrote and tells the agent changes are requested")
-                } else {
-                    Button("Send") { model.onSend?() }
-                        .buttonStyle(PanelButton(kind: .primary))
+                if !model.askingChanges {
+                    Button("Send comment") { model.onSend?() }
+                        .buttonStyle(PanelButton(kind: s.canAnswer ? .plain : .primary))
                         .disabled(model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .help("The agent hears it with its next call, when its turn ends, or with the answer to its review")
                 }
@@ -698,46 +802,47 @@ private struct StepRow: View {
     private var tint: Color { Color(nsColor: LoopStep(name: step.name, state: step.state, detail: "").color) }
     private var symbol: String {
         switch step.state {
-        case .done: return "checkmark.circle.fill"
+        case .done: return "checkmark.circle"
         case .going: return "ellipsis.circle.fill"
-        case .failed: return "xmark.circle.fill"
+        case .failed: return "exclamationmark.circle"
         case .waiting: return "pause.circle.fill"
         case .none: return "circle"
         }
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 9) {
+        HStack(alignment: .top, spacing: 11) {
             VStack(spacing: 2) {
-                Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(step.state == .none ? SettingsTheme.mute.opacity(0.5) : tint)
+                Image(systemName: symbol).font(.system(size: step.state == .none ? 11 : 15)).foregroundStyle(step.state == .none ? SettingsTheme.mute.opacity(0.5) : tint)
                     .frame(width: 16, height: 16)
-                if !last { Rectangle().fill(Color.white.opacity(0.10)).frame(width: 1).frame(maxHeight: .infinity) }
+                if !last { Rectangle().fill(step.state == .done ? tint.opacity(0.4) : Color.white.opacity(0.16)).frame(width: 1).frame(maxHeight: .infinity) }
             }
             VStack(alignment: .leading, spacing: 5) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(step.name).font(.system(size: 12, weight: step.state == .going || step.state == .failed ? .semibold : .medium))
-                        .foregroundStyle(step.state == .none ? SettingsTheme.mute : SettingsTheme.ink).fixedSize()
+                    Text(step.name).font(.system(size: 13, weight: step.state == .going || step.state == .failed ? .semibold : .medium))
+                        .foregroundStyle(step.state == .none ? SettingsTheme.mute : step.state == .done ? SettingsTheme.ink : tint).fixedSize()
                     Spacer(minLength: 4)
-                    Text(step.reason).font(.system(size: 11)).foregroundStyle(step.state == .failed ? SettingsTheme.record : SettingsTheme.mute)
+                    Text(step.reason).font(.system(size: 12)).foregroundStyle(step.state == .none ? SettingsTheme.mute : tint)
                         .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                 }
                 if !step.parts.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(step.parts) { part in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text(part.name).font(.system(size: 11)).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize()
+                                Text(part.name).font(.system(size: 12)).foregroundStyle(SettingsTheme.ink.opacity(0.86)).fixedSize(horizontal: false, vertical: true)
                                 Spacer(minLength: 4)
-                                Text(part.value).font(.system(size: 11, weight: .medium))
+                                Text(part.value).font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(part.state == .none ? SettingsTheme.mute : Color(nsColor: LoopStep(name: "", state: part.state, detail: "").color))
                                     .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
-                    .padding(.horizontal, 8).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(SettingsTheme.wellFill))
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.white.opacity(0.03)))
+                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(SettingsTheme.stroke))
                 }
             }
-            .padding(.bottom, last ? 0 : 10)
+            .padding(.bottom, last ? 0 : 14)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
@@ -745,74 +850,28 @@ private struct StepRow: View {
     }
 }
 
-/// The loop across the top of the stage: where the chosen session is between the spec and the review.
+/// Device controls stay available while the inspector is closed. Details holds the six steps.
 struct LoopStripView: View {
     @ObservedObject var model: LoopStripModel
 
     var body: some View {
-        // What does not fit goes in this order: the details of steps that are done, who is driving, the other
-        // details, the lines between the steps.
-        ViewThatFits(in: .horizontal) {
-            row(details: 2, driver: true, lines: true)
-            row(details: 1, driver: true, lines: true)
-            row(details: 1, driver: false, lines: true)
-            row(details: 0, driver: false, lines: true)
-            row(details: 0, driver: false, lines: false)
+        HStack(spacing: 7) {
+            Text(model.driver.isEmpty ? model.title : model.driver)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(model.take == "Hand Back" ? SettingsTheme.warning : SettingsTheme.ink)
+                .lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            if !model.take.isEmpty {
+                Button(model.take) { model.onTake?() }.buttonStyle(PanelButton()).fixedSize()
+            }
+            Button("Details") { model.onDetails?() }.buttonStyle(PanelButton()).fixedSize()
+            Button(model.action) { model.onOpen?() }
+                .buttonStyle(PanelButton(kind: model.action == "Review" ? .primary : .plain)).fixedSize()
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 5)
-        .frame(height: 38)
+        .padding(.leading, 12).padding(.trailing, 5).frame(height: 38)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(nsColor: Design.stage).opacity(0.9)))
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.04)))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(SettingsTheme.stroke, lineWidth: 1))
         .environment(\.colorScheme, .dark)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Loop for \(model.title)")
-    }
-}
-
-extension LoopStripView {
-    /// `details`: 2 every step's line, 1 only of steps under way, failed or waiting (what there is to act on), 0 none.
-    fileprivate func row(details: Int, driver: Bool, lines: Bool) -> some View {
-        HStack(spacing: 0) {
-            ForEach(Array(model.steps.enumerated()), id: \.offset) { i, step in
-                if i > 0, lines { Rectangle().fill(Color.white.opacity(0.12)).frame(width: 14, height: 1) }
-                Button { model.onStep?(step.name) } label: {
-                    HStack(spacing: 5) {
-                        Circle().fill(step.tint).frame(width: 7, height: 7)
-                        Text(step.name).font(.system(size: 11.5, weight: step.state == .going ? .semibold : .medium))
-                            .foregroundStyle(step.state == .none ? SettingsTheme.mute.opacity(0.7) : SettingsTheme.ink)
-                            .lineLimit(1).fixedSize()
-                        if details == 2 || (details == 1 && step.state != .done), !step.detail.isEmpty {
-                            Text(step.detail).font(.system(size: 10.5)).foregroundStyle(step.state == .failed ? SettingsTheme.record : SettingsTheme.mute)
-                                .lineLimit(1).fixedSize()
-                        }
-                    }
-                    .padding(.horizontal, lines ? 6 : 4)
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(step.detail.isEmpty ? step.name : "\(step.name): \(step.detail)")
-            }
-            Spacer(minLength: 8)
-            if driver, !model.driver.isEmpty {
-                Text(model.driver).font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(model.take == "Hand Back" ? SettingsTheme.warning : SettingsTheme.ink).lineLimit(1).fixedSize().padding(.trailing, 8)
-            }
-            if !model.take.isEmpty {
-                Button(model.take) { model.onTake?() }
-                    .buttonStyle(PanelButton())
-                    .fixedSize()
-                    .help(model.take == "Hand Back" ? "Let this session's agent act on the device again"
-                                                    : "Take this session's device: its agent waits, the other sessions' agents go on")
-                    .padding(.trailing, 6)
-            }
-            Button(model.action) { model.onOpen?() }
-                .buttonStyle(PanelButton(kind: model.action == "Review" ? .primary : .plain))
-                .fixedSize()
-                .help("What this session set out to do, what was checked, and your answer")
-        }
     }
 }
 

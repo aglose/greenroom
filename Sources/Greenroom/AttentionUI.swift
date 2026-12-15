@@ -1,48 +1,24 @@
 import AppKit
 
 // The sidebar by attention, drawn (docs/AGENT-FIRST-SPEC.md, "Sessions, by what they need"): a session's card with
-// its harness's mark, the task's title, repository and branch, six marks for the loop and one line saying why it is
+// its harness's mark, the task's title, project folder and one line saying why it is
 // where it is; the group headers; and the counts in the top bar. The model is Attention.swift.
 
-/// Six small marks, one a step of the loop.
-final class LoopPips: NSView {
-    var steps: [LoopStep] = [] { didSet { needsDisplay = true; toolTip = steps.map { "\($0.name): \($0.state == .none ? "not yet" : $0.state.rawValue)\($0.detail.isEmpty ? "" : " · " + $0.detail)" }.joined(separator: "\n") } }
-    private static let size: CGFloat = 6, gap: CGFloat = 3
-
-    override var intrinsicContentSize: NSSize {
-        NSSize(width: CGFloat(LoopStep.names.count) * Self.size + CGFloat(LoopStep.names.count - 1) * Self.gap, height: Self.size)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let y = (bounds.height - Self.size) / 2
-        for (i, step) in steps.enumerated() {
-            let r = NSRect(x: CGFloat(i) * (Self.size + Self.gap), y: y, width: Self.size, height: Self.size)
-            step.color.setFill()
-            if step.state == .going {
-                // Under way: a ring, so it reads apart from done at a glance (and without colour).
-                let ring = NSBezierPath(ovalIn: r.insetBy(dx: 0.75, dy: 0.75))
-                ring.lineWidth = 1.5
-                step.color.setStroke()
-                ring.stroke()
-            } else {
-                NSBezierPath(ovalIn: r).fill()
-            }
+extension Attention {
+    var sectionName: String {
+        switch self {
+        case .ready, .needs: return "Your turn"
+        case .working: return "In progress"
+        case .quiet, .completed: return title
         }
     }
-
-    override func accessibilityLabel() -> String? { toolTip }
-    override func isAccessibilityElement() -> Bool { true }
 }
 
 extension SessionsController {
     /// The two letters a card shows for the harness at work in a session ("CC", "CX", "CU", "T3"), and its name.
     static func mark(for agent: AgentSession?) -> (letters: String, name: String)? {
         guard let agent else { return nil }
-        var name = agent.sourceName
-        // A T3 Code thread runs a harness of its own: the card names that one.
-        if agent.source == .t3, let p = agent.provider?.lowercased() {
-            if p.contains("claude") { name = "Claude Code" } else if p.contains("codex") { name = "Codex" } else if p.contains("cursor") { name = "Cursor" }
-        }
+        let name = agent.harnessName
         return (mark(name: name), agent.source == .t3 && name != "T3 Code" ? "\(name) in T3 Code" : name)
     }
 
@@ -97,11 +73,7 @@ extension SessionsController {
     }
 
     private func attentionWhere(_ s: Session) -> String {
-        let branch = s.branch ?? (s.shortHead.isEmpty ? s.worktree.lastPathComponent : "(detached \(s.shortHead))")
-        // A session titled by its branch does not say the branch twice: its commit instead.
-        var bits = [s.workspace.lastPathComponent, branch == s.title && !s.shortHead.isEmpty ? s.shortHead : branch]
-        if let n = s.prNumber { bits.append("#\(n)" + (s.githubPR.map { " " + $0.statusBadge } ?? "")) }
-        return bits.joined(separator: " · ")
+        s.workspace.lastPathComponent + (s.prNumber.map { "  ·  #\($0)" } ?? "")
     }
 
     /// Everything an attention card shows, as one string: the sidebar rebuilds a card only when this changed.
@@ -118,13 +90,13 @@ extension SessionsController {
         let facts = facts(for: s, head: head)
         let driving = facts.calls ? "d" : ""
         let selected = liveSim != nil && liveSim === workbench?.selected
-        let mark = Self.mark(for: s.displayAgent)
+        let mark = Self.mark(for: s.thread)
         let loop = loop(for: s, head: head, facts: facts)
         let steps: String = loop.map { $0.state.rawValue + $0.detail }.joined(separator: ",")
         let shortcut: String = shortcutIndex(for: s).map(String.init) ?? ""
-        var parts: [String] = [s.title, mark?.letters ?? "", mark?.name ?? "", attentionWhere(s), attentionLine(for: s, state, headline: headline, steps: loop), headline.kind.rawValue]
+        var parts: [String] = [s.title, mark?.letters ?? "", mark?.name ?? "", s.branch ?? "", s.head, attentionWhere(s), attentionLine(for: s, state, headline: headline, steps: loop), headline.kind.rawValue]
         parts += ["\(state.group.rawValue)", steps, sim, simMuted, simKind, taken, driving, jobKey, evidence.badgeKey(for: s)]
-        parts += [selected ? "sel" : "", shortcut, s.prURL?.absoluteString ?? ""]
+        parts += [selected ? "sel" : staged == s.worktree.path ? "staged" : "", shortcut, s.prURL?.absoluteString ?? ""]
         return parts.joined(separator: "\u{1f}")
     }
 
@@ -166,24 +138,11 @@ extension SessionsController {
         let headline = headline(for: s, state, head)
         let facts = facts(for: s, head: head)
         let isDriving = facts.calls
-        let hasAgent = isTaken || isDriving || s.displayAgent != nil
+        let hasAgent = isTaken || isDriving || s.thread != nil
         let steps = loop(for: s, head: head, facts: facts)
 
-        // Line 1: the harness's mark, the task's title, a running build, the key that picks the row.
+        // The thread title gets the whole line. Its harness and project stay together below it.
         var header: [NSView] = []
-        if let mark = Self.mark(for: s.displayAgent) {
-            let pill = Self.makePill(mark.letters, textColor: state.group.color, fill: state.group.color.withAlphaComponent(0.14),
-                                     border: state.group.color.withAlphaComponent(0.28), font: .systemFont(ofSize: 9, weight: .bold))
-            pill.toolTip = mark.name
-            pill.setAccessibilityLabel(mark.name)
-            header.append(pill)
-        } else {
-            let icon = NSImageView(image: NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: "No agent") ?? NSImage())
-            icon.contentTintColor = .tertiaryLabelColor
-            icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9.5, weight: .medium)
-            icon.setContentHuggingPriority(.required, for: .horizontal)
-            header.append(icon)
-        }
         // Done with: its title steps back.
         header.append(Self.line(s.title, size: 13, weight: selected ? .semibold : .medium, color: state.group == .completed && !selected ? Design.mute : Design.ink))
         let headerSpacer = NSView()
@@ -244,10 +203,17 @@ extension SessionsController {
         headerStack.heightAnchor.constraint(equalToConstant: 17).isActive = true
 
         // Line 2: where it is, live simulator badge, and what its walk found.
-        let whereLabel = Self.line(attentionWhere(s), size: 10.5, weight: .regular, color: .secondaryLabelColor)
+        let whereLabel = Self.line(attentionWhere(s), size: 11, weight: .regular, color: .secondaryLabelColor)
         let whereSpacer = NSView()
         whereSpacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        var whereViews: [NSView] = [whereLabel, whereSpacer]
+        let agent = s.thread
+        let badge = NSImageView(image: HarnessIcon.image(agent?.harnessName))
+        badge.setContentHuggingPriority(.required, for: .horizontal)
+        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+        if badge.image?.isTemplate == true { badge.contentTintColor = HarnessIcon.color(agent?.harnessName) }
+        badge.toolTip = Self.mark(for: agent)?.name ?? "Project"
+        badge.setAccessibilityLabel(badge.toolTip)
+        var whereViews: [NSView] = [badge, whereLabel, whereSpacer]
         if let sim = liveSim, sim.isAlive {
             let kind = Self.deviceKindLabel(for: sim)
             let pillText: String
@@ -277,29 +243,44 @@ extension SessionsController {
             }
         }
         if let walk = evidence.badge(for: s) { whereViews.append(walk) }
+        let said = headline.card != nil
         let whereRow = NSStackView(views: whereViews)
         whereRow.orientation = .horizontal
         whereRow.alignment = .centerY
         whereRow.spacing = 6
         whereRow.heightAnchor.constraint(equalToConstant: 14).isActive = true
 
-        // Line 3: the loop, and why the session is in this group.
-        let pips = LoopPips()
-        pips.steps = steps
-        pips.setContentHuggingPriority(.required, for: .horizontal)
-        pips.setContentCompressionResistancePriority(.required, for: .horizontal)
-        // The line's colour goes with what it says: the commit's build, when that is what it says.
-        let said = headline.card != nil
+        // Line 3: why the session is in this group, or the status of this commit's APK.
         let tone: NSColor
         switch said ? headline.tone : state.tone {
         case .ok: tone = Design.accent
-        case .bad: tone = Design.record
+        case .bad: tone = Design.failure
         case .warn: tone = Design.warning
         case .go: tone = Attention.working.color
         case .plain: tone = .secondaryLabelColor
         }
-        let why = Self.line(attentionLine(for: s, state, headline: headline, steps: steps), size: 10.5, weight: state.group == .quiet && !said ? .regular : .medium, color: tone)
-        let lineRow = NSStackView(views: [pips, why])
+        let why = Self.line(attentionLine(for: s, state, headline: headline, steps: steps), size: said ? 11.5 : 11, weight: state.group == .quiet && !said ? .regular : .medium, color: tone)
+        let lead: NSView
+        if said {
+            why.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+            let icon = NSImageView()
+            icon.image = NSImage(systemSymbolName: headline.kind == .failed ? "exclamationmark.circle" : "shippingbox", accessibilityDescription: nil)
+            icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            icon.contentTintColor = tone
+            lead = icon
+        } else {
+            let dot = NSView()
+            dot.wantsLayer = true
+            dot.layer?.backgroundColor = tone.cgColor
+            dot.layer?.cornerRadius = 3
+            dot.widthAnchor.constraint(equalToConstant: 6).isActive = true
+            dot.heightAnchor.constraint(equalToConstant: 6).isActive = true
+            lead = dot
+        }
+        // Give spare width to the text. At some widths the symbol takes it and the commit is cut short.
+        lead.setContentHuggingPriority(.required, for: .horizontal)
+        why.setContentHuggingPriority(.init(1), for: .horizontal)
+        let lineRow = NSStackView(views: [lead, why])
         lineRow.orientation = .horizontal
         lineRow.alignment = .centerY
         lineRow.spacing = 7
@@ -362,8 +343,8 @@ extension SessionsController {
         card.wantsLayer = true
         card.layer?.cornerRadius = 8.5
         card.layer?.cornerCurve = .continuous
-        if !selected {
-            card.layer?.backgroundColor = NSColor(white: 1, alpha: 0.02).cgColor
+        if !selected, staged == s.worktree.path {
+            card.layer?.backgroundColor = NSColor(white: 1, alpha: 0.085).cgColor
             card.layer?.borderWidth = 1
             card.layer?.borderColor = NSColor(white: 1, alpha: 0.05).cgColor
         }
@@ -381,8 +362,8 @@ extension SessionsController {
         for r in rows { constraints.append(r.widthAnchor.constraint(equalTo: content.widthAnchor)) }
         NSLayoutConstraint.activate(constraints)
 
-        var tip = ["\(state.group.title): \(attentionLine(for: s, state))"]
-        if let mark = Self.mark(for: s.displayAgent) { tip.append(mark.name + (s.displayAgent?.title.map { ": " + $0 } ?? "")) }
+        var tip = [s.title, "\(state.group.title): \(attentionLine(for: s, state))"]
+        if let mark = Self.mark(for: s.thread) { tip.append(mark.name + (s.thread?.title.map { ": " + $0 } ?? "")) }
         if let pr = s.githubPR { tip.append("PR #\(pr.number): \(pr.title) (\(pr.statusBadge))") }
         tip.append("Branch: \(s.branch ?? "detached") (\(s.shortHead)\(s.ahead > 0 ? ", \(s.ahead) ahead" : "")\(s.unknown != nil ? ", changes unknown" : s.dirty ? ", edited" : ""))")
         tip.append("Worktree: \((s.worktree.path as NSString).abbreviatingWithTildeInPath)")
@@ -412,7 +393,7 @@ extension SessionsController {
         dot.layer?.backgroundColor = group.color.cgColor
         dot.widthAnchor.constraint(equalToConstant: 6).isActive = true
         dot.heightAnchor.constraint(equalToConstant: 6).isActive = true
-        let label = NSTextField(labelWithString: group.title)
+        let label = NSTextField(labelWithString: group.sectionName)
         label.font = .systemFont(ofSize: 11, weight: .semibold)
         label.textColor = .secondaryLabelColor
         label.lineBreakMode = .byTruncatingTail
@@ -435,7 +416,7 @@ extension SessionsController {
         stack.spacing = 6
         stack.alignment = .centerY
         stack.edgeInsets = NSEdgeInsets(top: 0, left: inset, bottom: 0, right: 8)
-        stack.setAccessibilityLabel("\(group.title), \(count)" + (collapsed.map { $0 ? ", collapsed" : ", expanded" } ?? ""))
+        stack.setAccessibilityLabel("\(group.sectionName), \(count)" + (collapsed.map { $0 ? ", collapsed" : ", expanded" } ?? ""))
         if let collapsed { stack.toolTip = collapsed ? "Show the sessions whose pull request merged" : "Hide them" }
         return stack
     }

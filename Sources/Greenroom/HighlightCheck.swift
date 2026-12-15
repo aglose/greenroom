@@ -619,10 +619,14 @@ enum HighlightCheck {
         func after(_ s: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: f) }
 
         func capture(_ name: String) {
+            // The window server sometimes gives the preceding page for a background window. For the
+            // static panel scenes read the view directly, as on a locked screen.
+            let staticPanel = panelView != nil && !name.contains("walkthrough")
+            if staticPanel { panelView?.layoutSubtreeIfNeeded() }
             let file = dir.appendingPathComponent(name + ".png")
             typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
             let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
-            if !locked, let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+            if !locked, !staticPanel, let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
                let image = unsafeBitCast(sym, to: Capture.self)(.null, 8, UInt32(window.windowNumber), 9)?.takeRetainedValue() {
                 try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file)
                 note("saved \(file.lastPathComponent)")
@@ -649,13 +653,13 @@ enum HighlightCheck {
                     }
                 }
                 if let image = ctx.makeImage() { try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: file) }
-                note("saved \(file.lastPathComponent) (the screen is locked: the layers as drawn here, not the window)")
+                note("saved \(file.lastPathComponent) (the layers as drawn here)")
             }
         }
 
         /// A narrated path's second step, with the Session panel beside the phone reading its title, step count, body
         /// and before picture: in a made-up session's panel, or alone for a simulator with no session.
-        func walkthrough(session: Bool) {
+        func walkthrough(session: Bool, ready: Bool = false) {
             if panelView == nil {
                 window.setContentSize(NSSize(width: 1270, height: 900))
                 let host = NSHostingView(rootView: SessionPanelView(model: panel))
@@ -681,13 +685,32 @@ enum HighlightCheck {
             stage.app = "Trips"; stage.scrolled = 0; stage.long = 780
             world.model.show([[HighlightCheck.named("Lisbon", note: "Add a trip", gesture: .tap)], [stop], [HighlightCheck.named("Settings")]],
                              path: true, seconds: nil, title: "Walkthrough: a saved trip shows in the list", nodes: HighlightCheck.trips())
-            world.model.next()
+            if ready { world.model.clear() } else { world.model.next() }
             world.screen(HighlightCheck.trips())
             let card = ReviewController.walkthroughSummary(for: world.model)
             if session {
-                var st = SessionPanelState(worktree: "/check/worktree", title: "fix/trip-list-after-save", repository: "example", mark: "CC", group: .ready,
+                var st = SessionPanelState(worktree: "/check/example", title: "fix/trip-list-after-save", repository: "example", group: .ready,
                                            line: "", verdict: .asked, headline: "Ready for your review", summary: "", answerNote: "", canAnswer: true)
+                st.sessionName = "Show a new trip after saving"
+                st.harness = "Claude Code"
+                st.host = "T3 Code"
                 st.walkthrough = card
+                st.line = "3 of 3 checks passed"
+                st.passedChecks = 3
+                if ready {
+                    st.sha = "c52db7e"
+                    st.headline = "Ready for review"
+                    st.summary = "All three checks passed on this build. Try the walkthrough at your own pace."
+                    st.hasSimulator = true
+                    st.specTitle = "Saved trips"
+                    let criteria = ["Save a new trip", "Show it in the list", "Keep the dates after reopening"]
+                    st.criteria = criteria.enumerated().map { i, text in
+                        SessionPanelState.Criterion(id: i, text: text, state: .passed, detail: "Passed just now")
+                    }
+                    let details = ["3 criteria", "2 commits", "Debug APK", "", "3 of 3", "waiting for you"]
+                    let loop = zip(LoopStep.names, details).map { LoopStep(name: $0, state: $0 == "Review" ? .going : .done, detail: $1) }
+                    st.progress = SessionPanelState.steps(loop, head: HeadStatus(phase: .built), apk: "Debug APK")
+                }
                 panel.loose = nil
                 panel.state = st
             } else {
@@ -736,7 +759,30 @@ enum HighlightCheck {
                         note.setAsking(true)
                         note.field?.stringValue = "Why does it say 3 nights?"
                     } }, [0.6, 1.4]),
-                ("11-walkthrough-panel", { [unowned self] in self.walkthrough(session: true) }, [1.6]),
+                ("11-ready", { [unowned self] in self.walkthrough(session: true, ready: true) }, [1.2]),
+                ("11-task", { [unowned self] in self.panel.show(.task) }, [1.2]),
+                ("11-opinion", { [unowned self] in self.panel.show(.opinion) }, [1.2]),
+                ("11-swap", { [unowned self] in self.panel.destination = "Codex" }, [1.2]),
+                ("11-pending", { [unowned self] in self.panel.show(.task); self.panel.state?.pendingFeedback = true }, [1.2]),
+                ("11-details", { [unowned self] in
+                    self.panel.state?.pendingFeedback = false
+                    self.panel.show(.details) }, [1.2]),
+                ("11-feedback", { [unowned self] in
+                    guard var feedback = self.panel.state else { return }
+                    feedback.failedChecks = 1
+                    feedback.passedChecks = 2
+                    feedback.line = "2 of 3 passed · 1 failed"
+                    feedback.walkthrough = nil
+                    feedback.criteria[2].state = .failed
+                    feedback.criteria[2].detail = "The dates disappeared after reopening."
+                    feedback.headline = "Review requested"
+                    feedback.summary = "New trips now appear in the list."
+                    self.panel.present(feedback)
+                    self.panel.show(.review)
+                    self.panel.draft = "Please keep the dates visible after reopening the app."
+                    self.panel.pin = Work.Comment.Pin(label: "Kyoto", frame: [0, 0, 100, 50], screen: "Trips")
+                }, [1.2]),
+                ("11-walkthrough-panel", { [unowned self] in self.panel.pin = nil; self.panel.draft = ""; self.walkthrough(session: true) }, [1.6]),
                 ("12-walkthrough-no-session", { [unowned self] in self.walkthrough(session: false) }, [1.2]),
             ]
             var t = 0.4

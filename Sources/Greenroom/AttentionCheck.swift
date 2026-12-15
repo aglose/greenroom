@@ -173,14 +173,14 @@ enum AttentionCheck {
             typealias Head = SessionHeadline
             let working = AttentionState(group: .working, line: "CI run 4812 · 3 min", tone: .go)
             let onWay = Head.judge(working, replaced, device: .opens, now: t0)
-            expect(onWay.kind == .building && onWay.title == "Building APK" && onWay.sha == "c52db7e" && onWay.elapsed == "3 min" && onWay.line == "Its simulator opens by itself when the APK is ready."
+            expect(onWay.kind == .building && onWay.title == "Building APK" && onWay.sha == "c52db7e" && onWay.elapsed == "3 min" && onWay.line == "The simulator will launch automatically when the APK is ready."
                    && onWay.card == "Building APK · c52db7e · 3 min", "while the APK is on the way: what, of which commit, for how long, and what happens next: \(onWay.card ?? "-") | \(onWay.line)")
-            expect(Head.judge(working, replaced, device: .running, now: t0).line == "Its simulator reloads on the new APK when it is ready."
-                   && Head.judge(working, replaced, device: .none, now: t0).line.hasPrefix("Nothing to do until the APK is ready."), "... in words that are true of its simulator")
+            expect(Head.judge(working, replaced, device: .running, now: t0).line == "The simulator will reload automatically when the APK is ready."
+                   && Head.judge(working, replaced, device: .none, now: t0).line.hasPrefix("You can launch the simulator here"), "... in words that are true of its simulator")
             let quietFailed = Head.judge(judge(F()), failed, device: .none, now: t0)
             expect(quietFailed.kind == .failed && quietFailed.title == "Build failed" && quietFailed.tone == .bad && quietFailed.card == "Build failed · c52db7e"
-                   && quietFailed.line == "Compilation error. Its simulator needs a build that succeeds.", "a failed build is said in red, with the reason: \(quietFailed.line)")
-            expect(Head.judge(judge(F(working: "Codex")), failed, device: .running, now: t0).line == "Compilation error. Its simulator still runs the build before it.", "... and what its simulator still runs")
+                   && quietFailed.line == "Compilation error.", "a failed build is said in red, with the reason: \(quietFailed.line)")
+            expect(Head.judge(judge(F(working: "Codex")), failed, device: .running, now: t0).line == "Compilation error. The simulator is still running the previous build.", "... and what its simulator still runs")
             let asks = AttentionState(group: .ready, line: "5 of 5 checks passed", tone: .ok)
             expect(Head.judge(asks, failed, device: .none, now: t0) == Head(kind: .ready, title: "Ready for review", line: "5 of 5 checks passed", sha: "c52db7e", tone: .ok)
                    && Head.judge(judge(F(waiting: "Codex")), compiling, device: .none, now: t0).kind == .needs && Head.judge(asks, failed, device: .none, now: t0).card == nil,
@@ -202,13 +202,13 @@ enum AttentionCheck {
                 return SessionPanelState.steps(steps, head: head, apk: "Debug APK")
             }
             let waiting = listed(status(ci: ci(shaB, [run(4812, "in_progress")], others: [lint, tests])))
-            expect(waiting.map(\.reason) == ["None declared", "No changes yet", "CI run 4812 · 3 min", "Waiting for the APK", "Waiting for the APK", "Not asked for yet"],
+            expect(waiting.map(\.reason) == ["None declared", "No changes yet", "CI run 4812 · 3 min", "Waiting for the APK", "Pending", "Pending"],
                    "every step has a reason, and those after Build wait for the APK: \(waiting.map(\.reason))")
             expect(waiting[2].parts == [SessionPanelState.Step.Part(name: "Debug APK", value: "Building on CI", state: .going), SessionPanelState.Step.Part(name: "Other CI checks", value: "1 of 2 passed", state: .none)],
                    "under Build, the APK and the other CI checks have a line each: \(waiting[2].parts.map { "\($0.name): \($0.value)" })")
             let stood = listed(status(build: built(shaB), current: true)) { $0[0] = LoopStep(name: "Spec", state: .done, detail: "3 criteria"); $0[3].state = .done; $0[4] = LoopStep(name: "Verify", state: .done, detail: "3 of 3") }
             expect(stood.map(\.reason) == ["3 criteria", "No changes yet", "local", "Running", "3 of 3 passed", "Not asked for yet"] && stood[2].parts.isEmpty, "with a build that stands they say what they did: \(stood.map(\.reason))")
-            expect(listed(failed)[2].reason == "Failed" && listed(failed)[2].parts.map(\.value) == ["Failed"] && listed(status())[3].reason == "Not launched", "a failed build says so under Build")
+            expect(listed(failed)[2].reason == "Debug APK failed" && listed(failed)[2].parts.isEmpty && listed(failed)[3].reason == "Blocked by build" && listed(status())[3].reason == "Not launched", "a failed build says so under Build")
             let past = SessionPanelState.previous(head: shaB, job: old, ci: ci(shaA, [run(9, "in_progress")]))
             expect(past == [SessionPanelState.Previous(sha: "a71e604", reason: "Its ci build failed before c52db7e replaced it: cancelled by GitHub.")] && past.first?.label == "Superseded",
                    "a build that ended for the commit before is a previous build, superseded, one line a commit: \(past.map(\.reason))")
@@ -309,7 +309,7 @@ enum AttentionCheck {
             hook("claude", "settings-dark", "UserPromptSubmit")
             _ = await wait("the working rows") { group("offline-banner") == .working && group("settings-dark") == .working }
             await settle()
-            expect(wb.sidebarOutline.prefix(3) == ["# Working 2", "feat/offline-banner", "feat/settings-dark"], "two turns running: Working, in the order they began: \(wb.sidebarOutline.prefix(3))")
+            expect(wb.sidebarOutline.prefix(3) == ["# In progress 2", "feat/offline-banner", "feat/settings-dark"], "two turns running: Working, in the order they began: \(wb.sidebarOutline.prefix(3))")
             expect(wb.attentionText == "2 working" && Notifier.badge == nil && sent.isEmpty, "the top bar counts them; working is no badge and no notification")
 
             // Ready: a build, checks, and the turn's end. The first to finish is on top.
@@ -324,7 +324,7 @@ enum AttentionCheck {
             hook("claude", "trip-rename", "Stop")
             _ = await wait("the ready rows") { group("trip-rename") == .ready && group("total-rounding") == .ready }
             await settle()
-            expect(wb.sidebarOutline.prefix(3) == ["# Ready for review 2", "feat/total-rounding", "feat/trip-rename"], "their turns end: Ready for review, the first to finish on top: \(wb.sidebarOutline.prefix(3))")
+            expect(wb.sidebarOutline.prefix(3) == ["# Your turn 2", "feat/total-rounding", "feat/trip-rename"], "their turns end: Ready for review, the first to finish on top: \(wb.sidebarOutline.prefix(3))")
             let rounding = row("total-rounding").map { sessions.attention(of: $0) }
             expect(rounding == AttentionState(group: .ready, line: "3 of 4 passed · 1 failed", tone: .bad), "a failed check shows on its card: \(rounding?.line ?? "-")")
             expect(sent.map(\.title) == ["Ready for review: feat/total-rounding", "Ready for review: feat/trip-rename"] && sent.first?.body == "3 of 4 passed · 1 failed · homesafe",
@@ -337,11 +337,11 @@ enum AttentionCheck {
             hook("codex", "empty-inbox", "PermissionRequest")
             _ = await wait("the needing row") { group("empty-inbox") == .needs }
             await settle()
-            expect(wb.sidebarOutline.prefix(5) == ["# Ready for review 2", "feat/total-rounding", "feat/trip-rename", "# Needs you 1", "feat/empty-inbox"], "a permission asked for: Needs you, under Ready: \(wb.sidebarOutline.prefix(5))")
+            expect(wb.sidebarOutline.prefix(4) == ["# Your turn 3", "feat/total-rounding", "feat/trip-rename", "feat/empty-inbox"], "a permission asked for: Needs you, under Ready: \(wb.sidebarOutline.prefix(5))")
             expect(sent.last?.title == "Needs you: feat/empty-inbox" && sent.last?.body == "Codex is waiting for you · homesafe" && sent.count == 3, "... and a notification saying who waits: \(sent.last?.body ?? "-")")
             expect(Notifier.badge == "3" && wb.attentionText == "2 ready · 1 needs you · 2 working", "three wait for the person: \(wb.attentionText ?? "-")")
             let outline = wb.sidebarOutline
-            expect(outline == ["# Ready for review 2", "feat/total-rounding", "feat/trip-rename", "# Needs you 1", "feat/empty-inbox", "# Working 2", "feat/offline-banner", "feat/settings-dark",
+            expect(outline == ["# Your turn 3", "feat/total-rounding", "feat/trip-rename", "feat/empty-inbox", "# In progress 2", "feat/offline-banner", "feat/settings-dark",
                                "# Quiet 1", "main", "# Repositories", "repo homesafe"], "the whole sidebar, by what each needs: \(outline)")
 
             // The cards.
@@ -407,7 +407,13 @@ enum AttentionCheck {
                        "CI failing on a commit: its card says Build failed, in red, where it was filed before: \(failedLine)")
             }
             // The two cards drawn by themselves (cards.png): a window photographed while the screen is locked has no sidebar.
-            let shown = ["settings-dark", "offline-banner"].compactMap(row)
+            let shown = ["settings-dark", "offline-banner"].compactMap(row).map { session -> Session in
+                var named = session
+                let dark = session.worktree.lastPathComponent == "settings-dark"
+                named.agentSessions = [AgentSession(folder: session.worktree, title: dark ? "Dark mode for settings" : "Show a banner when offline",
+                                                     running: true, source: .t3, provider: dark ? "claude" : "codex")]
+                return named
+            }
             let cards = NSStackView(views: shown.map { sessions.attentionCell(for: $0, sessions.attention(of: $0)) })
             cards.orientation = .vertical
             cards.spacing = 8
@@ -504,12 +510,12 @@ enum AttentionCheck {
             // The grouping by repository, given back.
             sessions.groupByRepository = true
             await settle()
-            expect(wb.sidebarOutline.first == "## homesafe" && !wb.sidebarOutline.contains { $0.hasPrefix("# Ready") || $0.hasPrefix("repo ") }, "Group Sessions by Repository gives the old sidebar back: \(wb.sidebarOutline.prefix(2))")
+            expect(wb.sidebarOutline.first == "## homesafe" && !wb.sidebarOutline.contains { $0.hasPrefix("# Your turn") || $0.hasPrefix("repo ") }, "Group Sessions by Repository gives the old sidebar back: \(wb.sidebarOutline.prefix(2))")
             expect(wb.attentionText == "2 need you · 1 working", "... and the top bar still counts: \(wb.attentionText ?? "-")")
             capture(dir.appendingPathComponent("repositories.png"))
             sessions.groupByRepository = false
             await settle()
-            expect(wb.sidebarOutline.first == "# Needs you 2", "and back")
+            expect(wb.sidebarOutline.first == "# Your turn 2", "and back")
 
             // Completed: a session whose pull request merged goes to the bottom of the sidebar, until it is reopened
             // or has a new pull request.

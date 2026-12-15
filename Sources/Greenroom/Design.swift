@@ -12,6 +12,8 @@ enum Design {
     static let stroke = NSColor(white: 1, alpha: 0.09)
     static let accent = NSColor(srgbRed: 0.239, green: 0.839, blue: 0.549, alpha: 1)       // live, selected, on
     static let onAccent = NSColor(srgbRed: 0.024, green: 0.157, blue: 0.102, alpha: 1)
+    static let building = NSColor(srgbRed: 0.616, green: 0.718, blue: 1, alpha: 1)
+    static let failure = NSColor(srgbRed: 1, green: 0.561, blue: 0.537, alpha: 1)
     static let record = NSColor(srgbRed: 1.0, green: 0.322, blue: 0.278, alpha: 1)
     static let difference = NSColor(srgbRed: 1.0, green: 0.435, blue: 0.812, alpha: 1)
     static let agent = NSColor(srgbRed: 0.357, green: 0.294, blue: 0.839, alpha: 1)

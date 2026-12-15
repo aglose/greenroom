@@ -100,13 +100,31 @@ final class SessionsController {
         guard let staged, let s = sessions.first(where: { $0.worktree.path == staged }), simulator(for: s) == nil else { return nil }
         return s
     }
-    /// Why nothing runs for it, for the stage.
-    func stageLine(for s: Session) -> String {
-        if buildQueue.isBuilding(s.worktree.path) { return "Building. Its simulator opens here when the build is ready." }
-        if apps(for: s.workspace).isEmpty { return "This repository has no Android app, so there is no simulator for it." }
-        if newestAPK(for: s) == nil { return "No build yet. Its simulator opens here when there is one." }
-        return "Its simulator is starting."
+    /// A watched CI run can leave an APK here without anyone having asked to open it.
+    func standby(_ s: Session, head: HeadStatus, words: inout StageWords) {
+        if starting.contains(s.slot) || DeviceData.isHeld(s.slot) || openWhenBuilt.contains(s.worktree.path) {
+            words.line = "The simulator will open here."
+        } else if head.withoutAPK {
+            words.line = head.title
+        } else if head.phase == .stale {
+            words.line = "The last build predates your changes."
+        } else if head.buildCurrent {
+            guard let apk = newestAPK(for: s), apk == currentBuild(of: s)?.apk || apk == s.outputs?.apk else {
+                words.line = "The APK is no longer available. Rebuild to run this session."
+                return
+            }
+            words.state = "APK ready"
+            words.symbol = "play.fill"
+            words.tone = .ok
+            words.line = "Run this build in the session’s simulator."
+            words.launchAPK = apk
+        } else if apps(for: s.workspace).isEmpty {
+            words.line = "This repository has no Android app, so there is no simulator for it."
+        } else {
+            words.line = "No APK available. Build this session to run it here."
+        }
     }
+
     /// CI runs of pushed sessions, watched without being asked (CIWatch.swift).
     private(set) lazy var ciWatch: CIWatch = {
         let w = CIWatch(sessions: self)

@@ -156,17 +156,6 @@ final class HookSessions {
 
     // MARK: Joining what the files say
 
-    /// The harness a session read from files belongs to, as hooks name it.
-    private static func harness(of s: AgentSession) -> String? {
-        if s.source == .claude { return "Claude Code" }
-        if s.source == .hook { return s.harness }
-        guard let p = s.provider?.lowercased() else { return nil }
-        if p.contains("claude") { return "Claude Code" }
-        if p.contains("codex") { return "Codex" }
-        if p.contains("cursor") { return "Cursor" }
-        return nil
-    }
-
     /// POOL (sessions read from Claude Code's files and T3 Code) with what the hooks say. A hook's session that the
     /// files know by its id is that session, and takes its status from the hook: the files give the title and the
     /// pull requests, the hook says what it is doing now. One the files do not know is a session of its own, unless a
@@ -182,7 +171,7 @@ final class HookSessions {
                 continue
             }
             if out.contains(where: { $0.source != .hook && !$0.archived && !$0.settled && ($0.running || $0.status == .waiting)
-                && $0.folder.path == h.folder.path && Self.harness(of: $0) == h.harness }) { continue }
+                && $0.folder.path == h.folder.path && $0.harnessName == h.harness }) { continue }
             out.append(h)
         }
         return out

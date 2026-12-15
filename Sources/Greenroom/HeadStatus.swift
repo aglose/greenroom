@@ -318,9 +318,9 @@ struct SessionHeadline: Equatable {
                 return passed < 60 ? "just started" : SessionsController.short(passed)
             } ?? ""
             switch device {
-            case .running: h.line = "Its simulator reloads on the new APK when it is ready."
-            case .opens: h.line = "Its simulator opens by itself when the APK is ready."
-            case .none: h.line = "Nothing to do until the APK is ready. Its simulator starts when you open the session after that."
+            case .running: h.line = "The simulator will reload automatically when the APK is ready."
+            case .opens: h.line = "The simulator will launch automatically when the APK is ready."
+            case .none: h.line = "You can launch the simulator here when the APK is ready."
             }
         case .checking:
             // Work under way, and no APK to wait for: the session's own build, if it has one, is still what runs.
@@ -331,8 +331,8 @@ struct SessionHeadline: Equatable {
             h.kind = .failed
             h.title = head.title
             h.tone = .bad
-            let next = device == .running ? "Its simulator still runs the build before it." : "Its simulator needs a build that succeeds."
-            h.line = [head.reason, head.apk.isEmpty ? "" : next].filter { !$0.isEmpty }.joined(separator: " ")
+            h.line = head.reason
+            if device == .running && !head.apk.isEmpty { h.line += " The simulator is still running the previous build." }
         case .none, .asked, .stale, .built: break
         }
         return h
@@ -351,12 +351,13 @@ struct StageWords: Equatable {
     /// An SF Symbol for the ring over the words.
     var symbol = "iphone"
     var title = ""
-    /// The headline while the commit's APK is on its way or failed ("" otherwise).
+    /// The headline while the commit's APK is on its way, failed or ready ("" otherwise).
     var state = ""
     var line = ""
     var sha = ""
-    /// What its button opens ("" for no button): "Show Build Log", "Open CI Run".
-    var action = ""
+    var failure: HeadStatus.Link?
+    var launchAPK: URL?
+    var action: String { launchAPK == nil ? SessionsController.errorAction(failure) : "Launch Simulator" }
     var tone = AttentionState.Tone.plain
 }
 
@@ -400,20 +401,20 @@ extension SessionsController {
     func stageWords(for s: Session) -> StageWords {
         let head = headStatus(for: s)
         let h = headline(for: s, AttentionState.judge(facts(for: s, head: head)), head)
-        var w = StageWords(title: s.title, line: stageLine(for: s), sha: head.sha)
+        var w = StageWords(title: s.title, sha: head.sha)
         switch h.kind {
         case .building:
             w.symbol = "shippingbox"
             w.state = h.title
-            w.line = h.line
+            w.line = openWhenBuilt.contains(s.worktree.path) ? h.line : [head.apk, h.elapsed].filter { !$0.isEmpty }.joined(separator: " · ")
             w.tone = h.tone
         case .failed:
             w.symbol = "exclamationmark.circle"
             w.state = h.title
-            w.line = h.line
+            w.line = head.apk.isEmpty ? h.line : "The simulator needs a successful build of this commit."
             w.tone = h.tone
-            w.action = Self.errorAction(head.link)
-        default: break
+            w.failure = head.link
+        default: standby(s, head: head, words: &w)
         }
         return w
     }
@@ -485,21 +486,25 @@ extension SessionPanelState {
                 case .failed: reason = "Failed"
                 case .asked, .stale, .built: break
                 }
-                if !head.apk.isEmpty { parts.append(Step.Part(name: apk, value: head.apk, state: step.state)) }
+                if head.phase == .failed && !head.apk.isEmpty && head.checks == nil {
+                    reason = apk + " failed"
+                } else if !head.apk.isEmpty {
+                    parts.append(Step.Part(name: apk, value: head.apk, state: step.state))
+                }
                 // The other checks are told apart from the APK only while the APK is what is waited for.
                 if let checks = head.checks, !parts.isEmpty {
                     parts.append(Step.Part(name: "Other CI checks", value: checks.words, state: checks.failed > 0 ? .failed : .none))
                 }
             case "Run":
                 switch step.state {
-                case .done: reason = "Running"
+                case .done: reason = waits ? "Running previous build" : "Running"
                 case .going: reason = "Starting"
-                case .none: reason = waits ? "Waiting for the APK" : "Not launched"
+                case .none: reason = waits ? (head.phase == .failed ? "Blocked by build" : "Waiting for the APK") : "Not launched"
                 case .failed, .waiting: break
                 }
             case "Verify":
-                if step.state == .none { reason = waits ? "Waiting for the APK" : "Not run yet" } else if !reason.isEmpty { reason += " passed" } else { reason = "Under way" }
-            case "Review": if step.state == .none { reason = "Not asked for yet" }
+                if step.state == .none { reason = waits ? "Pending" : "Not run yet" } else if !reason.isEmpty { reason += " passed" } else { reason = "Under way" }
+            case "Review": if step.state == .none { reason = waits ? "Pending" : "Not asked for yet" }
             default: break
             }
             return Step(name: step.name, state: step.state, reason: reason, parts: parts)

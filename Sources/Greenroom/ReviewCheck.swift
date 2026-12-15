@@ -21,7 +21,7 @@ import SwiftUI
 /// the panel, the stage and the card while CI builds its APK, when its build fails on CI and when a stand-in recipe
 /// fails here, and that a build which failed for the commit before, or ends late for it, is a previous build and
 /// not the session's state. Pictures are written to DIR (review.png, review-spec-file.png, review-superseded-ci.png,
-/// review-building.png, review-failed.png, review-failed-here.png, review-superseded.png).
+/// review-building.png, review-failed.png, review-failed-here.png, review-failed-narrow.png, review-superseded.png).
 /// One `[greenroom] review: ok|FAIL ...` line per step, then `review check: PASS|FAIL`; exits 0 or 1.
 enum ReviewCheck {
     static func run(workbench wb: Workbench, dir: URL, capture: @escaping (URL) -> Void) {
@@ -245,9 +245,6 @@ enum ReviewCheck {
 
             // The loop strip, drawn by itself (it shows over a session's device, and this check starts none): wide and narrow.
             let stripModel = LoopStripModel()
-            stripModel.steps = [LoopStep(name: "Spec", state: .done, detail: "3 criteria"), LoopStep(name: "Code", state: .done, detail: "2 commits · edited"),
-                                LoopStep(name: "Build", state: .going, detail: "CI · 1 of 3 runs done · 3 min"), LoopStep(name: "Run", state: .done, detail: ""),
-                                LoopStep(name: "Verify", state: .failed, detail: "3 of 4"), LoopStep(name: "Review", state: .none, detail: "")]
             stripModel.title = "feat/trip-rename"
             stripModel.action = "Review"
             stripModel.driver = "Claude Code is driving"
@@ -360,8 +357,60 @@ enum ReviewCheck {
             await settle()
             expect(state()?.title == "feat/total-rounding" && state()?.repository == "homesafe" && state()?.verdict == SessionPanelState.Verdict.none && state()?.headline == "Quiet",
                    "the panel is about the session the person chose: \(state()?.title ?? "-"), \(state()?.headline ?? "-")")
-            expect(state()?.specTitle == nil && state()?.criteria.isEmpty == true && state()?.canAnswer == true, "with no spec it says the agent declared none")
+            expect(state()?.specTitle == nil && state()?.criteria.isEmpty == true && state()?.canAnswer == false, "a session without a spec, review request or build has nothing to approve")
             expect(!wb.sessionPanelShown && review.stripView.isHidden, "nothing opens by itself for a quiet session, and with no simulator there is no loop strip")
+
+            // A T3 Code thread on the main checkout and a second harness in the same worktree.
+            do {
+                var named = trip
+                let thread = AgentSession(folder: trip.worktree, title: "Rename a trip", running: true, source: .t3, provider: "claude-code")
+                let other = AgentSession(folder: trip.worktree, title: "Earlier conversation", source: .hook, harness: "Codex")
+                named.agent = other
+                named.agentSessions = [thread, other]
+                named.branch = "main"
+                let namedState = review.state(for: named)
+                expect(named.title == thread.title && namedState.sessionName == named.title && namedState.repository == "homesafe"
+                       && namedState.harness == "Claude Code" && namedState.host == "T3 Code", "title, harness and project come from the same displayed thread even on main")
+                await checkHandoffs(namedState, expect: expect)
+                let picker = SessionPanelModel()
+                picker.present(namedState)
+                var copied: String?
+                picker.onCopyBrief = { copied = $0 }
+                picker.draft = "Keep my feedback here"
+                picker.pin = Work.Comment.Pin(label: "Trip", frame: [1, 2, 3, 4], screen: "Trips")
+                for page in [SessionPage.task, .opinion] {
+                    picker.show(page)
+                    expect(picker.destination == "Claude Code" && namedState.destinations == ["Claude Code", "Codex", "Cursor"],
+                           "both briefs select the current provider once, ahead of other choices")
+                    let original = picker.briefText
+                    picker.briefText += " Edited"
+                    picker.destination = "Codex"
+                    picker.copyBrief()
+                    expect(copied == original + " Edited" && picker.briefText == original + " Edited" && picker.draft == "Keep my feedback here" && picker.pin?.label == "Trip",
+                           "changing the harness preserves the edited brief and pinned review")
+                }
+                expect(picker.briefText.contains("independently") && !picker.briefText.contains("Keep my feedback here"), "the second opinion gets a fresh brief")
+                picker.show(.review)
+                picker.show(.opinion)
+                expect(picker.destination == "Claude Code" && picker.briefText.hasSuffix(" Edited"), "going back preserves edits while reopening selects the default")
+                picker.show(.review)
+                picker.onCancelPick = { [weak picker] in picker?.pinning = false }
+                picker.pinning = true
+                picker.show(.details)
+                expect(!picker.pinning && picker.pin?.label == "Trip", "leaving review cancels picking and preserves the attached pin")
+                picker.present(review.state(for: total))
+                expect(picker.draft.isEmpty && picker.pin == nil && picker.page == .review, "switching worktrees leaves the draft and its pin behind")
+                picker.show(.task)
+                copied = nil
+                picker.copyBrief()
+                expect(picker.destination == nil && copied == nil, "a worktree with no harness asks the person to choose before copying")
+                picker.present(namedState)
+                expect(picker.draft == "Keep my feedback here" && picker.pin?.label == "Trip", "returning restores that worktree's draft and pin")
+                named.agentSessions = [other]
+                picker.present(review.state(for: named))
+                picker.show(.opinion)
+                expect(picker.destination == "Codex", "the same picker defaults to Codex on its own session")
+            }
 
             // A spec, and checks that tick its criteria.
             build(trip)
@@ -398,15 +447,29 @@ enum ReviewCheck {
             choose(total)
             store.askReview(tripPath, summary: "Renaming works; the dates stay.")
             await settle()
-            expect(sessions.attention(of: trip).group == .ready && wb.sidebarOutline.first == "# Ready for review 1", "a session that asked is ready for review: \(wb.sidebarOutline.prefix(2))")
+            expect(sessions.attention(of: trip).group == .ready && wb.sidebarOutline.first == "# Your turn 1", "a session that asked is ready for review: \(wb.sidebarOutline.prefix(2))")
             choose(trip)
             await settle(0.8)
             expect(wb.sessionPanelShown, "going to a session that waits for a review opens its panel")
-            expect(state()?.verdict == .asked && state()?.headline == "Ready for review" && state()?.summary == "Renaming works; the dates stay." && state()?.canAnswer == true,
+            expect(state()?.verdict == .asked && state()?.headline == "Review requested" && state()?.summary == "Renaming works; the dates stay." && state()?.canAnswer == true,
                    "it says what the agent said: \(state()?.summary ?? "-")")
             store.askReview(tripPath, summary: nil)
             expect(store.work(tripPath).review?.summary == "Renaming works; the dates stay.", "asking again joins the same request")
+            expect(state()?.checkCount == "1 failed" && state()?.failedChecks == 1 && state()?.passedCriteria == 1
+                   && state()?.errorDetails == ["FAIL | TripActivity | not on screen: \"3 nights\""]
+                   && state()?.criteria.last?.historical == true, "the failed check is visible and an old tick does not count toward this build")
+            let brief = state()?.reviewBrief ?? ""
+            expect(brief.contains(trip.shortHead) && brief.contains("1. The trip can be renamed\n2. The trip keeps its dates and nights")
+                   && !brief.contains("Renaming works") && !brief.contains("Passed") && !brief.contains("Failed") && !brief.contains(tripPath),
+                   "a fresh reviewer gets the branch, commit and criteria without the prior review or local path")
             capture(dir.appendingPathComponent("review.png"))
+            review.model.show(.details)
+            await settle()
+            expect(review.model.page == .details && state()?.progress.map(\.name) == LoopStep.names, "Details shows the six steps")
+            capture(dir.appendingPathComponent("review-details.png"))
+            review.openLoopStep("Review")
+            expect(review.model.page == .review, "the review step brings the feedback pane back")
+            await settle()
 
             // Request Changes needs something said.
             review.requestChanges()
@@ -472,7 +535,20 @@ enum ReviewCheck {
             _ = await wait("total-rounding ready") { sessions.attention(of: total).group == .ready }
             choose(total)
             await settle()
-            expect(state()?.verdict == .ready && state()?.summary == "Its turn ended on a build of the sources as they are. 1 of 1 check passed.", "a turn that ended with checks is ready, and says why: \(state()?.summary ?? "-")")
+            expect(state()?.verdict == .ready && state()?.headline == "Ready for review" && state()?.checkCount == "1 passed", "a turn that ended with checks is ready, and says why: \(state()?.summary ?? "-")")
+            var ready = review.state(for: total)
+            ready.walkthrough = ReviewController.walkthroughSummary(for: hModel)
+            expect(ready.offersWalkthrough, "a saved path is offered first when the current build passed")
+            let guidePanel = SessionPanelModel()
+            guidePanel.present(ready)
+            expect(guidePanel.showsWalkthrough, "the session shows the walkthrough")
+            guidePanel.show(.details)
+            expect(!guidePanel.showsWalkthrough, "the agent is not told the walkthrough is visible in Details")
+            ready.failedChecks = 1
+            expect(!ready.offersWalkthrough, "a failed check does not offer a verified path")
+            ready.failedChecks = 0
+            ready.walkthrough?.place = "on another device"
+            expect(!ready.offersWalkthrough, "another simulator's walkthrough is not the verified path")
             review.approve()
             await settle()
             expect(store.work(totalPath).answerWaiting?.answer == .approved && sessions.attention(of: total).group != .ready, "approving it keeps the answer for the agent, and the session is dealt with")
@@ -602,6 +678,9 @@ enum ReviewCheck {
             let cs = state()?.criteria ?? []
             expect(cs.count == 2 && cs[0].detail == "Passed just now · by a second agent" && cs[1].detail == "Passed just now · the agent's word: no sign-in screen came"
                    && state()?.dropped.count == 1, "the panel says who checked and what is only the agent's word: \(cs.map(\.detail))")
+            // Leave this row until the stand-in knows the new head. Otherwise a refresh can cache
+            // the previous pull request against the new commit before writePR gets to run.
+            choose(total)
             // The file is committed: asking about the spec asks git again.
             guard git(["add", "specs"], in: claims.worktree), git(["commit", "-q", "-m", "the spec"], in: claims.worktree) else { expect(false, "could not commit the spec"); finish() }
             sessions.refresh(supersede: true)
@@ -916,7 +995,7 @@ enum ReviewCheck {
             await settle()
             let onWay = state()
             expect(onWay?.kind == .building && onWay?.headline == "Building APK" && onWay?.elapsed == "3 min" && onWay?.sha == trip3.shortHead && onWay?.canAnswer == false
-                   && onWay?.summary.hasPrefix("Nothing to do until the APK is ready.") == true && onWay?.errorAction == "",
+                   && onWay?.summary.hasPrefix("You can launch the simulator here") == true && onWay?.errorAction == "",
                    "while CI builds its commit's APK the panel says Building APK, for how long, and what to do: \(onWay?.headline ?? "-") | \(onWay?.elapsed ?? "-") | \(onWay?.summary ?? "-")")
             let buildStep = onWay?.progress.first { $0.name == "Build" }
             expect(buildStep?.state == .going && buildStep?.reason.hasPrefix("CI run 4900") == true
@@ -925,12 +1004,14 @@ enum ReviewCheck {
                    "its steps are a list with a reason each, the APK apart from the other CI checks: \(buildStep?.parts.map { "\($0.name): \($0.value)" } ?? []), \(onWay?.progress.map(\.reason) ?? [])")
             expect(sessions.attentionLine(for: trip3, sessions.attention(of: trip3)) == "Building APK · \(trip3.shortHead) · 3 min" && sessions.attention(of: trip3).group == .working,
                    "its card says the same, with the commit: \(sessions.attentionLine(for: trip3, sessions.attention(of: trip3)))")
-            expect(wb.sessionStageShown && wb.sessionStageWords.state == "Building APK" && wb.sessionStageWords.sha == trip3.shortHead && wb.sessionStageWords.line == onWay?.summary
+            expect(wb.sessionStageShown && wb.sessionStageWords.state == "Building APK" && wb.sessionStageWords.sha == trip3.shortHead && wb.sessionStageWords.line == "Building on CI · 3 min"
                    && wb.sessionStageWords.action.isEmpty && wb.sessionStageTexts.first == trip3.title,
                    "and so does the stage, in place of a blank one: \(wb.sessionStageWords.state) · \(wb.sessionStageWords.sha)")
             expect(onWay?.previous == [SessionPanelState.Previous(sha: trip2.shortHead, reason: "CI passed on it before \(trip3.shortHead) was pushed.")] && onWay?.previous.first?.label == "Superseded",
                    "the commit before is listed as a previous build, superseded: \(onWay?.previous.map(\.reason) ?? [])")
             await settle()
+            expect(onWay?.progress.last?.state == LoopStep.State.none && onWay?.passedCriteria == 0
+                   && onWay?.criteria.allSatisfy(\.historical) == true, "the previous approval and checks stay off the new commit")
             capture(dir.appendingPathComponent("review-building.png"))
             clock = clock.addingTimeInterval(31)
             runs(trip3.head, "completed", "success", id: 4900)
@@ -946,8 +1027,10 @@ enum ReviewCheck {
             wb.reload()
             await settle()
             let there = state()?.progress.first { $0.name == "Build" }
-            expect(state()?.kind != .building && state()?.headline != "Building APK" && there?.state == .done && there?.parts.isEmpty == true && state()?.canAnswer == true && wb.sessionStageWords.state.isEmpty,
+            expect(state()?.kind != .building && state()?.headline == "Build complete" && there?.state == .done && there?.parts.isEmpty == true && state()?.canAnswer == true
+                   && wb.sessionStageWords.state == "APK ready" && wb.sessionStageWords.action == "Launch Simulator" && wb.sessionStageWords.launchAPK == fetched?.apk,
                    "once its APK is there the panel and the stage stop saying it builds, and there is something to answer: \(state()?.headline ?? "-"), Build \(there?.state.rawValue ?? "-") \(there?.reason ?? "-"), stage \"\(wb.sessionStageWords.state)\"")
+            capture(dir.appendingPathComponent("review-launch.png"))
             // A run a newer push cancelled (issue 248): the ci recipe of commit A still waits for CI when B is pushed,
             // and its failure arrives after the session has moved on to B, before another build is queued.
             let release = base.appendingPathComponent("ci-release")
@@ -1012,11 +1095,11 @@ enum ReviewCheck {
             wb.reload()
             await settle()
             let failing = state()
-            expect(failing?.kind == .failed && failing?.headline == "Build failed" && failing?.summary == "CI run 77 (Build) ended in failure. Its simulator needs a build that succeeds."
-                   && failing?.errorAction == "Open CI Run" && failing?.canAnswer == false && failing?.elapsed == "" && failing?.progress.first { $0.name == "Build" }?.reason == "Failed",
+            expect(failing?.kind == .failed && failing?.headline == "Build failed" && failing?.summary == "CI run 77 (Build) ended in failure."
+                   && failing?.errorAction == "Open CI Run" && failing?.canAnswer == false && failing?.elapsed == "" && failing?.progress.first { $0.name == "Build" }?.reason == "Debug APK failed",
                    "CI failing on its commit: the panel says Build failed, why, and offers the run: \(failing?.headline ?? "-") | \(failing?.summary ?? "-") | \(failing?.errorAction ?? "-")")
             expect(sessions.attentionLine(for: total2, sessions.attention(of: total2)) == "Build failed · \(total2.shortHead)" && wb.sessionStageWords.state == "Build failed"
-                   && wb.sessionStageWords.action == "Open CI Run" && wb.sessionStageWords.sha == total2.shortHead && wb.sessionStageWords.line == failing?.summary,
+                   && wb.sessionStageWords.action == "Open CI Run" && wb.sessionStageWords.sha == total2.shortHead && wb.sessionStageWords.line.contains("successful build"),
                    "its card and its stage say the same: \(sessions.attentionLine(for: total2, sessions.attention(of: total2))) | \(wb.sessionStageWords.state)")
             await settle()
             capture(dir.appendingPathComponent("review-failed.png"))
@@ -1040,13 +1123,30 @@ enum ReviewCheck {
             _ = await wait("the panel to say so") { state()?.errorAction == "Show Build Log" }
             let here = state()
             expect(broken?.sha == total2.head && here?.headline == "Build failed" && here?.errorAction == "Show Build Log"
-                   && here?.summary == "Task :app:compileDebugKotlin FAILED. Its simulator needs a build that succeeds."
+                   && here?.summary == "Task :app:compileDebugKotlin FAILED."
                    && here?.errorDetails == ["e: app/src/main/kotlin/CalendarView.kt:42:9 Unresolved reference: savedView"] && sessions.loop(for: total2)[2] == LoopStep(name: "Build", state: .failed, detail: "broken failed"),
                    "a build of its commit that failed here: the compiler's own line in the panel, and the log to open: \(here?.errorDetails ?? []) | \(here?.summary ?? "-")")
-            expect(wb.sessionStageWords.action == "Show Build Log" && wb.sessionStageWords.line == here?.summary,
+            expect(wb.sessionStageWords.action == "Show Build Log" && wb.sessionStageWords.launchAPK == nil && wb.sessionStageWords.line.contains("successful build"),
                    "the stage follows the rows, so it says what the panel says: \(wb.sessionStageWords.line) | \(wb.sessionStageWords.action)")
             await settle()
             capture(dir.appendingPathComponent("review-failed-here.png"))
+            review.model.draft = "Check the trip dates"
+            review.model.askingChanges = true
+            store.askReview(totalPath, summary: "An earlier request")
+            wb.reloadReview()
+            expect(state()?.kind == .failed && state()?.canAnswer == false && sessions.attention(of: total2).group != .ready,
+                   "an outstanding review request cannot hide a failed APK")
+            expect(!review.model.askingChanges && review.model.draft == "Check the trip dates",
+                   "a draft outliving the build stays available as a comment without a review action")
+            review.model.draft = ""
+            sessions.markReviewed(total2)
+            let original = wb.window.contentView!.bounds.size
+            wb.window.setContentSize(NSSize(width: 1040, height: 660))
+            await settle()
+            capture(dir.appendingPathComponent("review-failed-narrow.png"))
+            wb.window.setContentSize(original)
+            await settle()
+
             // The session moves on to another commit: what failed is the commit before's, and says nothing of this one.
             guard git(["commit", "-q", "--allow-empty", "-m", "fix"], in: total.worktree) else { expect(false, "could not commit the fix"); finish() }
             sessions.refresh(supersede: true)
@@ -1083,11 +1183,14 @@ enum ReviewCheck {
                    "... and is listed under previous builds: \(late?.previous.map { "\($0.sha) \($0.reason)" } ?? [])")
             await settle()
             capture(dir.appendingPathComponent("review-superseded.png"))
-            // An answer the person gives to this very commit keeps its place, with the build's state under it.
+            // A late click cannot approve a pending APK. An answer from before the rebuild stays visible.
+            let oldAnswer = store.work(totalPath).review
             review.approve()
+            expect(store.work(totalPath).review == oldAnswer, "an approval click during a build leaves the answer untouched")
+            store.answerReview(totalPath, .approved, head: total4.head)
             wb.reloadReview()
-            expect(state()?.verdict == .approved && state()?.headline.hasPrefix("Approved") == true && state()?.answerNote.hasPrefix("Building APK · \(total4.shortHead)") == true && state()?.canAnswer == false,
-                   "approving the commit that is building says Approved, and that it builds: \(state()?.headline ?? "-") | \(state()?.answerNote ?? "-")")
+            expect(state()?.headline == "Building APK" && state()?.answerNote.hasPrefix("You approved it") == true && state()?.canAnswer == false,
+                   "a rebuild keeps the prior approval under its status: \(state()?.headline ?? "-") | \(state()?.answerNote ?? "-")")
             // With nothing known of CI's runs any more, the late failure is still the commit before's.
             watch.reset()
             wb.reloadReview()

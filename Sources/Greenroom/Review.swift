@@ -17,6 +17,8 @@ struct SessionPanelState: Equatable {
         var picture: String?
         /// True when a pre-fix bug reproduction was recorded (`Reproduced ✗ → Fixed ✓`).
         var reproduced = false
+        /// A previous result stays readable, but only a check on this build earns a coloured mark.
+        var historical = false
     }
     struct Comment: Equatable, Identifiable {
         var id: String
@@ -62,7 +64,6 @@ struct SessionPanelState: Equatable {
     var worktree: String
     var title: String
     var repository: String
-    var mark: String
     var group: Attention
     var line: String
     var verdict: Verdict
@@ -72,6 +73,11 @@ struct SessionPanelState: Equatable {
     /// Whether the agent has been told the answer.
     var answerNote: String
     var canAnswer: Bool
+    var sessionName = ""
+    var harness: String?
+    var host: String?
+    var otherHarnesses: [String] = []
+    var pendingFeedback = false
     var specTitle: String?
     var specText = ""
     var specLink: String?
@@ -88,11 +94,35 @@ struct SessionPanelState: Equatable {
     /// Criteria taken out after they had been checked, a line each.
     var dropped: [String] = []
     var criteria: [Criterion] = []
+    var passedChecks = 0
+    var failedChecks = 0
+    var checkCount: String {
+        guard verdict == .asked || verdict == .ready else { return "" }
+        if failedChecks > 0 { return "\(failedChecks) failed" }
+        return passedChecks > 0 ? "\(passedChecks) passed" : "No checks"
+    }
+    var passedCriteria: Int { criteria.filter { !$0.historical && $0.state == .passed }.count }
+
+    /// Give another reviewer the requirements without the first agent's conclusions or the person's comments.
+    var requirements: String {
+        var lines = ["# " + (specTitle ?? title), [repository, title, sha].filter { !$0.isEmpty }.joined(separator: " · ")]
+        if let file = specFile { lines.append("Spec file: " + file) }
+        if let link = specLink { lines.append(link) }
+        if !specText.isEmpty { lines.append("\n" + specText) }
+        if !reproduction.isEmpty {
+            lines.append("\n## Reproduction")
+            for (i, step) in reproduction.enumerated() { lines.append("\(i + 1). \(step)") }
+        }
+        if !criteria.isEmpty { lines.append("\n## Acceptance criteria") }
+        for c in criteria { lines.append("\(c.id + 1). \(c.text)") }
+        return lines.joined(separator: "\n")
+    }
     var comments: [Comment] = []
     var calls: [Call] = []
     /// What the panel says first is of this kind and of this commit (HeadStatus.swift, #250): the same words as the
     /// session's card and its stage.
     var kind = SessionHeadline.Kind.quiet
+    var commit = ""
     var sha = ""
     /// For how long the commit's APK has been building ("" when it is not).
     var elapsed = ""
@@ -100,7 +130,10 @@ struct SessionPanelState: Equatable {
     var errorDetails: [String] = []
     var errorAction = ""
     /// The agent left a walkthrough the person has not started, and the session is ready: offered first.
-    var offersWalkthrough = false
+    var offersWalkthrough: Bool {
+        guard let guide = walkthrough, guide.fresh, guide.place.isEmpty else { return false }
+        return (verdict == .asked || verdict == .ready) && passedChecks > 0 && failedChecks == 0
+    }
     /// The loop from top to bottom, a reason beside each step.
     var progress: [Step] = []
     /// What ended for commits the session has moved on from.
@@ -138,6 +171,71 @@ struct MergeLine: Equatable {
 
 final class SessionPanelModel: ObservableObject {
     @Published var state: SessionPanelState?
+    @Published private(set) var page = SessionPage.review
+    @Published var destination: String? { didSet { if oldValue != destination { briefError = nil } } }
+    @Published var briefText = "" { didSet { if briefError != nil { briefError = nil } } }
+    @Published var openingBrief = false
+    @Published var briefError: String?
+    var onChooseReviewParent: (@MainActor (URL, String) async -> URL?)?
+    var onOpenBrief: @MainActor (BriefHandoff, URL) async -> String? = { await $0.open($1) }
+    // Feedback and pins are local to the worktree, even when the person switches sessions mid-review.
+    private var drafts: [String: (text: String, pin: Work.Comment.Pin?)] = [:]
+    // An edited brief belongs to the same checkout and commit, even if another checkout has the same spec.
+    private typealias Edits = [SessionPage: (source: String, text: String)]
+    private var edits: Edits = [:]
+    private var savedEdits: [String: (commit: String, edits: Edits)] = [:]
+    private var originalBrief = ""
+    var onCancelPick: (() -> Void)?
+    var showsWalkthrough: Bool { page == .review && (state?.walkthrough != nil || loose != nil) }
+
+    func show(_ next: SessionPage) {
+        guard page != next else { return }
+        if pinning { onCancelPick?() }
+        if page.isBrief {
+            edits[page] = briefText == originalBrief ? nil : (originalBrief, briefText)
+        }
+        if next.isBrief {
+            destination = state?.harness
+            originalBrief = (next == .task ? state?.taskBrief : state?.reviewBrief) ?? ""
+            if let edit = edits[next], edit.source == originalBrief { briefText = edit.text }
+            else { briefText = originalBrief }
+        } else if page.isBrief {
+            destination = nil
+            originalBrief = ""
+            briefText = ""
+        }
+        page = next
+    }
+
+    func copyBrief() {
+        guard page.isBrief, let destination, state?.destinations.contains(destination) == true,
+              !briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        onCopyBrief?(briefText)
+    }
+
+    func present(_ next: SessionPanelState?) {
+        guard state != next else { return }
+        if state?.worktree != next?.worktree {
+            if let path = state?.worktree, !draft.isEmpty || pin != nil { drafts[path] = (draft, pin) }
+            let saved = next.flatMap { drafts.removeValue(forKey: $0.worktree) }
+            draft = saved?.text ?? ""
+            pin = saved?.pin
+            askingChanges = false
+            show(.review)
+            if let state, !edits.isEmpty { savedEdits[state.worktree] = (state.commit, edits) }
+            let returning = next.flatMap { savedEdits.removeValue(forKey: $0.worktree) }
+            edits = returning?.commit == next?.commit ? returning?.edits ?? [:] : [:]
+        } else if state?.commit != next?.commit || state?.sha != next?.sha {
+            // Do not put a brief for a different commit under the new commit's label.
+            if page.isBrief { show(.review) }
+            edits.removeAll()
+        } else if page.isBrief, state?.harness != next?.harness || state?.otherHarnesses != next?.otherHarnesses {
+            // Another agent can start working while the person edits. Never redirect an open draft.
+            if let destination, next?.destinations.contains(destination) != true { self.destination = nil }
+        }
+        state = next
+    }
+
     @Published var draft = ""
     @Published var pin: Work.Comment.Pin?
     @Published var pinning = false
@@ -145,7 +243,7 @@ final class SessionPanelModel: ObservableObject {
     /// The person pressed Request Changes with nothing written: the comment box is brought to them, and its
     /// button asks for the changes.
     @Published var askingChanges = false
-    /// Set by clicking a step in the loop strip to scroll the Session panel to that card ("verdict", "spec", "tell").
+    /// Set by clicking a step in Details to scroll the Session panel to that card ("verdict", "spec", "tell").
     @Published var scrollRequest: (id: String, nonce: Int)?
     /// A walkthrough on the chosen simulator while no session is chosen: the panel shows it alone (#238).
     @Published var loose: SessionPanelState.Walkthrough?
@@ -170,6 +268,8 @@ final class SessionPanelModel: ObservableObject {
     var onWalkthroughReplay: (() -> Void)?
     var onPlay: ((SessionPanelState.Criterion) -> Void)?
     var onOpenPicture: ((SessionPanelState.Criterion) -> Void)?
+    var onCopyBrief: ((String) -> Void)?
+    var onOpenThread: (() -> Void)?
     var onChallengeCriterion: ((SessionPanelState.Criterion) -> Void)?
     var onOpenSpecFile: (() -> Void)?
     var onAttachSpecFile: ((String) -> Void)?
@@ -181,7 +281,6 @@ final class SessionPanelModel: ObservableObject {
 }
 
 final class LoopStripModel: ObservableObject {
-    @Published var steps: [LoopStep] = []
     @Published var title = ""
     @Published var action = ""
     /// Who has the device: "Codex is driving", "You have the device", or "" when nobody is at it.
@@ -190,7 +289,7 @@ final class LoopStripModel: ObservableObject {
     @Published var take = ""
     var onOpen: (() -> Void)?
     var onTake: (() -> Void)?
-    var onStep: ((String) -> Void)?
+    var onDetails: (() -> Void)?
 }
 
 /// The review side of the window: the session panel in the right slot, the loop strip over the stage, a comment
@@ -241,6 +340,7 @@ final class ReviewController {
         model.onRequestChanges = { [weak self] in self?.requestChanges() }
         model.onSend = { [weak self] in self?.send() }
         model.onPin = { [weak self] in self?.togglePin() }
+        model.onCancelPick = { [weak self] in self?.endPin() }
         model.onRemove = { [weak self] id in self?.remove(id) }
         model.onMerge = { [weak self] in self?.merge() }
         model.onPost = { [weak self] in self?.postVerdict() }
@@ -264,6 +364,30 @@ final class ReviewController {
         }
         model.onPlay = { [weak self] c in self?.play(c) }
         model.onOpenPicture = { [weak self] c in self?.openPicture(c) }
+        model.onOpenThread = { [weak self] in
+            guard let self, let s = self.session, let agent = s.thread else { return }
+            ClaudeSessions.open(agent, in: s.worktree) { [weak self] why in self?.workbench.say(why, problem: true) }
+        }
+        model.onChooseReviewParent = { [weak self] folder, name in
+            guard let self else { return nil }
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.directoryURL = folder.deletingLastPathComponent()
+            panel.message = "Choose where to create \(name). This separate Git worktree stays here after the review."
+            panel.prompt = "Create Worktree"
+            return await withCheckedContinuation { resume in
+                panel.beginSheetModal(for: self.workbench.window) { result in
+                    resume.resume(returning: result == .OK ? panel.url : nil)
+                }
+            }
+        }
+        model.onCopyBrief = { [weak self] brief in
+            let board = NSPasteboard.general
+            board.clearContents()
+            self?.workbench.say(board.setString(brief, forType: .string) ? "Copied brief" : "Could not copy brief")
+        }
         model.onChallengeCriterion = { [weak self] c in self?.challengeCriterion(c) }
         model.onOpenSpecFile = { [weak self] in self?.openSpecFile() }
         model.onAttachSpecFile = { [weak self] rel in self?.attachSpecFile(rel) }
@@ -280,7 +404,7 @@ final class ReviewController {
         model.onStep = { [weak self] name in self?.openLoopStep(name) }
         strip.onOpen = { [weak self] in self?.workbench.showSession() }
         strip.onTake = { [weak self] in self?.toggleTakeOver() }
-        strip.onStep = { [weak self] name in self?.openLoopStep(name) }
+        strip.onDetails = { [weak self] in self?.workbench.showSession(); self?.model.show(.details) }
         highlightObserver = NotificationCenter.default.addObserver(forName: Highlights.changed, object: nil, queue: .main) { [weak self] note in
             guard let self else { return }
             // The session's simulator, or the chosen one, whose walkthrough the panel can show whether or not it has
@@ -308,7 +432,7 @@ final class ReviewController {
 
     func reload() {
         guard let s = session else {
-            if model.state != nil { model.state = nil }
+            model.present(nil)
             // With no session chosen, a walkthrough going on on the chosen simulator is still read here.
             var loose = walkthrough(for: nil)
             if loose?.active != true { loose = nil }
@@ -320,10 +444,13 @@ final class ReviewController {
             return
         }
         if model.loose != nil { model.loose = nil }
-        if pinTarget != nil, pinTarget?.worktree != s.worktree.path { endPin() }
+        if model.pinning, model.state?.worktree != s.worktree.path { endPin() }
         let next = state(for: s)
-        if model.state?.worktree != next.worktree, model.askingChanges { model.askingChanges = false }
-        if model.state != next { model.state = next }
+        if model.askingChanges, model.state?.worktree != next.worktree || !next.canAnswer {
+            // A new build may have started while the person wrote. Keep the draft as an ordinary comment.
+            model.askingChanges = false
+        }
+        model.present(next)
         // What the card's buttons act on and its picture follow the panel shown, not every state made.
         walkthroughSim = next.walkthrough == nil ? nil : walkthroughSimulator(s)
         loadBefore(next.walkthrough?.before)
@@ -340,9 +467,7 @@ final class ReviewController {
         // Over the devices only: when the chosen simulator is the session's own.
         let on = s.flatMap { sessions.simulator(for: $0) }.map { $0 === workbench.chosen } ?? false
         if let s, on {
-            let steps = sessions.loop(for: s)
-            if strip.steps != steps { strip.steps = steps }
-            let title = s.branch ?? s.shortHead
+            let title = s.title
             if strip.title != title { strip.title = title }
             let action = sessions.attention(of: s).group == .ready ? "Review" : "Session"
             if strip.action != action { strip.action = action }
@@ -356,12 +481,13 @@ final class ReviewController {
         }
     }
 
-    /// Click on one of the six stages in the loop strip (Spec, Code, Build, Run, Verify, Review): jumps straight
+    /// Click on one of the six stages in Details (Spec, Code, Build, Run, Verify, Review): jumps straight
     /// to that stage's detail (the Session panel card, pull request, build job/CI run, simulator, or Changes).
     func openLoopStep(_ name: String) {
         guard let s = session else { return }
         func focusPanel(_ target: String) {
             workbench.showSession()
+            model.show(target == "spec" ? .details : .review)
             scrollNonce += 1
             model.scrollRequest = (target, scrollNonce)
         }
@@ -389,7 +515,7 @@ final class ReviewController {
             if let entry = sessions.evidence.entry(of: s.worktree.path), entry.changed != nil {
                 workbench.showChanges(of: s)
             } else {
-                focusPanel("spec")
+                focusPanel(model.state?.criteria.isEmpty == false ? "checks" : "spec")
             }
         case "Review":
             focusPanel("verdict")
@@ -407,7 +533,7 @@ final class ReviewController {
     func driving(_ s: Session) -> (line: String, button: String) {
         if isTaken(s) { return ("You have the device", "Hand Back") }
         let f = sessions.facts(for: s)
-        let who = SessionsController.mark(for: s.displayAgent)?.name
+        let who = s.thread?.harnessName
         if f.calls { return ("\(who ?? "An agent") is driving", "Take Over") }
         if f.working != nil || s.displayAgent != nil { return ("", "Take Over") }
         return ("", "")
@@ -443,35 +569,48 @@ final class ReviewController {
         // The commit's status once, and from it where the session is filed and what is said first: the card, the
         // stage and this panel read the same three (HeadStatus.swift).
         let head = sessions.headStatus(for: s)
-        let attention = AttentionState.judge(sessions.facts(for: s, head: head))
+        let facts = sessions.facts(for: s, head: head)
+        let attention = AttentionState.judge(facts)
         let first = sessions.headline(for: s, attention, head)
         let build = sessions.currentBuild(of: s)?.key
-        let harness = SessionsController.mark(for: s.displayAgent)
-        let who = harness?.name ?? "The agent"
+        let agent = s.thread
+        let who = agent?.harnessName ?? "The agent"
         var st = SessionPanelState(worktree: path, title: s.branch ?? s.shortHead, repository: s.workspace.lastPathComponent,
-                                   mark: harness?.letters ?? "·", group: attention.group, line: attention.line, verdict: SessionPanelState.Verdict.none,
+                                   group: attention.group, line: attention.line, verdict: SessionPanelState.Verdict.none,
                                    headline: "", summary: "", answerNote: "", canAnswer: true)
+        st.sessionName = s.title
+        st.harness = agent?.harnessName
+        st.host = agent?.appName
+        st.otherHarnesses = s.agentSessions.filter { !$0.archived && !$0.settled }.map(\.harnessName)
+        st.pendingFeedback = work.answerWaiting != nil || !work.pending.isEmpty
         st.hasSimulator = sessions.simulator(for: s)?.state == .running
         st.kind = first.kind
+        st.commit = s.head
         st.sha = head.sha
+        if attention.group == .ready {
+            st.passedChecks = facts.passed
+            st.failedChecks = facts.failed
+            // A check can fail without naming a criterion, or outlive one that the agent rewrote.
+            if facts.failed > 0 {
+                st.errorDetails = work.checks(on: build).reversed()
+                    .filter { !$0.passed && $0.at > (work.settled ?? .distantPast) }
+                    .prefix(2).map { String($0.summary.prefix(220)) }
+            }
+        }
         // Where it stands, and whether the person's answer is still wanted.
         let stands = work.review.flatMap { r -> Work.Review? in
             guard r.answer != nil, attention.group != .ready else { return nil }
             return r.answer == .changes || r.head == nil || r.head == s.head ? r : nil
         }
-        if let r = work.reviewWaiting {
+        if let r = work.reviewWaiting, !head.withoutAPK {
             st.verdict = .asked
-            st.headline = "Ready for review"
-            st.summary = r.summary.isEmpty ? "\(who) says it is done, and waits for your answer." : r.summary
-        } else if first.kind == .building || first.kind == .failed, !(stands.map { $0.head == nil || $0.head == s.head } ?? false) {
-            // The APK of the commit it is at is on the way, or failed: said before an answer the person gave to a
-            // commit before this one. An answer to this very commit keeps its place (below), and says the build's
-            // state under it.
+            st.headline = "Review requested"
+            st.summary = r.summary.isEmpty ? "\(who) is waiting for your feedback." : r.summary
+        } else if first.kind == .building || first.kind == .failed {
+            // Keep the current build and its log visible even when rebuilding an approved commit.
             st.headline = first.title
             st.summary = first.line
             st.elapsed = first.elapsed
-            // Approve and Request Changes are offered once there is something of this commit to look at.
-            st.canAnswer = !head.withoutAPK
             if first.kind == .failed {
                 st.errorAction = SessionsController.errorAction(head.link)
                 if head.link == .log { st.errorDetails = errorLines(of: s) }
@@ -484,21 +623,21 @@ final class ReviewController {
             st.headline = (r.answer == .approved ? "Approved" : "Changes requested") + " · " + Self.ago(at)
             st.summary = r.summary
             st.answerNote = r.delivered ? "The agent has been told." : "The agent hears it with its next call, or when its turn ends."
-            // What its commit's build does meanwhile, in the card's words.
-            if let card = first.card { st.answerNote = card + ". " + st.answerNote }
             // After asking for changes the person can still approve what came of it, asked again or not.
             st.canAnswer = r.answer == .changes && r.delivered
         } else if attention.group == .ready {
             st.verdict = .ready
-            st.headline = "Ready for review"
-            st.summary = "Its turn ended on a build of the sources as they are. " + attention.line + "."
+            st.headline = facts.failed > 0 ? "Checks failed" : "Ready for review"
+            st.summary = facts.failed > 0 ? "Review the failures before approving this build." : "\(who) finished working on this build."
         } else {
-            st.headline = first.title
+            st.headline = first.kind == .quiet && head.phase == .built ? "Build complete" : first.title
             st.summary = first.line
             if let r = work.review, r.answer == .approved, r.head != nil, r.head != s.head {
-                st.summary = "You approved \(r.head!.prefix(7)); the session is at \(s.shortHead) now."
+                st.answerNote = "Your approval was for \(r.head!.prefix(7))."
             }
         }
+        // A missing or stale APK gives no new work to approve. An explicit review can also be about code alone.
+        st.canAnswer = st.canAnswer && !head.withoutAPK && (facts.buildCurrent || st.verdict == .asked)
         if let spec = work.spec {
             st.specTitle = spec.title
             st.specText = spec.text
@@ -529,7 +668,8 @@ final class ReviewController {
                     let via = c.proof.map { " · via \($0)" } ?? ""
                     detail = "Failed" + (c.at.map { " " + Self.ago($0) } ?? "") + via + (c.note.map { " · " + $0 } ?? "")
                 }
-                if c.state != .none, let on = c.on(build) { detail += " · " + on }
+                let historical = c.state != .none && (head.withoutAPK || head.phase == .stale || c.on(build) != nil)
+                if historical { detail += " · " + (c.on(build) ?? "on a previous build") }
                 if c.state != .none, work.checkedByAnother(c) {
                     detail += c.subagent == true ? " · by a verifier subagent" : " · by a second agent"
                 }
@@ -538,7 +678,7 @@ final class ReviewController {
                 let hasPic = c.picture.map { FileManager.default.fileExists(atPath: $0) } ?? false
                 return SessionPanelState.Criterion(id: i, text: c.text, state: c.state, detail: detail,
                                                    recording: playable ? c.recording : nil, second: playable ? c.second : nil,
-                                                   picture: hasPic ? c.picture : nil, reproduced: c.repro != nil)
+                                                   picture: hasPic ? c.picture : nil, reproduced: c.repro != nil, historical: historical)
             }
         } else {
             st.discoveredSpecs = SpecFile.discover(in: s.worktree)
@@ -562,11 +702,13 @@ final class ReviewController {
             SessionPanelState.Call(id: i, time: f.string(from: e.time), tool: e.tool, summary: e.summary, failed: e.failed)
         }
         let variant = sessions.workspace(of: s)?.variant ?? ""
-        st.progress = SessionPanelState.steps(sessions.loop(for: s, head: head), head: head, apk: variant.isEmpty ? "APK" : variant.prefix(1).uppercased() + variant.dropFirst() + " APK")
+        st.progress = SessionPanelState.steps(sessions.loop(for: s, head: head, facts: facts), head: head, apk: variant.isEmpty ? "APK" : variant.prefix(1).uppercased() + variant.dropFirst() + " APK")
         st.previous = SessionPanelState.previous(head: s.head, job: sessions.buildQueue.job(for: s).map(HeadStatus.Job.init), ci: sessions.ciWatch.superseded[path], sources: s.sourcesDate)
         st.changes = Self.changesSummary(for: sessions.evidence.entry(of: path))
         st.walkthrough = walkthrough(for: s)
-        st.offersWalkthrough = (st.verdict == .asked || st.verdict == .ready) && st.walkthrough?.fresh == true
+        // A live guide still needs Next and Dismiss. A saved guide for the old build must not invite a replay.
+        if let guide = st.walkthrough, !guide.active,
+           head.withoutAPK || head.phase == .stale || (guide.fresh && !st.offersWalkthrough) { st.walkthrough = nil }
         st.scripts = ScriptProposals.shared.pending(worktree: path)
         st.reads = ScriptReadRequests.shared.pending(worktree: path)
         return st
@@ -624,7 +766,7 @@ final class ReviewController {
     }
 
     /// Whether the panel is open beside the simulator on this one's walkthrough.
-    func showsWalkthrough(of sim: Simulator) -> Bool { workbench.sessionPanelShown && walkthroughSim === sim }
+    func showsWalkthrough(of sim: Simulator) -> Bool { workbench.sessionPanelShown && model.showsWalkthrough && walkthroughSim === sim }
 
     /// A path that says more than its notes began on this simulator: the panel that reads its bodies opens beside
     /// it when the right side is free, as a session waiting for review does.
@@ -674,7 +816,7 @@ final class ReviewController {
     // MARK: The person's answer
 
     func approve() {
-        guard let s = session else { return }
+        guard let s = session, !sessions.headStatus(for: s).withoutAPK else { return }
         WorkStore.shared.answerReview(s.worktree.path, .approved, head: s.head)
         workbench.say("Approved \(s.branch ?? s.shortHead) at \(s.shortHead)")
         if PullVerdict.auto { postWhenKnown(s) }
@@ -682,7 +824,7 @@ final class ReviewController {
 
     /// Asking for changes says what to change: a comment written and not yet given goes with it.
     func requestChanges() {
-        guard let s = session else { return }
+        guard let s = session, !sessions.headStatus(for: s).withoutAPK else { return }
         if !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { send() }
         guard !WorkStore.shared.work(s.worktree.path).pending.isEmpty else {
             model.askingChanges = true   // the panel scrolls to the comment box and puts the cursor in it
@@ -842,6 +984,7 @@ final class ReviewController {
 
     /// Pre-fills the comment box with a reference to criterion `#N` so the person can challenge or request changes on it.
     func challengeCriterion(_ c: SessionPanelState.Criterion) {
+        guard model.state?.canAnswer == true else { return }
         let prefix = "Regarding criterion #\(c.id + 1) (\"\(c.text)\"): "
         if model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             model.draft = prefix

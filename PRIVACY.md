@@ -56,6 +56,12 @@ of the apps you run and acts on them, on this Mac, through a connection only pro
 token in a file only you can read; web pages are refused). What the agent's own provider receives is between you
 and that agent; Greenroom sends it nothing by itself.
 
+When you choose **Open in Codex** or **Open in Claude Code** for a task brief or second opinion, Greenroom
+passes the edited text and the worktree’s full path to the selected app through a local macOS link. This opens
+a draft. You decide when to send it in the other app. Its privacy and account settings apply there. Greenroom
+does not log the link. A second opinion creates a separate Git worktree at the selected commit under the
+folder you choose. It stays on your Mac until you remove it. **Copy** puts only the brief on the system clipboard.
+
 While an agent drives a session's simulator, Greenroom records that screen to a video and a list of the agent's
 calls (`agent-*.mp4` and `steps.jsonl`), kept on this Mac under that build's evidence until the build is pruned.
 The list holds only the shape of each call: the tool, how many characters were typed, a link without its query,
