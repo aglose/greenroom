@@ -72,9 +72,9 @@ sleep 3   # the canary's connection closing, so its last packets land before the
 MARK=$(wc -l < "$CAP")
 
 echo "== smoke: the engine's first launch (and its startup-cache training, started in the background)"
-"$BIN" --smoke "$APK" | tail -1
+GREENROOM_STATE="$WORK/smoke" "$BIN" --agent-check --smoke "$APK" | tail -1
 echo "== smoke-stream: the workbench's path, headless"
-"$BIN" --smoke-stream "$APK" | head -2
+GREENROOM_STATE="$WORK/smoke" "$BIN" --agent-check --smoke-stream "$APK" | head -2
 echo "== agent interface"
 "$ROOT/scripts/mcp-check.py" "$BIN" "$APK" | tail -1
 echo "== the whole app, every pane"
@@ -82,7 +82,7 @@ echo "== the whole app, every pane"
 # Let training finish (it may still be running from the first launch) and the capture catch up.
 for _ in $(seq 180); do pgrep -f "$APP/Contents/Resources/engine/scripts/train.sh" >/dev/null || break; sleep 1; done
 sleep 3
-[[ -f "$SUPPORT/engine/app.aot" ]] && echo "training: done inside the capture" || echo "training: no startup cache was built (see the engine's train.log)"
+[[ -f "$WORK/smoke/engine/app.aot" ]] && echo "training: done inside the capture" || echo "training: no startup cache was built (see the engine's train.log)"
 kill "$WATCH" 2>/dev/null || true
 sudo -n kill -INT "$DUMP" 2>/dev/null || true
 for _ in $(seq 50); do kill -0 "$DUMP" 2>/dev/null || break; sleep 0.1; done

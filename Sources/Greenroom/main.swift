@@ -1,6 +1,6 @@
 import AppKit
 
-// `Greenroom --smoke APK` (CI and scripts/bundle.sh --check): runs the APK headless in the bundled engine until its
+// `GREENROOM_STATE=EMPTY_DIR Greenroom --agent-check --smoke APK` (CI and scripts/bundle.sh --check): runs the APK headless in the bundled engine until its
 // first frame, prints the engine's output, and exits with its status. No window, no app.
 let arguments = CommandLine.arguments
 
@@ -109,8 +109,16 @@ if arguments.contains("--feedback-check") {
     refuseThePersonsStateOutsideABundle()   // it stages screenshots under the state folder
     FeedbackCheck.run()
 }
+// Both smoke runs use a signed bundle too. A bundle in a scratch checkout still has the installed
+// app's identity, and preparing the engine there would sweep the running app's simulator tokens.
+if let mode = arguments.first(where: { $0 == "--smoke" || $0 == "--smoke-stream" }) {
+    guard Engine.agentCheck, ProcessInfo.processInfo.environment["GREENROOM_STATE"]?.hasPrefix("/") == true,
+          !Engine.shared.stateIsThePersons, let i = arguments.firstIndex(of: mode), i + 1 < arguments.count else {
+        FileHandle.standardError.write(Data("greenroom: smoke runs require --agent-check, a separate GREENROOM_STATE and an APK\n".utf8))
+        exit(2)
+    }
+}
 if let i = arguments.firstIndex(of: "--smoke"), i + 1 < arguments.count {
-    refuseThePersonsStateOutsideABundle()
     let apk = URL(fileURLWithPath: arguments[i + 1])
     do {
         var status: Int32 = 1
@@ -128,10 +136,9 @@ if let i = arguments.firstIndex(of: "--smoke"), i + 1 < arguments.count {
     }
 }
 
-// `Greenroom --smoke-stream APK`: the workbench's path without a window. Starts the APK headless, connects the
+// `GREENROOM_STATE=EMPTY_DIR Greenroom --agent-check --smoke-stream APK`: the workbench's path without a window. Starts the APK headless, connects the
 // control channel and the screen stream, decodes frames for a few seconds while tapping and typing, and reports.
 if let i = arguments.firstIndex(of: "--smoke-stream"), i + 1 < arguments.count {
-    refuseThePersonsStateOutsideABundle()
     do {
         let sim = try Engine.shared.open(apk: URL(fileURLWithPath: arguments[i + 1]))
         // Counted on the frame reader's thread and read by the timer on the main thread, so under a lock.
