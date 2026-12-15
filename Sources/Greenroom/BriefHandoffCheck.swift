@@ -16,6 +16,10 @@ extension ReviewCheck {
             expect(client.link(worktree: path, text: " \n") == nil && client.link(worktree: "../elsewhere", text: text) == nil,
                    "\(client.rawValue) refuses empty drafts and relative paths")
         }
+        let controls = ["\u{200B}", "\u{202E}", "\u{7}", "\n"]
+        expect(controls.allSatisfy { BriefHandoff.claude.link(worktree: path + $0, text: text) == nil }
+               && BriefHandoff.claude.link(worktree: path + "/東京", text: text) != nil,
+               "Claude Code rejects invisible folder controls and preserves ordinary Unicode")
         let limit = String(repeating: "a", count: 5000)
         expect(BriefHandoff.claude.link(worktree: path, text: limit) != nil
                && BriefHandoff.claude.link(worktree: path, text: limit + "a") == nil
@@ -43,6 +47,20 @@ extension ReviewCheck {
         expect(model.destination == "Claude Code" && model.briefText == text, "an incoming session update cannot redirect the open draft")
         model.present(state)
         model.show(.opinion)
+        var refused = ""
+        model.onChooseReviewParent = { folder, name in
+            let parent = folder.deletingLastPathComponent().appendingPathComponent("hidden\u{200B}")
+            refused = parent.appendingPathComponent(name).path
+            return parent
+        }
+        model.openBrief()
+        await settle()
+        var copied = ""
+        model.onCopyBrief = { copied = $0 }
+        model.copyBrief()
+        expect(!refused.isEmpty && !FileManager.default.fileExists(atPath: refused) && opened.count == 1
+               && model.briefError?.contains("invisible") == true && copied == state.reviewBrief,
+               "Claude Code checks the chosen review folder before creating a checkout and Copy keeps the brief")
         model.destination = "Codex"
         model.onChooseReviewParent = { _, _ in nil }
         model.openBrief()

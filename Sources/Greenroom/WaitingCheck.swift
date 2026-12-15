@@ -4,7 +4,7 @@ import AppKit
 /// first run it shows the Connect screen: the harnesses found (stand-ins here, never the person's own), one button
 /// that connects the ticked, then the prompt and what it hears. After that, with nothing running, it waits for an
 /// agent and offers no drop target; File > Run an APK… puts the APK screen on it and Escape gives it back. A picture
-/// of each is written to DIR (connect.png, connected.png, task.png, debug.png, waiting.png, apk.png) to look at. One
+/// of each is written to DIR (connect.png, connected.png, inactive.png, task.png, debug.png, waiting.png, apk.png) to look at. One
 /// `[greenroom] waiting: ok|FAIL ...` line per step, then `waiting check: PASS|FAIL`; exits 0 or 1. No engine is started.
 /// It is refused without a state folder of its own: on the person's, the window would show their sessions.
 enum WaitingCheck {
@@ -41,6 +41,16 @@ enum WaitingCheck {
             expect(FileManager.default.fileExists(atPath: base.appendingPathComponent("home/.cursor/mcp.json").path), "... Cursor through the file in the check's own home")
             await settle()
             capture(dir.appendingPathComponent("connected.png"))
+            let disabled = base.appendingPathComponent("codex-disabled")
+            try? Data().write(to: disabled)
+            await refreshed()
+            expect(!model.connectedNames.contains("Codex") && model.pending.isEmpty && model.rows.first { $0.id == "codex" }?.message == nil,
+                   "disabled Codex has no stale success message and is not queued for setup")
+            await settle()
+            capture(dir.appendingPathComponent("inactive.png"))
+            try? FileManager.default.removeItem(at: disabled)
+            await refreshed()
+            expect(model.connectedNames.contains("Codex"), "refresh finds Codex after it is enabled again")
             wb.connectFlow.step = 2
             wb.connectFlow.kind = 1
             expect(wb.connectFlow.prompt == ConnectFlow.samplePrompt && ConnectFlow.heard(client: nil) == "Listening for an agent…", "the second screen has the words to paste, and listens")

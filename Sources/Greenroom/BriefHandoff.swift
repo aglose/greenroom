@@ -27,9 +27,20 @@ enum BriefHandoff: String {
         return nil
     }
 
-    func link(worktree: String, text: String) -> URL? {
+    func folderProblem(_ worktree: String) -> String? {
         guard worktree.hasPrefix("/"), !worktree.hasPrefix("//"), !worktree.split(separator: "/").contains(".."),
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, problem(with: text) == nil else { return nil }
+              !worktree.utf8.contains(0) else { return "Choose a local folder with an absolute path or copy the brief." }
+        // Claude Code rejects invisible and bidirectional controls in cwd. Never strip them:
+        // that could send the draft to a different checkout with a similar name.
+        if self == .claude && worktree.rangeOfCharacter(from: CharacterSet.controlCharacters.union(.newlines)) != nil {
+            return "Claude Code can’t open a folder with invisible control characters. Choose another location or copy the brief."
+        }
+        return nil
+    }
+
+    func link(worktree: String, text: String) -> URL? {
+        guard folderProblem(worktree) == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              problem(with: text) == nil else { return nil }
         // A literal plus can otherwise turn into a space when the client decodes the query.
         let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         guard let path = worktree.addingPercentEncoding(withAllowedCharacters: safe),
@@ -58,7 +69,7 @@ extension SessionPanelModel {
     func openBrief() {
         guard !openingBrief, page.isBrief, let state, let destination, state.destinations.contains(destination),
               let client = BriefHandoff(rawValue: destination),
-              client.link(worktree: state.worktree, text: briefText) != nil else { return }
+              !briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, client.problem(with: briefText) == nil else { return }
         let folder = URL(fileURLWithPath: state.worktree, isDirectory: true)
         let selected = page
         let text = briefText
@@ -86,6 +97,15 @@ extension SessionPanelModel {
                     return
                 }
             }
+            // Validate the actual destination before creating anything on disk.
+            if let problem = client.folderProblem(target.path) {
+                briefError = problem
+                return
+            }
+            guard let url = client.link(worktree: target.path, text: text) else {
+                briefError = "Couldn’t prepare the link. Copy the brief instead."
+                return
+            }
             // A linked checkout can go away or move to another commit while the editor is open.
             let root = await Git.toplevel(of: folder)
             let head = await Git.run(["rev-parse", "--verify", "HEAD"], in: folder)
@@ -104,7 +124,7 @@ extension SessionPanelModel {
                     return
                 }
             }
-            guard stillSelected(), let url = client.link(worktree: target.path, text: text) else { return }
+            guard stillSelected() else { return }
             let error = await onOpenBrief(client, url)
             if stillSelected(), let error {
                 briefError = selected == .opinion ? "\(error) The review worktree is \(target.lastPathComponent)." : error

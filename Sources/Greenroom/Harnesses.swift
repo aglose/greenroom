@@ -12,6 +12,8 @@ struct Harness {
         /// An entry called greenroom runs another program than this copy (what it runs).
         case otherCopy(String)
         case notConnected
+        /// The server exists but the harness cannot use it. Leave its configuration alone.
+        case inactive(String)
         case notInstalled
         /// The harness answered neither way: what it said.
         case unknown(String)
@@ -107,7 +109,7 @@ enum Harnesses {
             if let place, creating || Skills.state(place).isOurs { said.append(Skills.install(place, for: h.id)) }
         case .notConnected:
             for place in Skills.Place.allCases { said.append(Skills.remove(place, for: h.id)) }
-        case .otherCopy, .notInstalled, .unknown:
+        case .otherCopy, .notInstalled, .unknown, .inactive:
             return nil
         }
         let spoken = said.filter { !$0.message.isEmpty }
@@ -135,7 +137,7 @@ enum Harnesses {
             if let place, creating || Hooks.state(place) != .none { said.append(Hooks.install(place)) }
         case .notConnected:
             for place in own { said.append(Hooks.remove(place)) }
-        case .otherCopy, .notInstalled, .unknown:
+        case .otherCopy, .notInstalled, .unknown, .inactive:
             return nil
         }
         let spoken = said.filter { !$0.message.isEmpty }
@@ -225,24 +227,35 @@ enum CodexConnect {
         return nil
     }
 
-    /// The program a `get` answer names: the `command` of its JSON, wherever it sits, else a `command` line.
-    static func command(in text: String) -> String? {
-        func dig(_ any: Any) -> String? {
-            guard let d = any as? [String: Any] else { return nil }
-            if let c = d["command"] as? String, !c.isEmpty { return c }
-            for (_, v) in d.sorted(by: { $0.key < $1.key }) { if let c = dig(v) { return c } }
-            return nil
+    // A disabled server still has a command in the JSON answer. Older versions of Codex
+    // report just its name and "(disabled)" without the command.
+    static func entry(in text: String) -> Harness.Link {
+        let disabled = Harness.Link.inactive("Disabled in Codex. Enable \(serverName) in its MCP settings, then refresh.")
+        var command: String?
+        var args: [String]?
+        if let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] {
+            if json["enabled"] as? Bool == false { return disabled }
+            let transport = json["transport"] as? [String: Any] ?? json
+            command = transport["command"] as? String
+            args = transport["args"] as? [String] ?? []
+        } else {
+            for line in text.split(whereSeparator: \.isNewline) {
+                let t = line.trimmingCharacters(in: .whitespaces)
+                if t == "\(serverName) (disabled)" || t == "enabled: false" { return disabled }
+                for key in ["command", "args"] where t.hasPrefix(key + ":") || t.hasPrefix(key + " =") {
+                    let value = t.dropFirst(key.count + 1).trimmingCharacters(in: CharacterSet(charactersIn: " =\""))
+                    if key == "args" { args = value.split(separator: " ").map(String.init) }
+                    else if value.hasSuffix(" --mcp") { command = String(value.dropLast(6)); args = ["--mcp"] }
+                    else { command = value }
+                }
+            }
         }
-        if let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data), let c = dig(obj) { return c }
-        for line in text.split(whereSeparator: \.isNewline) {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            guard t.lowercased().hasPrefix("command") else { continue }
-            let rest = t.dropFirst(7).drop { $0 == ":" || $0 == "=" || $0 == " " }
-            var c = rest.trimmingCharacters(in: CharacterSet(charactersIn: "\" "))
-            if c.hasSuffix(" --mcp") { c = String(c.dropLast(6)) }
-            if !c.isEmpty { return c }
+        guard let command, !command.isEmpty else { return .otherCopy("an unknown program") }
+        guard ClaudeConnect.same(command, ClaudeConnect.executable) else { return .otherCopy(command) }
+        guard args?.contains("--mcp") == true else {
+            return .inactive("Add --mcp to the \(serverName) server’s arguments in Codex, then refresh.")
         }
-        return nil
+        return .connected("as MCP server \(serverName)")
     }
 
     static func status() -> Harness.Link {
@@ -253,10 +266,7 @@ enum CodexConnect {
         }
         if got.timedOut { return .unknown("codex did not answer within \(Int(ClaudeConnect.timeout)) s") }
         guard got.status == 0 else { return .notConnected }
-        guard let cmd = command(in: got.output) else {
-            return got.output.contains(ClaudeConnect.executable) ? .connected("as MCP server \(serverName)") : .otherCopy("an unknown program")
-        }
-        return ClaudeConnect.same(cmd, ClaudeConnect.executable) ? .connected("as MCP server \(serverName)") : .otherCopy(cmd)
+        return entry(in: got.output)
     }
 
     static func connect() -> Harness.Result {
@@ -264,7 +274,8 @@ enum CodexConnect {
         case .notInstalled: return Harness.Result(ok: false, message: missingMessage)
         case .connected: return Harness.Result(ok: true, message: "Already connected: Codex has a server called \(serverName).")
         case .otherCopy(let path): return Harness.Result(ok: true, message: "Codex's \(serverName) server runs another copy of Greenroom (\(path)). Reconnect points it at this one.")
-        case .notConnected, .unknown: return add()
+        case .inactive(let why), .unknown(let why): return Harness.Result(ok: false, message: why)
+        case .notConnected: return add()
         }
     }
 
@@ -281,6 +292,7 @@ enum CodexConnect {
         case .otherCopy(let path): return Harness.Result(ok: false, message: "codex mcp add said it worked, but Codex's \(serverName) entry runs \(path), not this copy.")
         case .notConnected: return Harness.Result(ok: false, message: "codex mcp add said it worked, but codex mcp get finds no \(serverName) server.")
         case .notInstalled: return Harness.Result(ok: false, message: missingMessage)
+        case .inactive(let why): return Harness.Result(ok: false, message: why)
         case .unknown(let why): return Harness.Result(ok: false, message: "codex mcp add said it worked, but the entry could not be checked: \(why)")
         }
     }

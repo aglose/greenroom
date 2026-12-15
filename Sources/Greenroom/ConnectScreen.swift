@@ -121,7 +121,12 @@ final class ConnectModel: ObservableObject {
                 Harnesses.settleHooks(h, link, creating: false)   // the same for its hooks
                 let skill = Self.skill(of: h, link), hooks = Self.hooks(of: h, link)
                 DispatchQueue.main.async {
-                    self.update(h.id) { $0.link = link; $0.skillPlace = skill.place; $0.skill = skill.state; $0.hooksPlace = hooks.place; $0.hooks = hooks.state; $0.hooksNote = hooks.note }
+                    self.update(h.id) {
+                        // Do not keep a success message from before the server was disabled.
+                        if $0.link != link { $0.message = nil; $0.failed = false }
+                        $0.link = link; $0.skillPlace = skill.place; $0.skill = skill.state
+                        $0.hooksPlace = hooks.place; $0.hooks = hooks.state; $0.hooksNote = hooks.note
+                    }
                 }
             }
             for place in Skills.Place.allCases { Skills.refresh(place) }
@@ -391,7 +396,7 @@ struct HarnessList: View {
         case .notConnected: return "Adds Greenroom's tools, a skill and session status"
         case .connected(let how): return "Connected " + how
         case .otherCopy(let path): return "Its \(ClaudeConnect.serverName) server runs another copy of Greenroom (\(path))"
-        case .unknown(let why): return why
+        case .unknown(let why), .inactive(let why): return why
         }
     }
 
@@ -410,6 +415,8 @@ struct HarnessList: View {
                 } else {
                     SmallButton(title: "Connect", accent: true) { model.connect(row.id) }.disabled(model.working)
                 }
+            case .inactive:
+                SmallButton(title: "Refresh") { model.refresh() }.disabled(model.working)
             case .unknown:
                 SmallButton(title: "Connect") { model.connect(row.id) }.disabled(model.working)
             case nil, .notInstalled:
@@ -420,7 +427,8 @@ struct HarnessList: View {
 
     private func rowView(_ row: ConnectModel.Row) -> some View {
         let off = row.link == .notInstalled
-        let warn: Bool = { if case .otherCopy = row.link { return true }; if case .unknown = row.link { return true }; return false }()
+        let inactive: Bool = { if case .inactive = row.link { return true }; return false }()
+        let warn: Bool = { if case .otherCopy = row.link { return true }; if case .unknown = row.link { return true }; return inactive }()
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 11) {
                 if ticks {
@@ -441,7 +449,7 @@ struct HarnessList: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .opacity(off ? 0.45 : 1)
                         // A harness Greenroom did not find may still be there: the person can add Greenroom to it themselves.
-                        if row.link != nil {
+                        if row.link != nil && !inactive {
                             LinkButton(title: open == row.id ? "hide" : (off ? "add it yourself" : row.link?.isConnected == true ? "details" : "what this runs")) { open = open == row.id ? nil : row.id }
                         }
                     }
@@ -453,7 +461,7 @@ struct HarnessList: View {
                 Text("Greenroom did not find \(row.harness.name) here. If you have it, this adds Greenroom to it:")
                     .font(.system(size: 11.5)).foregroundStyle(SettingsTheme.mute).fixedSize(horizontal: false, vertical: true)
                 CopyBox(text: row.harness.byHand())
-            } else if open == row.id {
+            } else if open == row.id && !inactive {
                 CopyBox(text: row.harness.how())
                 if let place = row.skillPlace, let skill = row.skill {
                     HStack(spacing: 8) {
