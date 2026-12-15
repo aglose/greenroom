@@ -242,6 +242,12 @@ What Greenroom does:
 
 ## Tested against what
 
+On the bundled sample, walking directly to a screen after launch can resolve files that a visit from
+another screen did not. The live check requires every source and resource found by the full walk to
+remain present. Only the screen visited again can add dependencies. Both comparison modes must
+independently reproduce the same set, and carried screens, routes, captures and text must still match.
+The stored map keeps all the dependencies the engine observed.
+
 The rules, the git reading, the seed's round trip, the audit, the plan and verification are checked headless, with a
 stand-in `crawl.py` (written by the check) for the live steps. With `GREENROOM_ENGINE` set to an engine whose crawler
 offers `--seed` and `--record-deps` and an APK, `--map-impact-check DIR APK` runs the live steps on it: on apksim

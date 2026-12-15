@@ -93,7 +93,7 @@ Start: `plain`, `dir`, `view` (a window of its own, no app state), `apk`, `win` 
 | `sign-in` | dir (state in `DIR`) | the kept sign-in's store, the wall, the recorded script | hand | 1 s |
 | `feedback` | agent, no `DIR` | Report Feedback's text, link and staged screenshots | hand | 1 s |
 | `map-impact` | dir (state in `DIR`) | walking only what changed, on a stand-in crawler | hand | 7 s |
-| `map-impact` with `APK` (`map-impact-live` in `scripts/checks.sh`) | dir, then `APK` | the same, then a full and a seeded walk on the engine | hand | 2 min, fails: see below |
+| `map-impact` with `APK` (`map-impact-live` in `scripts/checks.sh`) | dir, then `APK` | the same, then a full and a seeded walk on the engine | hand | 2 min ([comparison rules](MAP-IMPACT.md#tested-against-what)) |
 | `map-surface` | view | the map's renderer on 2,000 made-up screens | hand | 43 s |
 | `map-navigator` | view | getting around the map | hand | 6 s |
 | `map-detail` | view | the map's detail column and time strip | hand | 6 s |
@@ -149,13 +149,6 @@ Code sessions, their kept variables and `gh`, as the app does. It is run by hand
 
 ## Failing on main, and ones that fail now and then
 
-- `--map-impact-check DIR APK`, the live part, fails every run on engine 0.72.0: "the seeded walk's result equals
-  the full walk's apart from origin". The one screen the seeded walk walks again records one source file and two
-  resources more than the full walk did (`ui/theme/Color.kt`, `string/app_name`, `style/Theme.ComposeApp`: what the
-  app resolves at start, which the seeded walk reaches the screen straight from). More is the safe side for
-  `MapImpact`, which walks a screen again when a file it names changes; whether the two must be equal is the
-  engine's to say. The rest of the check, on the stand-in crawler, passes: that is `map-impact` in
-  `scripts/checks.sh`, and the live part is `map-impact-live`.
 - `evidence` often fails "a build against itself differs on no screen": one screen comes out changed, or is reached
   on one side of the engine's pair walk and not on the other. The cause is not known. It was first seen with
   another Greenroom's simulators busy on the Mac (two `evidence` checks started together both fail it), but it has
@@ -173,6 +166,9 @@ Code sessions, their kept variables and `gh`, as the app does. It is run by hand
   daemon writes one for a suite that was emptied, whichever way it is emptied.
 - `sessions` exits with a background walk still writing into its `DIR`. `scripts/checks.sh` ends what a check
   left running before it removes the folder; by hand, do the same.
+
+The bundled smoke checks require an APK and a separate state folder, even in a signed app. Run
+`scripts/smoke.sh APP` to create a disposable folder and exercise both paths.
 
 ## The scripts
 
