@@ -7,7 +7,7 @@ let package = Package(
     dependencies: [
         // In-app updates. Pinned exactly: scripts/bundle.sh signs its nested programs, and the release workflow runs its
         // generate_appcast from the same artifact.
-        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.0"),
     ],
     targets: [
         .executableTarget(
