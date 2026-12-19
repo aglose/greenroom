@@ -53,12 +53,13 @@ function sendJson(res, status, body) {
 
 // The caller's address. Cloud Run's front end appends the address it saw to X-Forwarded-For, so only the last
 // entry is trustworthy: everything before it is whatever the caller sent, and keying on the first entry let a
-// caller pick a new key (and a fresh allowance) with every request.
+// caller pick a new key (and a fresh allowance) with every request. This holds while the app posts straight to
+// the service's run.app address: behind a load balancer the last entry would be the balancer's, and every caller
+// would share one allowance.
 export function clientKey(req) {
   const forwarded = req.headers["x-forwarded-for"];
-  const value = Array.isArray(forwarded) ? forwarded.join(",") : forwarded;
-  if (typeof value === "string") {
-    const last = value.split(",").pop().trim();
+  if (typeof forwarded === "string") {
+    const last = forwarded.split(",").pop().trim();
     if (last.length > 0) return last;
   }
   return req.socket?.remoteAddress || "unknown";
@@ -70,8 +71,9 @@ export function createReportsServer({
     max: Number(process.env.RATE_LIMIT_MAX || 120),
     windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000),
   }),
-  // A ceiling on accepted reports per instance, whoever sends them: it bounds what many addresses together can
-  // write to BigQuery. With deploy.sh's two instances that is 1,200 a minute at most.
+  // A ceiling on the valid reports one instance writes in a window, whoever sends them: it bounds what many
+  // addresses together can put into BigQuery (1,200 a minute with deploy.sh's two instances). It is asked only
+  // for a report that passed validation, so junk cannot use it up and lock real reports out.
   allowAny = createRateLimiter({
     max: Number(process.env.RATE_LIMIT_GLOBAL_MAX || 600),
     windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000),
@@ -110,7 +112,7 @@ export function createReportsServer({
       return;
     }
 
-    if (!allowRequest(clientKey(req)) || !allowAny("all")) {
+    if (!allowRequest(clientKey(req))) {
       sendJson(res, 429, { error: "too many requests" });
       return;
     }
@@ -133,6 +135,11 @@ export function createReportsServer({
     const result = validateReport(body, now());
     if (!result.ok) {
       sendJson(res, 400, { error: result.error });
+      return;
+    }
+
+    if (!allowAny("all")) {
+      sendJson(res, 429, { error: "too many requests" });
       return;
     }
 
