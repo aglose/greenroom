@@ -168,6 +168,38 @@ test("HTTP server enforces rate limiting", async () => {
   });
 });
 
+test("the rate limit keys on the address Cloud Run appended, not on one the caller sent", async () => {
+  const allowRequest = createRateLimiter({ max: 2, windowMs: 60_000 });
+  await withServer({ sink: async () => {}, allowRequest }, async (baseUrl) => {
+    let n = 0;
+    // A caller behind one address (the last entry) sends a different first entry each time.
+    const send = () =>
+      fetch(`${baseUrl}/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": `10.0.0.${++n}, 203.0.113.7` },
+        body: JSON.stringify({ ...BASE, kind: "engine-exit", status: 134 }),
+      });
+    assert.equal((await send()).status, 204);
+    assert.equal((await send()).status, 204);
+    assert.equal((await send()).status, 429);
+  });
+});
+
+test("an instance accepts no more than its ceiling, however many addresses send", async () => {
+  const allowAny = createRateLimiter({ max: 3, windowMs: 60_000 });
+  await withServer({ sink: async () => {}, allowAny }, async (baseUrl) => {
+    let n = 0;
+    const send = () =>
+      fetch(`${baseUrl}/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": `203.0.113.${++n}` },
+        body: JSON.stringify({ ...BASE, kind: "engine-exit", status: 134 }),
+      });
+    for (let i = 0; i < 3; i++) assert.equal((await send()).status, 204);
+    assert.equal((await send()).status, 429);
+  });
+});
+
 test("FEATURES matches Reports.swift enum Feature", () => {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const swiftPath = path.resolve(here, "../../Sources/Greenroom/Reports.swift");
