@@ -5,7 +5,7 @@ Zero-dependency Node.js 22 service running on Google Cloud Run (`us-central1`) t
 ## Privacy & Validation
 
 - Strictly allowlists the exact fields and values defined in `Sources/Greenroom/Reports.swift` and `PRIVACY.md`. Any unknown key, unknown feature name, invalid date, excluded engine status (such as `10`, an Android app crash), or payload over 8 KiB is rejected (`400` / `413`).
-- Never stores or logs client IP addresses, cookies, authorization headers, or request bodies. In-memory rate limiting uses an HMAC-SHA256 of the client IP with a per-process random salt.
+- Never stores or logs client IP addresses, cookies, authorization headers, or request bodies. In-memory rate limiting uses an HMAC-SHA256 of the client IP with a per-process random salt. The IP is the last `X-Forwarded-For` entry (the one Cloud Run appends; earlier entries are the caller's own), which assumes the app posts straight to the service's `run.app` address rather than through a load balancer. Each instance also writes at most `RATE_LIMIT_GLOBAL_MAX` valid reports a minute (600) from all callers together, and `deploy.sh` caps the service at 2 instances. Both limits are per instance and in memory. They bound compute and BigQuery writes under a flood; Cloud Run still bills each request, refused ones included.
 - BigQuery table partitions expire automatically after 365 days.
 - The Cloud Run service runs as `reports-ingest@<project>.iam.gserviceaccount.com` with `roles/bigquery.dataEditor` scoped only to the `greenroom_reports` dataset.
 

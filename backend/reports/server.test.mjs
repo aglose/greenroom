@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createReportsServer } from "./server.mjs";
+import { clientKey, createReportsServer } from "./server.mjs";
 import { createRateLimiter } from "./ratelimit.mjs";
 import { FEATURES, validateReport } from "./validate.mjs";
 
@@ -166,6 +166,61 @@ test("HTTP server enforces rate limiting", async () => {
     assert.equal((await send()).status, 204);
     assert.equal((await send()).status, 429);
   });
+});
+
+test("the rate limit keys on the address Cloud Run appended, not on one the caller sent", async () => {
+  const allowRequest = createRateLimiter({ max: 2, windowMs: 60_000 });
+  await withServer({ sink: async () => {}, allowRequest }, async (baseUrl) => {
+    let n = 0;
+    // A caller behind one address (the last entry) sends a different first entry each time.
+    const send = () =>
+      fetch(`${baseUrl}/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": `10.0.0.${++n}, 203.0.113.7` },
+        body: JSON.stringify({ ...BASE, kind: "engine-exit", status: 134 }),
+      });
+    assert.equal((await send()).status, 204);
+    assert.equal((await send()).status, 204);
+    assert.equal((await send()).status, 429);
+  });
+});
+
+test("an instance accepts no more than its ceiling, however many addresses send", async () => {
+  const allowAny = createRateLimiter({ max: 3, windowMs: 60_000 });
+  await withServer({ sink: async () => {}, allowAny }, async (baseUrl) => {
+    let n = 0;
+    const send = () =>
+      fetch(`${baseUrl}/report`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Forwarded-For": `203.0.113.${++n}` },
+        body: JSON.stringify({ ...BASE, kind: "engine-exit", status: 134 }),
+      });
+    for (let i = 0; i < 3; i++) assert.equal((await send()).status, 204);
+    assert.equal((await send()).status, 429);
+  });
+});
+
+test("requests that are not valid reports do not use up the instance's ceiling", async () => {
+  const allowAny = createRateLimiter({ max: 1, windowMs: 60_000 });
+  await withServer({ sink: async () => {}, allowAny }, async (baseUrl) => {
+    const send = (body) =>
+      fetch(`${baseUrl}/report`, { method: "POST", headers: { "Content-Type": "application/json" }, body });
+    for (let i = 0; i < 3; i++) assert.equal((await send("{not json")).status, 400);
+    assert.equal((await send(JSON.stringify({ ...BASE, kind: "engine-exit", status: 134 }))).status, 204);
+    assert.equal((await send(JSON.stringify({ ...BASE, kind: "engine-exit", status: 134 }))).status, 429);
+  });
+});
+
+test("clientKey takes the last forwarded address and falls back to the socket's", () => {
+  const key = (forwarded) =>
+    clientKey({ headers: forwarded === undefined ? {} : { "x-forwarded-for": forwarded }, socket: { remoteAddress: "192.0.2.1" } });
+  assert.equal(key("203.0.113.7"), "203.0.113.7");
+  assert.equal(key("10.0.0.1, 203.0.113.7"), "203.0.113.7");
+  assert.equal(key("10.0.0.1 ,  203.0.113.7  "), "203.0.113.7");
+  assert.equal(key("203.0.113.7,"), "192.0.2.1");
+  assert.equal(key(""), "192.0.2.1");
+  assert.equal(key(undefined), "192.0.2.1");
+  assert.equal(clientKey({ headers: {} }), "unknown");
 });
 
 test("FEATURES matches Reports.swift enum Feature", () => {

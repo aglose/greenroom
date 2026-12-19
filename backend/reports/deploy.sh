@@ -75,7 +75,7 @@ gcloud run deploy "$SERVICE" \
   --service-account="$SA_EMAIL" \
   --allow-unauthenticated \
   --min-instances=0 \
-  --max-instances=5 \
+  --max-instances=2 \
   --concurrency=80 \
   --cpu=1 \
   --memory=256Mi \
